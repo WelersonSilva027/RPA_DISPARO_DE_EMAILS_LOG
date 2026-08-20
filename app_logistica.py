@@ -1,0 +1,2068 @@
+import customtkinter as ctk
+from tkinter import filedialog, messagebox, Toplevel
+import pandas as pd
+import json
+import os
+import re
+from datetime import datetime, timedelta
+import win32com.client as win32
+import numpy as np
+import io
+import base64
+import glob
+import sys
+import time
+from PIL import Image
+
+def resource_path(relative_path):
+    """ Get absolute path to resource, works for dev and for PyInstaller """
+    try:
+        base_path = sys._MEIPASS
+    except Exception:
+        base_path = os.path.abspath(".")
+    return os.path.join(base_path, relative_path)
+
+# --- GRÁFICOS ---
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+import matplotlib.pyplot as plt
+
+# --- CONFIGURAÇÕES VISUAIS ---
+ctk.set_appearance_mode("Light")
+ctk.set_default_color_theme("blue")
+
+# Cores FOTUS
+COLOR_SIDEBAR = "#1B3B6F"
+COLOR_BG_MAIN = "#F0F2F5"
+COLOR_CARD = "#FFFFFF"
+COLOR_ACCENT = "#F39C12"
+COLOR_TEXT_MENU = "#FFFFFF"
+COLOR_BTN_HOVER = "#152e55"
+COLOR_SUCCESS = "#27AE60"
+COLOR_ERROR = "#C0392B"
+COLOR_PURPLE = "#8E44AD"
+COLOR_INFO = "#2980B9"
+
+# Paleta Padronizada
+COLORS_STATUS = {
+    "Entregue - No Prazo": "#27AE60",       # Verde
+    "Entregue - Fora do Prazo": "#C0392B",  # Vermelho
+    "Em Trânsito - No Prazo": "#1B3B6F",    # Azul Escuro
+    "Em Trânsito - Fora do Prazo": "#F39C12" # Laranja
+}
+
+# --- ARQUIVOS ---
+ARQUIVO_DB = "db_transportadoras.json"
+ARQUIVO_HISTORICO = "db_historico.json"
+ARQUIVO_AUDIT_HIST = "db_auditoria_hist.json"
+ARQUIVO_CONFIG = "db_config_times.json"
+PASTA_DADOS = "dados_filiais"
+
+# --- MAPA DE FILIAIS OFICIAL ---
+MAPA_FILIAIS = {
+    "07117654000149": "ES - Espírito Santo",
+    "07117654000653": "ES - Espírito Santo",
+    "07117654000491": "PE - Pernambuco",
+    "07117654000572": "SC - Santa Catarina",
+    "07117654000653": "GO - Goiás",
+    "07117654000815": "SP - São Paulo",
+    "07117654000734": "PA - Pará",
+    "07117654000904": "BA - Bahia"
+}
+
+class AppLogistica(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+
+        self.title("Fotus Energia Solar - Intelligent Process Automation v35.1")
+        try: 
+            self.state('zoomed') 
+        except: 
+            self.geometry("1400x800")
+        
+        self.grid_columnconfigure(0, minsize=320, weight=0)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        try:
+            self.iconbitmap(resource_path("icon.ico"))
+        except:
+            pass
+
+        if not os.path.exists(PASTA_DADOS):
+            os.makedirs(PASTA_DADOS)
+            
+        self.dados_transportadoras = self.carregar_json(ARQUIVO_DB)
+        self.historico_envios = self.carregar_json(ARQUIVO_HISTORICO, is_list=True)
+        self.historico_auditoria = self.carregar_json(ARQUIVO_AUDIT_HIST, is_list=True)
+        self.config_times = self.carregar_json(ARQUIVO_CONFIG)
+        
+        self.df_atual = None
+        self.df_dash = None
+        self.filial_atual = "Geral"
+        self.df_auditoria = None
+        self.df_preventivo = None
+        self.df_xml = None
+        self.filial_xml = "Geral"
+        
+        self.var_force_send = ctk.BooleanVar(value=False)
+        self.var_dash_view = ctk.StringVar(value="Visão Individual")
+        self.var_busca_transp = ctk.StringVar() # Variável para busca de contatos
+        
+        for s in ["ES", "SP", "GO", "SC", "PE", "PA", "BA"]:
+            if s not in self.config_times:
+                self.config_times[s] = ""
+        self.salvar_json(ARQUIVO_CONFIG, self.config_times)
+
+        # --- SIDEBAR ---
+        self.sidebar = ctk.CTkFrame(self, width=320, corner_radius=0, fg_color=COLOR_SIDEBAR)
+        self.sidebar.grid(row=0, column=0, sticky="nsew")
+        self.sidebar.grid_propagate(False)
+        self.sidebar.grid_rowconfigure(20, weight=1)
+
+        try:
+            img = Image.open(resource_path("logo_fotus_branca.png"))
+            w, h = img.size
+            ratio = w / h
+            new_w = 180
+            new_h = int(new_w / ratio)
+            self.logo_image = ctk.CTkImage(light_image=img, dark_image=img, size=(new_w, new_h))
+            ctk.CTkLabel(self.sidebar, text="", image=self.logo_image).pack(pady=(40, 5))
+        except:
+            ctk.CTkLabel(self.sidebar, text="FOTUS", font=("Segoe UI", 36, "bold"), text_color="white").pack(pady=(50, 60))
+
+        self.btn_painel = self.criar_btn_menu("🚀   Painel de Disparo", self.show_painel)
+        self.btn_xml = self.criar_btn_menu("📄   Cobrança XML CTE", self.show_painel_xml)
+        self.btn_dash = self.criar_btn_menu("📊   Relatório Gerencial", self.show_dashboard)
+        self.btn_comp = self.criar_btn_menu("🌎   Análise de Filiais", self.show_comparativo)
+        self.btn_prev = self.criar_btn_menu("⏳   Gestão Preventiva", self.show_preventivo)
+        self.btn_sla = self.criar_btn_menu("📈   Detalhes SLA", self.show_sla)
+        self.btn_cad = self.criar_btn_menu("👥   Gestão Contatos", self.show_cadastro)
+        self.btn_audit = self.criar_btn_menu("🔍   Auditoria", self.show_auditoria)
+        self.btn_modelos = self.criar_btn_menu("📚   Modelos de Planilha", self.show_modelos)
+        self.btn_hist = self.criar_btn_menu("📜   Histórico", self.show_historico)
+        
+        ctk.CTkButton(self.sidebar, text="🗑️ Limpar Base de Dados", fg_color="#C0392B", hover_color="#922B21", 
+                      height=40, anchor="w", command=self.limpar_base_dados).pack(fill="x", padx=20, pady=(40, 10))
+
+        ctk.CTkLabel(self.sidebar, text="v35.1 Fixed", font=("Arial", 10), text_color="#607D8B").pack(side="bottom", pady=(5, 20))
+        ctk.CTkLabel(self.sidebar, text="LOGISTICS INTELLIGENCE", font=("Segoe UI", 11, "bold"), text_color="#AAB7C4").pack(side="bottom", pady=(0, 0))
+        try:
+            img_robot = Image.open(resource_path("logo_app_nobg.png"))
+            robot_image = ctk.CTkImage(light_image=img_robot, dark_image=img_robot, size=(120, 120))
+            self.lbl_robot = ctk.CTkLabel(self.sidebar, text="", image=robot_image)
+            self.lbl_robot.pack(side="bottom", pady=(0, 5))
+            self.lbl_robot.image = robot_image 
+        except:
+            pass
+
+        # --- CONTEÚDO ---
+        self.content_area = ctk.CTkFrame(self, corner_radius=0, fg_color=COLOR_BG_MAIN)
+        self.content_area.grid(row=0, column=1, sticky="nsew")
+        self.content_area.grid_columnconfigure(0, weight=1)
+        self.content_area.grid_rowconfigure(1, weight=1)
+
+        self.topbar = ctk.CTkFrame(self.content_area, height=80, fg_color="white", corner_radius=0)
+        self.topbar.grid(row=0, column=0, sticky="ew")
+        
+        self.lbl_page_title = ctk.CTkLabel(self.topbar, text="Visão Geral", font=("Segoe UI", 26, "bold"), text_color=COLOR_SIDEBAR)
+        self.lbl_page_title.pack(side="left", padx=50, pady=25)
+
+        frame_ctx = ctk.CTkFrame(self.topbar, fg_color="transparent")
+        frame_ctx.pack(side="right", padx=40)
+        ctk.CTkLabel(frame_ctx, text="Contexto:", font=("Arial", 12), text_color="gray").pack(side="left", padx=10)
+        self.opt_filial = ctk.CTkOptionMenu(frame_ctx, values=["Nenhuma"] + self.listar_filiais_salvas(), 
+                                            width=220, height=35, fg_color=COLOR_SIDEBAR, command=self.trocar_contexto)
+        self.opt_filial.pack(side="left")
+
+        self.main_frame = ctk.CTkFrame(self.content_area, fg_color="transparent")
+        self.main_frame.grid(row=1, column=0, sticky="nsew", padx=50, pady=40)
+
+        self.show_painel()
+
+    # --- HELPERS ---
+    def criar_btn_menu(self, texto, comando):
+        btn = ctk.CTkButton(self.sidebar, text=f"  {texto}", command=comando, 
+                            fg_color="transparent", text_color=COLOR_TEXT_MENU, hover_color=COLOR_BTN_HOVER,
+                            anchor="w", height=55, font=("Segoe UI", 15), corner_radius=0)
+        btn.pack(fill="x", padx=0, pady=2)
+        return btn
+
+    def limpar_main_frame(self):
+        for widget in self.main_frame.winfo_children():
+            widget.destroy()
+
+    def carregar_json(self, f, is_list=False):
+        if os.path.exists(f):
+            try:
+                with open(f, 'r', encoding='utf-8') as file:
+                    return json.load(file)
+            except:
+                pass
+        return [] if is_list else {}
+
+    def salvar_json(self, f, d):
+        with open(f, 'w', encoding='utf-8') as file:
+            json.dump(d, file, indent=4)
+
+    def listar_filiais_salvas(self):
+        return sorted([f.replace(".json", "") for f in os.listdir(PASTA_DADOS) if f.endswith(".json")])
+
+    def extrair_uf_segura(self, texto):
+        t = str(texto).upper().strip()
+        if "/" in t: return t.split("/")[-1].strip()
+        elif "-" in t: return t.split("-")[-1].strip()
+        return "N/A"
+
+    def limpar_cnpj(self, valor):
+        return re.sub(r'\D', '', str(valor))
+    
+    def limpar_base_dados(self):
+        if messagebox.askyesno("Limpar Base", "Tem certeza? Isso apagará todas as planilhas importadas."):
+            try:
+                files = glob.glob(os.path.join(PASTA_DADOS, "*.json"))
+                for f in files:
+                    os.remove(f)
+                self.opt_filial.configure(values=["Nenhuma"])
+                self.opt_filial.set("Nenhuma")
+                self.df_atual = None
+                self.df_dash = None
+                self.filial_atual = "Geral"
+                self.show_painel()
+                messagebox.showinfo("Sucesso", "Base limpa! Reimporte as planilhas.")
+            except Exception as e:
+                messagebox.showerror("Erro", str(e))
+
+    def registrar_historico(self, transp, qtd):
+        evento = {
+            "data": datetime.now().strftime("%d/%m/%Y"), 
+            "hora": datetime.now().strftime("%H:%M"), 
+            "transportadora": transp, 
+            "qtd_notas": int(qtd)
+        }
+        self.historico_envios.insert(0, evento)
+        self.salvar_json(ARQUIVO_HISTORICO, self.historico_envios)
+
+    def registrar_audit_hist(self, filial, qtd_erros):
+        hoje = datetime.now().strftime("%d/%m/%Y")
+        for item in self.historico_auditoria:
+            if item.get("data") == hoje and item.get("filial") == filial:
+                item["qtd_erros"] = int(qtd_erros)
+                self.salvar_json(ARQUIVO_AUDIT_HIST, self.historico_auditoria)
+                return
+        
+        novo_registro = {
+            "data": hoje,
+            "filial": filial,
+            "qtd_erros": int(qtd_erros),
+            "timestamp": datetime.now().timestamp()
+        }
+        self.historico_auditoria.append(novo_registro)
+        self.salvar_json(ARQUIVO_AUDIT_HIST, self.historico_auditoria)
+
+    def verificar_envio_hoje(self, transp):
+        hoje = datetime.now().strftime("%d/%m/%Y")
+        for ev in self.historico_envios:
+            if ev.get('data') == hoje and ev.get('transportadora') == transp:
+                return True
+        return False
+
+    def log(self, mensagem):
+        if hasattr(self, 'txt_log_operacoes'):
+            ts = datetime.now().strftime("[%H:%M:%S]")
+            self.txt_log_operacoes.configure(state="normal")
+            self.txt_log_operacoes.insert("0.0", f"{ts} {mensagem}\n")
+            self.txt_log_operacoes.configure(state="disabled")
+
+    def tratar_emails(self, texto):
+        if not texto: return ""
+        return ";".join([e.strip() for e in str(texto).replace(",", ";").replace("\n", ";").split(";") if e.strip()])
+
+    def _adicionar_destinatarios(self, mail, emails_str, tipo=1):
+        """ tipo 1 = To, 2 = CC """
+        if not emails_str: return
+        emails = [e.strip() for e in str(emails_str).split(";") if e.strip()]
+        for e in emails:
+            recipient = mail.Recipients.Add(e)
+            recipient.Type = tipo
+
+    def padronizar_status(self, row):
+        s = str(row.get('Situação', '')).lower()
+        if "entreg" in s:
+            if "fora" in s: return "Entregue - Fora do Prazo"
+            return "Entregue - No Prazo"
+        elif "trânsito" in s or "transito" in s:
+            if "fora" in s: return "Em Trânsito - Fora do Prazo"
+            return "Em Trânsito - No Prazo"
+        return "Outros"
+
+    def trocar_contexto(self, escolha):
+        if escolha == "Nenhuma": return
+        path = os.path.join(PASTA_DADOS, f"{escolha}.json")
+        if os.path.exists(path):
+            try:
+                self.df_atual = pd.read_json(path)
+                for col in ['DATA_FILTRO', 'Prev. entrega']:
+                    if col in self.df_atual.columns:
+                        self.df_atual[col] = pd.to_datetime(self.df_atual[col], errors='coerce')
+                
+                if 'Prev. entrega' in self.df_atual.columns:
+                    hoje = pd.Timestamp.now().normalize()
+                    self.df_atual['Dias em Atraso'] = (hoje - self.df_atual['Prev. entrega']).dt.days
+                    self.df_atual['Dias Restantes'] = (self.df_atual['Prev. entrega'] - hoje).dt.days
+                
+                self.df_atual['Status_Padrao'] = self.df_atual.apply(self.padronizar_status, axis=1)
+                
+                self.df_dash = self.df_atual.copy()
+                self.filial_atual = escolha
+                self.opt_filial.set(escolha)
+                self.processar_auditoria() 
+                messagebox.showinfo("Sucesso", f"Dados de {escolha} carregados!")
+                self.show_dashboard()
+            except Exception as e: 
+                messagebox.showerror("Erro", str(e))
+
+    def processar_auditoria(self):
+        if self.df_atual is None: return
+        erros = []
+        df = self.df_atual
+        col_dt = next((c for c in ['Dt. emi.', 'Emissão NF', 'Data Emissão'] if c in df.columns), None)
+        col_cod = next((c for c in ['Cód. últ. ocorrência', 'Cod Ocorrencia'] if c in df.columns), None)
+        col_ctrc = next((c for c in ['CTRC', 'Conhecimento', 'CTE'] if c in df.columns), 'CTRC')
+
+        for idx, row in df.iterrows():
+            divs = []
+            val_nf = str(row.get('NF', ''))
+            if not val_nf or val_nf.lower() == 'nan': 
+                divs.append("Sem NF")
+
+            if col_dt:
+                val_dt = row.get(col_dt)
+                if pd.isna(val_dt) or str(val_dt).strip() == '': 
+                    divs.append("Data de Emissão Vazia")
+
+            if col_cod:
+                val_cod = str(row.get(col_cod, '')).strip().replace('.0', '')
+                if val_cod in ['99', '-', 'nan', 'None', '']: 
+                    divs.append(f"Erro Parametrização (Cód {val_cod})")
+
+            val_transp = str(row.get('Transportadora', ''))
+            if not val_transp or val_transp.lower() == 'nan': 
+                divs.append("Transportadora não identificada")
+
+            if divs:
+                erros.append({
+                    "Transportadora": row.get('Transportadora', 'N/A'), 
+                    "NF": val_nf if val_nf and val_nf != 'nan' else 'S/N',
+                    "CTRC": row.get(col_ctrc, '-'),
+                    "Situação": str(row.get('Situação', '')),
+                    "Divergencias": ", ".join(divs)
+                })
+        self.df_auditoria = pd.DataFrame(erros)
+
+    def acao_upload(self):
+        f = filedialog.askopenfilename()
+        if not f: return
+        try:
+            self.log("--- LENDO ARQUIVO ---")
+            df = pd.read_excel(f)
+            df.columns = [c.strip() for c in df.columns]
+            
+            if 'Prev. entrega' in df.columns:
+                df['Prev. entrega'] = pd.to_datetime(df['Prev. entrega'], dayfirst=True, errors='coerce')
+                hoje = pd.Timestamp.now().normalize()
+                df['Dias em Atraso'] = (hoje - df['Prev. entrega']).dt.days
+                df['Dias em Atraso'] = df['Dias em Atraso'].fillna(0).astype(int)
+                df['Dias Restantes'] = (df['Prev. entrega'] - hoje).dt.days
+                df['Dias Restantes'] = df['Dias Restantes'].fillna(-999).astype(int)
+            else:
+                self.log("Aviso: Sem 'Prev. entrega'.")
+                df['Dias em Atraso'] = 0
+                df['Dias Restantes'] = 0
+
+            col_dt = next((c for c in ['Dt. emi.', 'Emissão NF', 'Data Emissão'] if c in df.columns), None)
+            if col_dt: 
+                df['DATA_FILTRO'] = pd.to_datetime(df[col_dt], dayfirst=True, errors='coerce')
+            else: 
+                df['DATA_FILTRO'] = pd.NaT
+
+            if 'Destino' in df.columns: 
+                df['UF'] = df['Destino'].apply(self.extrair_uf_segura)
+            else: 
+                df['UF'] = "N/A"
+
+            # --- DETECÇÃO DE FILIAL APRIMORADA ---
+            self.filial_atual = "Geral (Sem CNPJ)"
+            if 'Remetente' in df.columns:
+                remetentes_unicos = df['Remetente'].dropna().astype(str).unique()
+                encontrou = False
+                for r in remetentes_unicos:
+                    r_limpo = self.limpar_cnpj(r)
+                    for cnpj_key, nome_filial in MAPA_FILIAIS.items():
+                        if cnpj_key in r_limpo:
+                            self.filial_atual = nome_filial
+                            encontrou = True
+                            break
+                    if encontrou: break
+            
+            df['Status_Padrao'] = df.apply(self.padronizar_status, axis=1)
+            self.df_atual = df
+            self.df_dash = df.copy()
+            self.processar_auditoria()
+            
+            qtd_erros = len(self.df_auditoria) if self.df_auditoria is not None else 0
+            self.registrar_audit_hist(self.filial_atual, qtd_erros)
+            
+            novas_transp_adicionadas = 0
+            if 'Transportadora' in df.columns:
+                novos = 0
+                for t in df['Transportadora'].unique():
+                    ts = str(t).strip()
+                    if ts and ts not in self.dados_transportadoras:
+                        self.dados_transportadoras[ts] = ""
+                        novos += 1
+                if novos > 0: 
+                    self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
+                    novas_transp_adicionadas = novos
+
+            path_save = os.path.join(PASTA_DADOS, f"{self.filial_atual}.json")
+            df_save = df.copy()
+            for col in ['DATA_FILTRO', 'Prev. entrega']:
+                if col in df_save.columns: 
+                    df_save[col] = df_save[col].astype(str)
+            df_save.to_json(path_save, orient="records", indent=4)
+            
+            self.opt_filial.configure(values=self.listar_filiais_salvas())
+            self.opt_filial.set(self.filial_atual)
+
+            cond1 = df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)
+            cond2 = df['Situação'].astype(str).str.contains("Trânsito", case=False, na=False)
+            pendentes = df[cond1 & cond2]['Transportadora'].unique()
+            self.opt_transp_individual.configure(values=sorted(list(pendentes)))
+
+            self.log(f"Dados de {self.filial_atual} salvos.")
+            self.btn_disparar.configure(state="normal")
+            self.btn_disparar_individual.configure(state="normal")
+            
+            sigla = self.filial_atual.split(" - ")[0]
+            if sigla in self.config_times:
+                self.opt_filial_painel.set(sigla)
+                self.entry_cc.delete(0, "end")
+                self.entry_cc.insert(0, self.config_times[sigla])
+
+            if qtd_erros > 0:
+                self.log(f"ALERTA: {qtd_erros} erros detectados.")
+                messagebox.showwarning("Divergências", f"⚠️ Encontramos {qtd_erros} problemas. Veja a aba Auditoria.")
+
+            if novas_transp_adicionadas > 0:
+                resp = messagebox.askyesno("Novas Transportadoras", f"Foram detectadas {novas_transp_adicionadas} novas transportadoras sem e-mail cadastrado.\nDeseja preencher os e-mails agora na tela de Gestão de Contatos?")
+                if resp:
+                    self.show_cadastro()
+                    return
+
+        except Exception as e: 
+            self.log(f"ERRO: {str(e)}")
+
+    # --- NOVO: EXPORTAÇÃO E SHARE ---
+    def gerar_grafico_base64(self, fig):
+        buf = io.BytesIO()
+        fig.savefig(buf, format='png', bbox_inches='tight')
+        buf.seek(0)
+        img_str = base64.b64encode(buf.read()).decode("utf-8")
+        plt.close(fig) 
+        return img_str
+
+    def acao_exportar_excel(self, df_target, nome_padrao="Relatorio"):
+        if df_target is None or df_target.empty:
+            messagebox.showwarning("Aviso", "Sem dados para exportar.")
+            return
+        file_path = filedialog.asksaveasfilename(defaultextension=".xlsx", 
+                                                 initialfile=f"{nome_padrao}_{datetime.now().strftime('%Y%m%d')}.xlsx",
+                                                 filetypes=[("Excel", "*.xlsx")])
+        if file_path:
+            try:
+                df_target.to_excel(file_path, index=False)
+                messagebox.showinfo("Sucesso", "Arquivo Excel exportado com sucesso!")
+            except Exception as e:
+                messagebox.showerror("Erro", f"Falha ao salvar: {e}")
+
+    def acao_gerar_relatorio_mobile(self, df_target, titulo="Relatório FOTUS"):
+        if df_target is None or df_target.empty:
+            messagebox.showwarning("Aviso", "Sem dados para gerar relatório.")
+            return
+
+        file_path = filedialog.asksaveasfilename(defaultextension=".html", 
+                                                 initialfile=f"Relatorio_Mobile_{datetime.now().strftime('%Y%m%d')}.html",
+                                                 filetypes=[("HTML", "*.html")])
+        if not file_path: return
+
+        # KPIs
+        total = len(df_target)
+        atraso = 0; sla = 0; no_prazo = 0
+        if 'Status_Padrao' in df_target.columns:
+            s = df_target['Status_Padrao']
+            atraso = len(df_target[s.str.contains("Fora do Prazo", na=False)])
+            no_prazo = total - atraso
+            sla = (no_prazo / total * 100) if total > 0 else 0
+            
+            v_ent_ok = len(df_target[s == "Entregue - No Prazo"])
+            v_ent_nok = len(df_target[s == "Entregue - Fora do Prazo"])
+            v_tra_ok = len(df_target[s == "Em Trânsito - No Prazo"])
+            v_tra_nok = len(df_target[s == "Em Trânsito - Fora do Prazo"])
+            vals_status = [v_ent_ok, v_ent_nok, v_tra_ok, v_tra_nok]
+            labels_status = ["Entr. OK", "Entr. ATR", "Trans. OK", "Trans. ATR"]
+            colors_status = [COLORS_STATUS["Entregue - No Prazo"], COLORS_STATUS["Entregue - Fora do Prazo"], 
+                             COLORS_STATUS["Em Trânsito - No Prazo"], COLORS_STATUS["Em Trânsito - Fora do Prazo"]]
+        else:
+             vals_status = []
+
+        # 1. Gráfico Status (COLUNAS)
+        fig1 = Figure(figsize=(5, 4), dpi=100)
+        ax1 = fig1.add_subplot(111)
+        bars1 = ax1.bar(labels_status, vals_status, color=colors_status)
+        ax1.set_title("Distribuição de Status")
+        ax1.spines['top'].set_visible(False)
+        ax1.spines['right'].set_visible(False)
+        ax1.spines['left'].set_visible(False)
+        ax1.get_yaxis().set_visible(False)
+        ax1.set_xticklabels(labels_status, rotation=30, ha='right')
+        fig1.tight_layout()
+        
+        for b in bars1:
+            h = b.get_height()
+            if h > 0:
+                pct = (h/total*100) if total > 0 else 0
+                ax1.text(b.get_x()+b.get_width()/2, h, f'{int(h)}\n({pct:.1f}%)', ha='center', va='bottom', fontsize=8)
+        img_chart1 = self.gerar_grafico_base64(fig1)
+
+        # 2. Top Transportadoras
+        if 'Filial_Origem' in df_target.columns:
+            top_series = df_target.groupby(['Transportadora', 'Filial_Origem']).size().sort_values(ascending=False).head(5)
+            top_labels = [f"{t[0][:15]} ({t[1]})" for t in top_series.index]
+            top_values = top_series.values
+            top_transp_data = {f"{k[0]} ({k[1]})": v for k, v in top_series.items()}
+        else:
+            top_series = df_target['Transportadora'].value_counts().head(5)
+            top_labels = [t[:20] for t in top_series.index]
+            top_values = top_series.values
+            top_transp_data = top_series.to_dict()
+
+        fig2 = Figure(figsize=(8, 5), dpi=100)
+        ax2 = fig2.add_subplot(111)
+        y_pos = np.arange(len(top_values))
+        ax2.barh(y_pos, top_values, color=COLOR_SIDEBAR)
+        ax2.set_yticks(y_pos)
+        ax2.set_yticklabels(top_labels, fontsize=9)
+        ax2.invert_yaxis()
+        ax2.set_title("Maior Volume de Cargas")
+        ax2.spines['top'].set_visible(False)
+        ax2.spines['right'].set_visible(False)
+        
+        for i, v in enumerate(top_values):
+            pct = (v/total*100) if total > 0 else 0
+            ax2.text(v, i, f' {v} ({pct:.1f}%)', va='center', fontsize=9, fontweight='bold')
+        fig2.tight_layout()
+        img_chart2 = self.gerar_grafico_base64(fig2)
+
+        # 2.1 Gráfico Top UF
+        if 'UF' in df_target.columns:
+             top_uf = df_target['UF'].value_counts().head(5)
+             top_uf_labels = top_uf.index
+             top_uf_values = top_uf.values
+             top_uf_data = top_uf.to_dict()
+        else:
+             top_uf_data = {}
+             top_uf_values = []
+             
+        if len(top_uf_values) > 0:
+            fig_uf = Figure(figsize=(8, 5), dpi=100)
+            ax_uf = fig_uf.add_subplot(111)
+            y_pos_uf = np.arange(len(top_uf_values))
+            ax_uf.barh(y_pos_uf, top_uf_values, color=COLOR_ACCENT)
+            ax_uf.set_yticks(y_pos_uf)
+            ax_uf.set_yticklabels(top_uf_labels, fontsize=9)
+            ax_uf.invert_yaxis()
+            
+            # Título Dinâmico
+            titulo_uf = f"Top 5 Estados de DESTINO"
+            if self.filial_atual != "Geral":
+                titulo_uf += f" (Saindo de {self.filial_atual.split(' - ')[0]})"
+            ax_uf.set_title(titulo_uf)
+            
+            ax_uf.spines['top'].set_visible(False)
+            ax_uf.spines['right'].set_visible(False)
+            for i, v in enumerate(top_uf_values):
+                pct = (v/total*100) if total > 0 else 0
+                ax_uf.text(v, i, f' {v} ({pct:.1f}%)', va='center', fontsize=9, fontweight='bold')
+            fig_uf.tight_layout()
+            img_chart_uf = self.gerar_grafico_base64(fig_uf)
+        else:
+            img_chart_uf = ""
+
+        # 3 e 4. Comparativos com % e QTD
+        extra_charts_html = ""
+        if 'Status_Padrao' in df_target.columns:
+            col_agrup = 'Filial_Origem' if 'Filial_Origem' in df_target.columns else 'UF'
+            if col_agrup not in df_target.columns:
+                 df_target['CD'] = "Geral"
+                 col_agrup = 'CD'
+            filiais = df_target[col_agrup].unique()
+            
+            # --- ENTREGAS ---
+            fig_ent = Figure(figsize=(8, 6), dpi=100); ax_ent = fig_ent.add_subplot(111)
+            statuses_ent = ["Entregue - No Prazo", "Entregue - Fora do Prazo"]
+            x = np.arange(len(filiais)); width = 0.35
+            
+            for i, status in enumerate(statuses_ent):
+                vals = []
+                for f in filiais:
+                    d_filial = df_target[df_target[col_agrup] == f]
+                    v = len(d_filial[d_filial['Status_Padrao'] == status])
+                    vals.append(v)
+                
+                offset = (i - 0.5) * width
+                bars = ax_ent.bar(x + offset, vals, width, label=status, color=COLORS_STATUS.get(status, "gray"))
+                
+                for k, b in enumerate(bars):
+                    h = b.get_height()
+                    if h > 0:
+                        # Calcula % relativo ao total da FILIAL
+                        total_filial = len(df_target[df_target[col_agrup] == filiais[k]])
+                        pct = (h/total_filial*100) if total_filial > 0 else 0
+                        ax_ent.text(b.get_x()+b.get_width()/2, h, f'{int(h)}\n({pct:.1f}%)', ha='center', va='bottom', fontsize=8, fontweight='bold')
+
+            ax_ent.set_xticks(x); ax_ent.set_xticklabels(filiais, rotation=30, ha='right', fontsize=9)
+            ax_ent.legend(loc='upper center', bbox_to_anchor=(0.5, 1.15), ncol=2)
+            ax_ent.set_title("Comparativo: Entregas Finalizadas")
+            ax_ent.spines['top'].set_visible(False); ax_ent.spines['right'].set_visible(False)
+            fig_ent.tight_layout()
+            img_chart_ent = self.gerar_grafico_base64(fig_ent)
+
+            # --- TRÂNSITO ---
+            fig_tra = Figure(figsize=(8, 6), dpi=100); ax_tra = fig_tra.add_subplot(111)
+            statuses_tra = ["Em Trânsito - No Prazo", "Em Trânsito - Fora do Prazo"]
+            
+            for i, status in enumerate(statuses_tra):
+                vals = []
+                for f in filiais:
+                    d_filial = df_target[df_target[col_agrup] == f]
+                    v = len(d_filial[d_filial['Status_Padrao'] == status])
+                    vals.append(v)
+                
+                offset = (i - 0.5) * width
+                bars = ax_tra.bar(x + offset, vals, width, label=status, color=COLORS_STATUS.get(status, "gray"))
+                
+                for k, b in enumerate(bars):
+                    h = b.get_height()
+                    if h > 0: 
+                        total_filial = len(df_target[df_target[col_agrup] == filiais[k]])
+                        pct = (h/total_filial*100) if total_filial > 0 else 0
+                        ax_tra.text(b.get_x()+b.get_width()/2, h, f'{int(h)}\n({pct:.1f}%)', ha='center', va='bottom', fontsize=8, fontweight='bold')
+
+            ax_tra.set_xticks(x); ax_tra.set_xticklabels(filiais, rotation=30, ha='right', fontsize=9)
+            ax_tra.legend(loc='upper center', bbox_to_anchor=(0.5, 1.15), ncol=2)
+            ax_tra.set_title("Comparativo: Status em Trânsito (Volume)")
+            ax_tra.spines['top'].set_visible(False); ax_tra.spines['right'].set_visible(False)
+            fig_tra.tight_layout()
+            img_chart_tra = self.gerar_grafico_base64(fig_tra)
+            
+            extra_charts_html = f"""<div class="card"><img src="data:image/png;base64,{img_chart_ent}" alt="Entregas"></div><div class="card"><img src="data:image/png;base64,{img_chart_tra}" alt="Transito"></div>"""
+
+        rows_transp = ""
+        for k, v in top_transp_data.items():
+             pct = (v/total*100) if total > 0 else 0
+             rows_transp += f"<tr><td>{k}</td><td style='text-align:right'><b>{v}</b> <span style='color:#777; font-size:11px'>({pct:.1f}%)</span><div style='background:#eee; height:4px; width:100%; border-radius:2px; margin-top:2px'><div style='background:{COLOR_SIDEBAR}; height:4px; width:{pct}%; border-radius:2px'></div></div></td></tr>"
+        
+        rows_uf = ""
+        for k, v in top_uf_data.items():
+             pct = (v/total*100) if total > 0 else 0
+             rows_uf += f"<tr><td>{k}</td><td style='text-align:right'><b>{v}</b> <span style='color:#777; font-size:11px'>({pct:.1f}%)</span><div style='background:#eee; height:4px; width:100%; border-radius:2px; margin-top:2px'><div style='background:{COLOR_ACCENT}; height:4px; width:{pct}%; border-radius:2px'></div></div></td></tr>"
+
+        html_content = f"""<!DOCTYPE html><html lang="pt-br"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{titulo}</title><style>body {{ font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #F0F2F5; margin: 0; padding: 0; }}.header {{ background-color: {COLOR_SIDEBAR}; color: white; padding: 20px; text-align: center; }}.header h1 {{ margin: 0; font-size: 22px; }}.header p {{ margin: 5px 0 0; opacity: 0.8; font-size: 14px; }}.container {{ padding: 15px; max-width: 800px; margin: 0 auto; }}.card {{ background: white; border-radius: 12px; padding: 15px; margin-bottom: 15px; box-shadow: 0 2px 5px rgba(0,0,0,0.05); overflow: hidden; }}.kpi-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }}.kpi-box {{ background: #f8f9fa; padding: 15px; border-radius: 8px; text-align: center; border: 1px solid #eee; }}.kpi-val {{ font-size: 20px; font-weight: bold; color: {COLOR_SIDEBAR}; }}.kpi-label {{ font-size: 11px; color: #666; text-transform: uppercase; letter-spacing: 1px; }}.sla-box {{ background: {COLOR_SUCCESS if sla >= 90 else COLOR_ACCENT}; color: white; }}.sla-box .kpi-val {{ color: white; }}.sla-box .kpi-label {{ color: rgba(255,255,255,0.9); }}table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}th {{ text-align: left; border-bottom: 2px solid #eee; padding: 8px 5px; color: #888; font-weight: 600; }}td {{ border-bottom: 1px solid #eee; padding: 8px 5px; }}img {{ max-width: 100%; height: auto; display: block; margin: 0 auto; }}h3 {{ color: {COLOR_SIDEBAR}; font-size: 16px; margin-bottom: 15px; border-bottom: 2px solid {COLOR_ACCENT}; display: inline-block; padding-bottom: 5px; }}.footer {{ text-align: center; padding: 20px; color: #999; font-size: 12px; }}</style></head><body><div class="header"><h1>FOTUS Analytics</h1><p>{titulo}</p><p style="font-size: 12px">{datetime.now().strftime('%d/%m/%Y %H:%M')}</p></div><div class="container"><div class="card"><div class="kpi-grid"><div class="kpi-box"><div class="kpi-val">{total}</div><div class="kpi-label">Volume Total</div></div><div class="kpi-box sla-box"><div class="kpi-val">{sla:.1f}%</div><div class="kpi-label">SLA Global</div></div><div class="kpi-box"><div class="kpi-val" style="color:{COLOR_SUCCESS}">{no_prazo}</div><div class="kpi-label">No Prazo</div></div><div class="kpi-box"><div class="kpi-val" style="color:{COLOR_ERROR}">{atraso}</div><div class="kpi-label">Em Atraso</div></div></div></div><div class="card"><img src="data:image/png;base64,{img_chart1}" alt="Gráfico Status"></div>{extra_charts_html}<div class="card"><h3>🏆 Top 5 - Maior Volume de Cargas</h3><table><thead><tr><th>Nome</th><th style="text-align:right">Vol (Part %)</th></tr></thead><tbody>{rows_transp}</tbody></table><br><img src="data:image/png;base64,{img_chart2}" alt="Gráfico Destaques"></div><div class="card"><h3>📍 Top 5 Estados de DESTINO</h3><table><thead><tr><th>Estado</th><th style="text-align:right">Vol (Part %)</th></tr></thead><tbody>{rows_uf}</tbody></table><br><img src="data:image/png;base64,{img_chart_uf}" alt="Gráfico UF"></div></div><div class="footer">Gerado automaticamente por FOTUS Analytics v35.1</div></body></html>"""
+        try:
+            with open(file_path, "w", encoding="utf-8") as f: f.write(html_content)
+            messagebox.showinfo("Sucesso", "Relatório Mobile com Gráficos gerado!")
+        except Exception as e: messagebox.showerror("Erro", str(e))
+
+    # --- HTML GENERATORS (RESTAURADOS) ---
+    def gerar_html_cobranca(self, transportadora, df_pendencias):
+        df_sorted = df_pendencias.sort_values(by='Dias em Atraso', ascending=False).copy()
+        if 'Prev. entrega' in df_sorted.columns:
+            try:
+                df_sorted['Prev. entrega'] = pd.to_datetime(df_sorted['Prev. entrega']).dt.strftime('%d/%m/%Y')
+            except: pass
+            
+        sigla = self.filial_atual.split(" - ")[0]
+        df_sorted['Remetente'] = f"FOTUS {sigla}"
+        
+        colunas_exibir = ['Remetente', 'NF', 'CTRC', 'Destino', 'Prev. entrega', 'Situação', 'Dias em Atraso']
+        colunas = [c for c in colunas_exibir if c in df_sorted.columns]
+        
+        dias_max = df_sorted['Dias em Atraso'].max() if not df_sorted.empty else 0
+        tabela_html = df_sorted[colunas].to_html(index=False)
+        
+        html = f"""
+        <html><head><style>body{{font-family:'Segoe UI',Arial,sans-serif;color:#333;background-color:#f9f9f9;padding:20px;}} .container{{max-width:800px;margin:0 auto;background-color:#fff;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,0.1);overflow:hidden;}} .header{{background-color:{COLOR_SIDEBAR};padding:20px;text-align:center;}} .content{{padding:15px;}} .footer{{background-color:#f1f1f1;padding:15px;text-align:center;font-size:12px;color:#777;border-top:1px solid #ddd;}} table{{border-collapse:collapse;width:100%;margin-top:10px;}}th{{background-color:{COLOR_SIDEBAR};color:white;padding:2px 4px;font-size:11px;text-align:center;}}td{{border:1px solid #eee;padding:2px 4px;font-size:11px;text-align:center;}}tr:nth-child(even){{background-color:#f8f9fa;}} h2{{color:{COLOR_SIDEBAR};margin-top:0;margin-bottom:10px;}} p{{margin:4px 0;font-size:12px;}}</style></head>
+        <body>
+            <div class="container">
+                <div class="header">
+                    <img src="cid:logo_fotus" alt="FOTUS Distribuidora Solar" height="45">
+                </div>
+                <div class="content">
+                    <h2>Pendência de Entrega</h2>
+                    <p>Olá, equipe <b>{transportadora}</b>,</p>
+                    <p>Identificamos que as entregas abaixo constam com status <b style="color:red;">FORA DO PRAZO</b> em nosso sistema, algumas com atrasos críticos (acima de <b>{dias_max} dias</b>).</p>
+                    <p>Essa situação está impactando diretamente os nossos indicadores de nível de serviço (SLA) e a avaliação de performance da <b>{transportadora}</b> conosco.</p>
+                    <p>Precisamos de um status real e uma previsão de entrega imediata para as seguintes notas por gentileza:</p>
+                    {tabela_html}
+                </div>
+                <div class="footer">
+                    Logística FOTUS - {self.filial_atual}<br>Monitoramento de Performance & SLA
+                </div>
+            </div>
+        </body></html>
+        """
+        return html
+
+    def gerar_html_preventivo(self, transportadora, df_prev):
+        df_sorted = df_prev.sort_values(by='Prev. entrega', ascending=True).copy()
+        if 'Prev. entrega' in df_sorted.columns:
+            try:
+                df_sorted['Prev. entrega'] = pd.to_datetime(df_sorted['Prev. entrega']).dt.strftime('%d/%m/%Y')
+            except: pass
+            
+        sigla = self.filial_atual.split(" - ")[0]
+        df_sorted['Remetente'] = f"FOTUS {sigla}"
+        
+        html = f"""
+        <html><head><style>body{{font-family:Arial,sans-serif;color:#333;}}table{{border-collapse:collapse;width:100%;}}th{{background-color:{COLOR_SIDEBAR};color:white;padding:4px 8px;font-size:11px;text-align:left;}}td{{border:1px solid #ddd;padding:4px 8px;font-size:11px;}}tr:nth-child(even){{background-color:#f2f2f2;}}</style></head>
+        <body><p>Olá, equipe <b>{transportadora}</b>,</p><p>Gostaríamos de confirmar a previsão de entrega para as notas abaixo, que têm prazo de entrega <b>vencendo nos próximos dias</b>.</p><p>Está tudo certo para a entrega no prazo? Há alguma pendência?</p><br>{df_sorted[['Remetente', 'NF', 'Destino', 'Prev. entrega']].to_html(index=False)}<br><p style="color:gray;font-size:11px;">Logística FOTUS - {self.filial_atual}<br>Gestão Preventiva de Entregas</p></body></html>
+        """
+        return html
+
+    def gerar_html_auditoria(self, df_erros):
+        df_copy = df_erros.copy()
+        sigla = self.filial_atual.split(" - ")[0]
+        df_copy['Remetente'] = f"FOTUS {sigla}"
+        
+        colunas_auditoria = ['Remetente', 'Transportadora', 'NF', 'Divergencias']
+        colunas_existentes = [c for c in colunas_auditoria if c in df_copy.columns]
+        
+        html = f"""
+        <html><head><style>body{{font-family:Arial,sans-serif;color:#333;}}h3{{color:{COLOR_SIDEBAR};}}table{{border-collapse:collapse;width:100%;}}th{{background-color:{COLOR_SIDEBAR};color:white;padding:4px 8px;font-size:11px;text-align:left;}}td{{border:1px solid #ddd;padding:4px 8px;font-size:11px;}}tr:nth-child(even){{background-color:#f2f2f2;}}</style></head>
+        <body>
+            <h3>⚠️ Relatório de Divergências (Em Trânsito) - {self.filial_atual}</h3>
+            <p>O sistema de monitoramento identificou <b>{len(df_erros)} pendências</b> em cargas ativas que impedem as análises e rastreamentos corretos pelos clientes e time interno.</p>
+            <p>Por favor, realizem as correções (Importação de XML, ajuste de ocorrência, data de emissão, etc) o mais breve possível.</p>
+            <br>{df_copy[colunas_existentes].to_html(index=False)}<br>
+            <p style="color:gray;font-size:11px;">RPA – Auditoria de Controle e Tracking Fotus</p>
+        </body></html>
+        """
+        return html
+
+    # --- FUNÇÕES DE DISPARO ---
+    def acao_disparar(self):
+        if self.df_atual is None: return
+        self.log(">>> Iniciando Disparo em Lote...")
+        df = self.df_atual
+        if 'Dias em Atraso' not in df.columns: df['Dias em Atraso'] = 0
+        cond1 = df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)
+        cond2 = df['Situação'].astype(str).str.contains("Trânsito", case=False, na=False)
+        pendentes = df[cond1 & cond2]
+        count = 0
+        email_cc = self.tratar_emails(self.entry_cc.get())
+        force = self.var_force_send.get()
+        
+        for t in pendentes['Transportadora'].unique():
+            if not force and self.verificar_envio_hoje(t):
+                self.log(f"⏹️ Pulei {t} (Já enviado hoje).")
+                continue
+            email_to = self.tratar_emails(self.dados_transportadoras.get(str(t).strip(), ""))
+            if email_to:
+                df_t = pendentes[pendentes['Transportadora'] == t]
+                corpo = self.gerar_html_cobranca(t, df_t)
+                try:
+                    outlook = win32.Dispatch('Outlook.Application')
+                    mail = outlook.CreateItem(0)
+                    self._adicionar_destinatarios(mail, email_to, 1)
+                    self._adicionar_destinatarios(mail, email_cc, 2)
+                    mail.Subject = f"Pendência de Entrega - {t} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
+                    logo_path = resource_path("logo_fotus_branca.png")
+                    if os.path.exists(logo_path):
+                        attachment = mail.Attachments.Add(logo_path)
+                        attachment.PropertyAccessor.SetProperty("http://schemas.microsoft.com/mapi/proptag/0x3712001F", "logo_fotus")
+                    mail.HTMLBody = corpo
+                    mail.Send()
+                    self.registrar_historico(t, len(df_t))
+                    self.log(f"✅ Enviado: {t} ({len(df_t)} notas)")
+                    count += 1
+                    self.update()
+                    time.sleep(5)
+                except Exception as e:
+                    self.log(f"❌ Erro ao enviar para {t}: {e}")
+            else:
+                self.log(f"⚠️ Pulei {t}: Sem e-mail cadastrado.")
+        self.log(f"--- FIM: {count} enviados. ---")
+        messagebox.showinfo("Disparo Concluído", f"{count} e-mails enviados.")
+
+    def acao_disparar_individual(self):
+        target = self.opt_transp_individual.get()
+        if not target or target == "Carregue a planilha...": return
+        self.log(f">>> Disparo Individual: {target}")
+        df = self.df_atual
+        cond1 = df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)
+        cond2 = df['Situação'].astype(str).str.contains("Trânsito", case=False, na=False)
+        df_target = df[cond1 & cond2 & (df['Transportadora'] == target)]
+        if df_target.empty:
+            self.log(f"⚠️ Sem pendências para {target}.")
+            return
+        
+        email_to = self.tratar_emails(self.dados_transportadoras.get(str(target).strip(), ""))
+        if not email_to:
+            self.log(f"⚠️ Sem e-mail para {target}.")
+            return
+        
+        corpo = self.gerar_html_cobranca(target, df_target)
+        try:
+            outlook = win32.Dispatch('Outlook.Application')
+            mail = outlook.CreateItem(0)
+            self._adicionar_destinatarios(mail, email_to, 1)
+            self._adicionar_destinatarios(mail, self.tratar_emails(self.entry_cc.get()), 2)
+            mail.Subject = f"Pendência de Entrega - {target} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
+            logo_path = resource_path("logo_fotus_branca.png")
+            if os.path.exists(logo_path):
+                attachment = mail.Attachments.Add(logo_path)
+                attachment.PropertyAccessor.SetProperty("http://schemas.microsoft.com/mapi/proptag/0x3712001F", "logo_fotus")
+            mail.HTMLBody = corpo
+            mail.Display()
+            self.registrar_historico(target, len(df_target))
+            self.log(f"✅ Enviado para {target}!")
+            messagebox.showinfo("Sucesso", f"Enviado para {target}")
+        except Exception as e:
+            self.log(f"❌ Erro: {e}")
+
+    # --- TELA 1: PAINEL ---
+    def show_painel(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="Painel de Controle e Disparo")
+        
+        self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_columnconfigure(1, weight=0)
+        self.main_frame.grid_rowconfigure(0, weight=1)
+        self.main_frame.grid_rowconfigure(1, weight=0)
+        
+        card = ctk.CTkFrame(self.main_frame, fg_color="white", corner_radius=20)
+        card.grid(row=0, column=0, sticky="nsew")
+        
+        card.grid_rowconfigure(0, weight=1)
+        card.grid_rowconfigure(1, weight=0)
+        card.grid_columnconfigure(0, weight=1)
+
+        center = ctk.CTkFrame(card, fg_color="transparent")
+        center.grid(row=0, column=0, sticky="nsew")
+        
+        wrapper = ctk.CTkFrame(center, fg_color="transparent")
+        wrapper.place(relx=0.5, rely=0.5, anchor="center")
+
+        ctk.CTkLabel(wrapper, text="Processar Relatório de Tracking", font=("Segoe UI", 28, "bold"), text_color=COLOR_SIDEBAR).pack(pady=(0, 5))
+        ctk.CTkLabel(wrapper, text="Identificação de filial, auditoria e disparo automático.", font=("Segoe UI", 14), text_color="gray").pack(pady=(0, 20))
+
+        frame_cfg = ctk.CTkFrame(wrapper, fg_color="#F0F8FF", corner_radius=10)
+        frame_cfg.pack(pady=5, padx=10, ipadx=10, ipady=5)
+        
+        ctk.CTkLabel(frame_cfg, text="Time Detectado / Cópia (CC):", font=("Segoe UI", 11, "bold")).pack(pady=2)
+        self.opt_filial_painel = ctk.CTkOptionMenu(frame_cfg, values=list(self.config_times.keys()), width=200, fg_color=COLOR_SIDEBAR, height=25)
+        self.opt_filial_painel.pack(pady=2)
+        self.entry_cc = ctk.CTkEntry(frame_cfg, placeholder_text="E-mails CC", width=350, justify="center", height=25)
+        self.entry_cc.pack(pady=5)
+
+        action_frame = ctk.CTkFrame(wrapper, fg_color="transparent")
+        action_frame.pack(pady=10)
+
+        col_all = ctk.CTkFrame(action_frame, fg_color="#F4F6F7", corner_radius=10)
+        col_all.pack(side="left", padx=10, ipadx=10, ipady=10)
+        ctk.CTkLabel(col_all, text="Operação em Lote", font=("bold", 12)).pack()
+        self.btn_upload = ctk.CTkButton(col_all, text="📂 1. IMPORTAR PLANILHA", font=("Segoe UI", 13, "bold"), height=40, fg_color=COLOR_SIDEBAR, command=self.acao_upload)
+        self.btn_upload.pack(pady=5)
+        self.sw_force = ctk.CTkSwitch(col_all, text="Forçar Envio (Ignorar hoje)", variable=self.var_force_send, onvalue=True, offvalue=False, font=("Segoe UI", 11))
+        self.sw_force.pack(pady=5)
+        self.btn_disparar = ctk.CTkButton(col_all, text="🚀 2. DISPARAR TUDO", font=("Segoe UI", 13, "bold"), height=40, fg_color=COLOR_SUCCESS, state="disabled", command=self.acao_disparar)
+        self.btn_disparar.pack(pady=5)
+
+        col_one = ctk.CTkFrame(action_frame, fg_color="#FDF2E9", corner_radius=10)
+        col_one.pack(side="left", padx=10, ipadx=10, ipady=10)
+        ctk.CTkLabel(col_one, text="Disparo Único / Forçado", font=("bold", 12), text_color="#D35400").pack()
+        self.opt_transp_individual = ctk.CTkOptionMenu(col_one, values=["Carregue a planilha..."], width=200, fg_color=COLOR_ACCENT, button_color="#D35400")
+        self.opt_transp_individual.pack(pady=5)
+        self.btn_disparar_individual = ctk.CTkButton(col_one, text="✈️ ENVIAR SELECIONADO", font=("Segoe UI", 12, "bold"), height=40, fg_color="#E67E22", state="disabled", command=self.acao_disparar_individual)
+        self.btn_disparar_individual.pack(pady=5)
+
+        log_frame = ctk.CTkFrame(card, fg_color="transparent")
+        log_frame.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 20))
+        
+        lbl_log_title = ctk.CTkLabel(log_frame, text="Log de Operações:", font=("Segoe UI", 11, "bold"), text_color="gray", anchor="w")
+        lbl_log_title.pack(fill="x")
+        self.txt_log_operacoes = ctk.CTkTextbox(log_frame, height=100, fg_color="#F1F1F1", text_color="#333", font=("Consolas", 11))
+        self.txt_log_operacoes.pack(fill="x", pady=2)
+        self.txt_log_operacoes.configure(state="disabled")
+        
+        # Persistência
+        if self.df_atual is not None:
+            self.log(f"♻️ Dados de {self.filial_atual} restaurados da memória.")
+            self.btn_disparar.configure(state="normal")
+            self.btn_disparar_individual.configure(state="normal")
+            df = self.df_atual
+            cond1 = df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)
+            cond2 = df['Situação'].astype(str).str.contains("Trânsito", case=False, na=False)
+            pendentes = df[cond1 & cond2]['Transportadora'].unique()
+            self.opt_transp_individual.configure(values=sorted(list(pendentes)))
+            sigla = self.filial_atual.split(" - ")[0]
+            if sigla in self.config_times:
+                self.opt_filial_painel.set(sigla)
+                self.entry_cc.delete(0, "end")
+                self.entry_cc.insert(0, self.config_times[sigla])
+
+    # --- TELA 7: PREVENTIVO ---
+    def show_preventivo(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="Gestão Preventiva de Entregas")
+        if self.df_atual is None:
+            ctk.CTkLabel(self.main_frame, text="Carregue uma planilha primeiro.").pack(pady=50)
+            return
+
+        self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_rowconfigure(2, weight=1)
+
+        h_frame = ctk.CTkFrame(self.main_frame, fg_color="white", corner_radius=10)
+        h_frame.grid(row=0, column=0, sticky="ew", pady=(0, 20))
+        
+        ctk.CTkLabel(h_frame, text="Filtrar Entregas que Vencem em:", font=("bold", 12)).pack(side="left", padx=20, pady=15)
+        self.seg_btn = ctk.CTkSegmentedButton(h_frame, values=["Hoje (0 dias)", "1 Dia", "3 Dias", "5 Dias"], 
+                                              command=self.aplicar_filtro_preventivo, selected_color=COLOR_INFO)
+        self.seg_btn.set("3 Dias")
+        self.seg_btn.pack(side="left", padx=10)
+
+        f_actions = ctk.CTkFrame(self.main_frame, fg_color="transparent")
+        f_actions.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        
+        self.btn_send_prev = ctk.CTkButton(f_actions, text="📧 Disparar TODOS", width=180, fg_color=COLOR_SUCCESS, state="disabled", command=self.acao_disparar_preventivo_geral)
+        self.btn_send_prev.pack(side="left", padx=10)
+
+        self.btn_send_one_prev = ctk.CTkButton(f_actions, text="✈️ Disparar INDIVIDUAL", width=180, fg_color=COLOR_ACCENT, state="disabled", command=self.acao_disparar_preventivo_individual)
+        self.btn_send_one_prev.pack(side="right", padx=10)
+        
+        self.opt_transp_prev = ctk.CTkOptionMenu(f_actions, values=["Filtrando..."], width=250, fg_color=COLOR_INFO)
+        self.opt_transp_prev.pack(side="right", padx=10)
+
+        self.scroll_prev = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
+        self.scroll_prev.grid(row=2, column=0, sticky="nsew")
+        
+        self.aplicar_filtro_preventivo("3 Dias")
+
+    def aplicar_filtro_preventivo(self, valor):
+        dias_map = {"Hoje (0 dias)": 0, "1 Dia": 1, "3 Dias": 3, "5 Dias": 5}
+        limite = dias_map.get(valor, 3)
+        df = self.df_atual
+        cond1 = df['Situação'].astype(str).str.contains("Trânsito", case=False, na=False)
+        cond2 = df['Situação'].astype(str).str.contains("No prazo", case=False, na=False)
+        cond3 = (df['Dias Restantes'] >= 0) & (df['Dias Restantes'] <= limite)
+        self.df_preventivo = df[cond1 & cond2 & cond3].copy()
+        
+        if not self.df_preventivo.empty:
+            transps = sorted(self.df_preventivo['Transportadora'].unique())
+            self.opt_transp_prev.configure(values=transps)
+            self.opt_transp_prev.set(transps[0])
+            self.btn_send_one_prev.configure(state="normal")
+        else:
+            self.opt_transp_prev.configure(values=["Sem dados"])
+            self.opt_transp_prev.set("Sem dados")
+            self.btn_send_one_prev.configure(state="disabled")
+
+        for w in self.scroll_prev.winfo_children(): w.destroy()
+        
+        if self.df_preventivo.empty:
+            ctk.CTkLabel(self.scroll_prev, text="Nenhuma entrega vencendo neste período.", font=("Arial", 14)).pack(pady=20)
+            self.btn_send_prev.configure(state="disabled", text="Sem entregas para cobrar")
+            return
+
+        total_notas = len(self.df_preventivo)
+        self.btn_send_prev.configure(state="normal", text=f"📧 Disparar TODOS ({total_notas} notas)")
+        
+        h = ctk.CTkFrame(self.scroll_prev, fg_color=COLOR_INFO, height=40)
+        h.pack(fill="x", pady=2)
+        cols = ["Transportadora", "NF", "Destino", "Vence em"]
+        for c in cols: ctk.CTkLabel(h, text=c, text_color="white", font=("bold", 12), width=150).pack(side="left", padx=5)
+
+        for _, r in self.df_preventivo.iterrows():
+            row = ctk.CTkFrame(self.scroll_prev, fg_color="white", height=35)
+            row.pack(fill="x", pady=2)
+            t_nome = r['Transportadora'][:20]+".." if len(str(r['Transportadora']))>20 else r['Transportadora']
+            vence_txt = "HOJE!" if r['Dias Restantes'] == 0 else f"{int(r['Dias Restantes'])} dias"
+            color_vence = COLOR_ERROR if r['Dias Restantes'] == 0 else "black"
+            ctk.CTkLabel(row, text=t_nome, width=150, anchor="w").pack(side="left", padx=5)
+            ctk.CTkLabel(row, text=str(r['NF']), width=150, anchor="center").pack(side="left", padx=5)
+            ctk.CTkLabel(row, text=str(r['Destino']), width=150, anchor="w").pack(side="left", padx=5)
+            ctk.CTkLabel(row, text=vence_txt, width=150, anchor="center", text_color=color_vence, font=("bold", 11)).pack(side="left", padx=5)
+
+    def acao_disparar_preventivo_geral(self):
+        if self.df_preventivo is None or self.df_preventivo.empty: return
+        count = 0
+        email_cc = self.tratar_emails(self.config_times.get(self.filial_atual.split(" - ")[0], ""))
+        transp_list = self.df_preventivo['Transportadora'].unique()
+        if not messagebox.askyesno("Confirmar", f"Enviar preventivo para {len(transp_list)} transportadoras?"): return
+        
+        for t in transp_list:
+            email_to = self.tratar_emails(self.dados_transportadoras.get(str(t).strip(), ""))
+            if email_to:
+                df_t = self.df_preventivo[self.df_preventivo['Transportadora'] == t]
+                try:
+                    outlook = win32.Dispatch('Outlook.Application')
+                    mail = outlook.CreateItem(0)
+                    self._adicionar_destinatarios(mail, email_to, 1)
+                    self._adicionar_destinatarios(mail, email_cc, 2)
+                    mail.Subject = f"Acompanhamento Preventivo - {t} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
+                    mail.HTMLBody = self.gerar_html_preventivo(t, df_t)
+                    mail.Send()
+                    count += 1
+                    self.update()
+                    time.sleep(5)
+                except: pass
+        messagebox.showinfo("Sucesso", f"{count} e-mails preventivos enviados!")
+
+    def acao_disparar_preventivo_individual(self):
+        target = self.opt_transp_prev.get()
+        if not target or target == "Sem dados": return
+        df_t = self.df_preventivo[self.df_preventivo['Transportadora'] == target]
+        if df_t.empty: return
+        
+        email_to = self.tratar_emails(self.dados_transportadoras.get(str(target).strip(), ""))
+        email_cc = self.tratar_emails(self.config_times.get(self.filial_atual.split(" - ")[0], ""))
+        
+        if not email_to:
+            messagebox.showerror("Erro", "Sem e-mail cadastrado.")
+            return
+        
+        try:
+            outlook = win32.Dispatch('Outlook.Application')
+            mail = outlook.CreateItem(0)
+            self._adicionar_destinatarios(mail, email_to, 1)
+            self._adicionar_destinatarios(mail, email_cc, 2)
+            mail.Subject = f"Acompanhamento Preventivo - {target} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
+            mail.HTMLBody = self.gerar_html_preventivo(target, df_t)
+            mail.Display()
+            messagebox.showinfo("Sucesso", f"Preventivo enviado para {target}!")
+        except Exception as e: messagebox.showerror("Erro", str(e))
+
+    # --- TELA 8: COMPARATIVO EM LOTE ---
+    def show_comparativo(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="Análise Comparativa de Filiais")
+        
+        # Header + Botão Importar Lote + Exportar + Mobile
+        header_comp = ctk.CTkFrame(self.main_frame, fg_color="transparent")
+        header_comp.pack(fill="x", pady=(0, 20))
+        
+        btn_frame = ctk.CTkFrame(header_comp, fg_color="transparent")
+        btn_frame.pack(side="right", padx=10)
+
+        ctk.CTkButton(btn_frame, text="📂 Importar Lote", font=("bold", 12), fg_color="#16A085", width=120, command=self.acao_importar_lote_comparativo).pack(side="left", padx=5)
+
+        files = [f for f in os.listdir(PASTA_DADOS) if f.endswith('.json')]
+        if not files:
+            ctk.CTkLabel(self.main_frame, text="Nenhum dado salvo. Importe planilhas.").pack(pady=50)
+            return
+        
+        all_dfs = []
+        for f in files:
+            try:
+                df = pd.read_json(os.path.join(PASTA_DADOS, f))
+                sigla = f.replace(".json", "")
+                df['Filial_Origem'] = sigla
+                if 'Status_Padrao' not in df.columns:
+                    df['Status_Padrao'] = df.apply(self.padronizar_status, axis=1)
+                all_dfs.append(df)
+            except: pass
+            
+        if not all_dfs: return
+        df_comp = pd.concat(all_dfs)
+        
+        # Botões de Exportação baseados no DF Consolidado
+        self.btn_export_xls = ctk.CTkButton(btn_frame, text="💾 Excel", font=("bold", 12), fg_color=COLOR_INFO, width=80, command=lambda: self.acao_exportar_excel(df_comp, "Comparativo"))
+        self.btn_export_xls.pack(side="left", padx=5)
+        
+        self.btn_export_mob = ctk.CTkButton(btn_frame, text="📱 Mobile", font=("bold", 12), fg_color=COLOR_PURPLE, width=80, command=lambda: self.acao_gerar_relatorio_mobile(df_comp, "Relatório Comparativo"))
+        self.btn_export_mob.pack(side="left", padx=5)
+
+        grid = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
+        grid.pack(fill="both", expand=True)
+        
+        # 1. Volume
+        vol_por_filial = df_comp['Filial_Origem'].value_counts()
+        f1 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=350)
+        f1.pack(fill="x", padx=10, pady=10)
+        
+        fig1 = Figure(figsize=(10, 4), dpi=90)
+        ax1 = fig1.add_subplot(111)
+        bars1 = ax1.bar(vol_por_filial.index, vol_por_filial.values, color=COLOR_SIDEBAR, width=0.5)
+        ax1.set_title("Volume Total por CD")
+        ax1.spines['top'].set_visible(False)
+        ax1.spines['right'].set_visible(False)
+        
+        total_vol = vol_por_filial.sum()
+        for b in bars1: 
+            h = b.get_height()
+            pct = (h / total_vol * 100) if total_vol > 0 else 0
+            ax1.text(b.get_x()+b.get_width()/2, h, f'{int(h)}\n({pct:.1f}%)', ha='center', va='bottom', fontsize=8)
+        fig1.tight_layout()
+        FigureCanvasTkAgg(fig1, master=f1).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
+        
+        # 2. SLA
+        sla_data = []
+        filiais = df_comp['Filial_Origem'].unique()
+        for f in filiais:
+            d = df_comp[df_comp['Filial_Origem'] == f]
+            ent_ok = len(d[d['Status_Padrao'] == "Entregue - No Prazo"])
+            ent_nok = len(d[d['Status_Padrao'] == "Entregue - Fora do Prazo"])
+            total_ent = ent_ok + ent_nok
+            sla = (ent_ok / total_ent * 100) if total_ent > 0 else 0
+            sla_data.append((f, sla, total_ent))
+        sla_data.sort(key=lambda x: x[1], reverse=True)
+        
+        f2 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=350)
+        f2.pack(fill="x", padx=10, pady=10)
+        fig2 = Figure(figsize=(10, 4), dpi=90)
+        ax2 = fig2.add_subplot(111)
+        bars2 = ax2.bar([x[0] for x in sla_data], [x[1] for x in sla_data], color=COLOR_SUCCESS, width=0.5)
+        ax2.set_title("Eficiência de Entrega (SLA %) - Considera apenas entregas finalizadas")
+        ax2.spines['top'].set_visible(False)
+        ax2.spines['right'].set_visible(False)
+        
+        for i, b in enumerate(bars2): 
+            vol = sla_data[i][2]
+            ax2.text(b.get_x()+b.get_width()/2, b.get_height(), f'{b.get_height():.1f}%\n(N={int(vol)})', ha='center', va='bottom', fontsize=8)
+        fig2.tight_layout()
+        FigureCanvasTkAgg(fig2, master=f2).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
+
+        # 3. Comparativo ENTREGA
+        f3 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=500)
+        f3.pack(fill="x", padx=10, pady=10)
+        
+        fig3 = Figure(figsize=(10, 6), dpi=90)
+        ax3 = fig3.add_subplot(111)
+        statuses_ent = ["Entregue - No Prazo", "Entregue - Fora do Prazo"]
+        x = np.arange(len(filiais))
+        width = 0.35
+        
+        for i, status in enumerate(statuses_ent):
+            vals = []
+            for f in filiais:
+                v = len(df_comp[(df_comp['Filial_Origem'] == f) & (df_comp['Status_Padrao'] == status)])
+                vals.append(v)
+            
+            offset = (i - 0.5) * width
+            bars = ax3.bar(x + offset, vals, width, label=status, color=COLORS_STATUS.get(status, "gray"))
+            
+            for b in bars:
+                h = b.get_height()
+                if h > 0: 
+                    # Calcula % relativo ao total da FILIAL
+                    total_filial = len(df_comp[df_comp['Filial_Origem'] == filiais[k]])
+                    pct = (h/total_filial*100) if total_filial > 0 else 0
+                    ax3.text(b.get_x()+b.get_width()/2, h, f'{int(h)}\n({pct:.1f}%)', ha='center', va='bottom', fontsize=7, fontweight='bold')
+
+        ax3.set_xticks(x)
+        ax3.set_xticklabels(filiais)
+        ax3.legend(loc='upper center', bbox_to_anchor=(0.5, 1.15), ncol=2)
+        ax3.set_title("Comparativo: Entregas Finalizadas (Volume)")
+        ax3.spines['top'].set_visible(False)
+        ax3.spines['right'].set_visible(False)
+        fig3.tight_layout()
+        FigureCanvasTkAgg(fig3, master=f3).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
+
+        # 4. Comparativo TRÂNSITO
+        f4 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=500)
+        f4.pack(fill="x", padx=10, pady=10)
+        
+        fig4 = Figure(figsize=(10, 6), dpi=90)
+        ax4 = fig4.add_subplot(111)
+        statuses_tra = ["Em Trânsito - No Prazo", "Em Trânsito - Fora do Prazo"]
+        
+        for i, status in enumerate(statuses_tra):
+            vals = []
+            for f in filiais:
+                v = len(df_comp[(df_comp['Filial_Origem'] == f) & (df_comp['Status_Padrao'] == status)])
+                vals.append(v)
+            offset = (i - 0.5) * width
+            bars = ax4.bar(x + offset, vals, width, label=status, color=COLORS_STATUS.get(status, "gray"))
+            for k, b in enumerate(bars):
+                h = b.get_height()
+                if h > 0: 
+                    total_filial = len(df_comp[df_comp['Filial_Origem'] == filiais[k]])
+                    pct = (h/total_filial*100) if total_filial > 0 else 0
+                    ax4.text(b.get_x()+b.get_width()/2, h, f'{int(h)}\n({pct:.1f}%)', ha='center', va='bottom', fontsize=7, fontweight='bold')
+
+        ax4.set_xticks(x)
+        ax4.set_xticklabels(filiais)
+        ax4.legend(loc='upper center', bbox_to_anchor=(0.5, 1.15), ncol=2)
+        ax4.set_title("Comparativo: Status em Trânsito (Volume)")
+        ax4.spines['top'].set_visible(False)
+        ax4.spines['right'].set_visible(False)
+        fig4.tight_layout()
+        FigureCanvasTkAgg(fig4, master=f4).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
+
+    def acao_importar_lote_comparativo(self):
+        files = filedialog.askopenfilenames(filetypes=[("Excel", "*.xlsx *.xls")])
+        if not files: return
+        sucesso = 0
+        for f in files:
+            try:
+                df = pd.read_excel(f)
+                df.columns = [c.strip() for c in df.columns]
+                
+                if 'Prev. entrega' in df.columns:
+                    df['Prev. entrega'] = pd.to_datetime(df['Prev. entrega'], dayfirst=True, errors='coerce')
+                    hoje = pd.Timestamp.now().normalize()
+                    df['Dias em Atraso'] = (hoje - df['Prev. entrega']).dt.days
+                    df['Dias em Atraso'] = df['Dias em Atraso'].fillna(0).astype(int)
+                    df['Dias Restantes'] = (df['Prev. entrega'] - hoje).dt.days
+                    df['Dias Restantes'] = df['Dias Restantes'].fillna(-999).astype(int)
+                else:
+                    df['Dias em Atraso'] = 0
+                    df['Dias Restantes'] = 0
+
+                possiveis = ['Dt. emi.', 'Emissão NF', 'Data Emissão']
+                col_dt = next((c for c in possiveis if c in df.columns), None)
+                if col_dt: 
+                    df['DATA_FILTRO'] = pd.to_datetime(df[col_dt], dayfirst=True, errors='coerce')
+                else: 
+                    df['DATA_FILTRO'] = pd.NaT
+
+                if 'Destino' in df.columns: 
+                    df['UF'] = df['Destino'].apply(self.extrair_uf_segura)
+                else: 
+                    df['UF'] = "N/A"
+
+                filial_detectada = "Geral"
+                if 'Remetente' in df.columns:
+                    amostra = df['Remetente'].head(50).astype(str).apply(self.limpar_cnpj)
+                    for cnpj in amostra:
+                        if cnpj in MAPA_FILIAIS: 
+                            filial_detectada = MAPA_FILIAIS[cnpj]
+                            break
+                
+                df['Status_Padrao'] = df.apply(self.padronizar_status, axis=1)
+                
+                path_save = os.path.join(PASTA_DADOS, f"{filial_detectada}.json")
+                df_save = df.copy()
+                for col in ['DATA_FILTRO', 'Prev. entrega']:
+                    if col in df_save.columns: 
+                        df_save[col] = df_save[col].astype(str)
+                df_save.to_json(path_save, orient="records", indent=4)
+                sucesso += 1
+            except: pass
+        
+        messagebox.showinfo("Importação em Lote", f"{sucesso} arquivos processados com sucesso!")
+        self.show_comparativo() # Atualiza a tela
+
+    # --- DEMAIS TELAS ---
+    def show_dashboard(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text=f"Dashboard - {self.filial_atual}")
+        
+        if self.df_dash is None: 
+            ctk.CTkLabel(self.main_frame, text="Sem dados.").pack(pady=100)
+            return
+        df = self.df_dash
+        total = len(df)
+        
+        header_dash = ctk.CTkFrame(self.main_frame, fg_color="transparent")
+        header_dash.pack(fill="x", pady=(0, 20))
+        
+        btn_frame = ctk.CTkFrame(header_dash, fg_color="transparent")
+        btn_frame.pack(side="right", padx=20)
+        
+        if self.df_dash is not None:
+            ctk.CTkButton(btn_frame, text="💾 Excel", font=("bold", 12), fg_color=COLOR_INFO, width=80, command=lambda: self.acao_exportar_excel(self.df_dash, f"Dash_{self.filial_atual}")).pack(side="left", padx=5)
+            ctk.CTkButton(btn_frame, text="📱 Mobile", font=("bold", 12), fg_color=COLOR_PURPLE, width=80, command=lambda: self.acao_gerar_relatorio_mobile(self.df_dash, f"Relatório {self.filial_atual}")).pack(side="left", padx=5)
+
+        self.seg_view = ctk.CTkSegmentedButton(header_dash, values=["Visão Individual", "Visão Comparativa"], command=self.toggle_dashboard_view)
+        self.seg_view.set(self.var_dash_view.get())
+        self.seg_view.pack(side="right", padx=20)
+
+        if self.var_dash_view.get() == "Visão Comparativa":
+            self.show_dashboard_comparativo()
+        else:
+            self.show_dashboard_individual()
+
+    def toggle_dashboard_view(self, value):
+        self.var_dash_view.set(value)
+        self.show_dashboard()
+
+    def show_dashboard_comparativo(self):
+        # Lógica duplicada propositalmente para manter a função isolada se necessário, 
+        # mas na prática chama a mesma lógica da tela 8, porém renderizada dentro do Dashboard tab
+        # Para simplificar, vou redirecionar para a tela 8 que já é completa
+        self.show_comparativo()
+
+    def show_dashboard_individual(self):
+        if self.df_dash is None: 
+            ctk.CTkLabel(self.main_frame, text="Sem dados.").pack(pady=100)
+            return
+        df = self.df_dash
+        total = len(df)
+        
+        filter_frame = ctk.CTkFrame(self.main_frame, fg_color="white", height=60, corner_radius=10)
+        filter_frame.pack(fill="x", pady=(0, 20))
+        ctk.CTkLabel(filter_frame, text="Período:", font=("bold", 12)).pack(side="left", padx=20)
+        self.dt_ini = ctk.CTkEntry(filter_frame, width=100)
+        self.dt_ini.pack(side="left", padx=5)
+        self.dt_fim = ctk.CTkEntry(filter_frame, width=100)
+        self.dt_fim.pack(side="left", padx=5)
+        ctk.CTkButton(filter_frame, text="Filtrar", width=80, fg_color=COLOR_SIDEBAR, command=self.aplicar_filtro).pack(side="left", padx=10)
+        ctk.CTkButton(filter_frame, text="Limpar", width=80, fg_color="gray", command=self.limpar_filtro).pack(side="left")
+
+        atraso = len(df[df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)])
+        no_prazo = total - atraso
+        sla = (no_prazo/total*100) if total > 0 else 0
+        
+        kpi_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent")
+        kpi_frame.pack(fill="x", pady=(0, 20))
+        self.create_kpi_card(kpi_frame, "Volumes", str(total), COLOR_SIDEBAR).pack(side="left", fill="x", expand=True, padx=5)
+        self.create_kpi_card(kpi_frame, "No Prazo", str(no_prazo), COLOR_SUCCESS).pack(side="left", fill="x", expand=True, padx=5)
+        self.create_kpi_card(kpi_frame, "Atraso", str(atraso), COLOR_ERROR).pack(side="left", fill="x", expand=True, padx=5)
+        self.create_kpi_card(kpi_frame, "SLA", f"{sla:.1f}%", COLOR_ACCENT).pack(side="left", fill="x", expand=True)
+
+        grid = ctk.CTkFrame(self.main_frame, fg_color="transparent")
+        grid.pack(fill="both", expand=True)
+        grid.grid_columnconfigure(0, weight=1)
+        grid.grid_columnconfigure(1, weight=1)
+        grid.grid_rowconfigure(0, weight=1)
+        grid.grid_rowconfigure(1, weight=1)
+
+        s = df['Status_Padrao']
+        v_ent_ok = len(df[s == "Entregue - No Prazo"])
+        v_ent_nok = len(df[s == "Entregue - Fora do Prazo"])
+        v_tra_ok = len(df[s == "Em Trânsito - No Prazo"])
+        v_tra_nok = len(df[s == "Em Trânsito - Fora do Prazo"])
+        
+        self.criar_grafico_barras(grid, 
+                                  ['Entregue\n- No Prazo', 'Entregue\n- Fora do Prazo', 'Em Trânsito\n- No Prazo', 'Em Trânsito\n- Fora do Prazo'], 
+                                  [v_ent_ok, v_ent_nok, v_tra_ok, v_tra_nok], "Status Geral", 
+                                  [COLORS_STATUS["Entregue - No Prazo"], COLORS_STATUS["Entregue - Fora do Prazo"], COLORS_STATUS["Em Trânsito - No Prazo"], COLORS_STATUS["Em Trânsito - Fora do Prazo"]], 0, 0)
+
+        top5_t = df['Transportadora'].value_counts().head(5)
+        self.criar_grafico_barras(grid, [t[:10]+".." for t in top5_t.index], top5_t.values, "Top 5 Transportadoras (Vol)", COLOR_SIDEBAR, 0, 1)
+
+        if 'UF' in df.columns:
+            top_uf = df['UF'].value_counts().head(5)
+            self.criar_grafico_barras(grid, top_uf.index.tolist(), top_uf.values, "Top 5 UF (Vol)", COLOR_ACCENT, 1, 0)
+        else: 
+            self.criar_placeholder_grafico(grid, "Sem UF", 1, 0)
+
+        if 'UF' in df.columns:
+            stats = []
+            for uf in df['UF'].unique():
+                d = df[df['UF'] == uf]
+                tt = len(d)
+                if tt > 5:
+                    at = len(d[d['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)])
+                    sl = ((tt-at)/tt)*100
+                    stats.append((uf, sl))
+            stats.sort(key=lambda x:x[1], reverse=True)
+            top = stats[:5]
+            if top: 
+                self.criar_grafico_barras(grid, [x[0] for x in top], [x[1] for x in top], "Top 5 UF (Melhor SLA)", "#27AE60", 1, 1, is_sla=True)
+            else: 
+                self.criar_placeholder_grafico(grid, "Insuficiente", 1, 1)
+        else: 
+            self.criar_placeholder_grafico(grid, "Sem UF", 1, 1)
+
+    def create_kpi_card(self, p, t, v, c):
+        card = ctk.CTkFrame(p, fg_color="white", corner_radius=10)
+        ctk.CTkLabel(card, text=v, font=("bold", 28), text_color=c).pack(pady=(10,0))
+        ctk.CTkLabel(card, text=t, text_color="gray").pack(pady=(0,10))
+        return card
+
+    def criar_grafico_barras(self, p, l, v, t, c, r, col, is_sla=False):
+        f = ctk.CTkFrame(p, fg_color="white", corner_radius=10)
+        f.grid(row=r, column=col, padx=5, pady=5, sticky="nsew")
+        fig = Figure(figsize=(4, 3), dpi=90)
+        ax = fig.add_subplot(111)
+        bars = ax.bar(l, v, color=c, width=0.5)
+        ax.set_title(t, fontsize=9, fontweight="bold", pad=10)
+        ax.spines['top'].set_visible(False)
+        ax.spines['right'].set_visible(False)
+        ax.spines['left'].set_visible(True)
+        ax.get_yaxis().set_visible(True)
+        ax.tick_params(labelsize=7)
+        fig.subplots_adjust(bottom=0.2)
+        
+        total = sum(v) if not is_sla else 0
+        for bar in bars:
+            height = bar.get_height()
+            if height == 0: continue
+            if is_sla: label = f"{height:.1f}%"
+            else: pct = (height/total*100) if total > 0 else 0; label = f"{int(height)}\n({pct:.1f}%)"
+            ax.text(bar.get_x()+bar.get_width()/2., height, label, ha='center', va='bottom', fontsize=7, fontweight='bold')
+        FigureCanvasTkAgg(fig, master=f).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
+
+    def criar_placeholder_grafico(self, p, t, r, c):
+        f = ctk.CTkFrame(p, fg_color="white")
+        f.grid(row=r, column=c, padx=5, pady=5, sticky="nsew")
+        ctk.CTkLabel(f, text=t, text_color="gray").place(relx=0.5, rely=0.5, anchor="center")
+
+    def aplicar_filtro(self):
+        try:
+            d_i = pd.to_datetime(self.dt_ini.get(), dayfirst=True)
+            d_f = pd.to_datetime(self.dt_fim.get(), dayfirst=True)
+            mask = (self.df_atual['DATA_FILTRO'] >= d_i) & (self.df_atual['DATA_FILTRO'] <= d_f)
+            self.df_dash = self.df_atual.loc[mask].copy()
+            self.show_dashboard()
+        except: 
+            pass
+
+    def limpar_filtro(self):
+        self.df_dash = self.df_atual.copy()
+        self.show_dashboard()
+
+    def show_auditoria(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="Auditoria de Dados")
+        
+        self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_columnconfigure(1, weight=0)
+        self.main_frame.grid_rowconfigure(2, weight=1)
+        
+        header_f = ctk.CTkFrame(self.main_frame, fg_color="transparent")
+        header_f.grid(row=0, column=0, sticky="ew", pady=(0, 20))
+        
+        ctk.CTkLabel(header_f, text="Divergências de Cadastro e Importação", font=("Segoe UI", 20, "bold"), text_color=COLOR_PURPLE).pack()
+        ctk.CTkLabel(header_f, text="Abaixo estão listados os erros que impedem o rastreamento correto.", text_color="gray").pack()
+        
+        ctk.CTkButton(header_f, text="📊 Ver Histórico & Ranking", font=("Segoe UI", 12), width=200, fg_color="#5B2C6F", command=self.abrir_historico_divergencias).pack(pady=10)
+        
+        self.var_ocultar = ctk.BooleanVar(value=True)
+        switch = ctk.CTkSwitch(header_f, text="Ocultar Entregues (Focar apenas Em Trânsito)", variable=self.var_ocultar, command=self.refresh_auditoria_table, progress_color=COLOR_PURPLE, onvalue=True, offvalue=False)
+        switch.pack(pady=5)
+        
+        qtd = len(self.df_auditoria) if self.df_auditoria is not None else 0
+        sigla = self.filial_atual.split(" - ")[0]
+        
+        self.btn_env_audit = ctk.CTkButton(self.main_frame, text=f"📧 Enviar Relatório ({qtd} erros) para Time {sigla}", font=("Segoe UI", 14, "bold"), height=50, fg_color=COLOR_PURPLE, hover_color="#7D3C98", command=self.enviar_email_interno)
+        self.btn_env_audit.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 20))
+        
+        self.scroll_audit = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
+        self.scroll_audit.grid(row=2, column=0, sticky="nsew") 
+        self.refresh_auditoria_table()
+
+    def refresh_auditoria_table(self):
+        for w in self.scroll_audit.winfo_children(): w.destroy()
+        
+        if self.df_auditoria is None or self.df_auditoria.empty:
+            ctk.CTkLabel(self.scroll_audit, text="Sem divergências.").pack()
+            return
+            
+        df_show = self.df_auditoria.copy()
+        if self.var_ocultar.get():
+            df_show = df_show[~df_show['Situação'].astype(str).str.contains("Entregue", case=False, na=False)]
+
+        h = ctk.CTkFrame(self.scroll_audit, fg_color=COLOR_PURPLE, height=40)
+        h.pack(fill="x", pady=2)
+        ctk.CTkLabel(h, text="Transportadora", text_color="white", font=("bold", 12)).pack(side="left", padx=10)
+        ctk.CTkLabel(h, text="Problema", text_color="white", font=("bold", 12)).pack(side="right", padx=10)
+
+        for _, r in df_show.iterrows():
+            row = ctk.CTkFrame(self.scroll_audit, fg_color="#F4ECF7", height=40)
+            row.pack(fill="x", pady=2)
+            ctk.CTkLabel(row, text=f"{r['Transportadora']} (NF: {r['NF']})", text_color="#333").pack(side="left", padx=10)
+            ctk.CTkLabel(row, text=r['Divergencias'], text_color=COLOR_ERROR, font=("bold", 11)).pack(side="right", padx=10)
+        
+        sigla = self.filial_atual.split(" - ")[0]
+        self.btn_env_audit.configure(text=f"📧 Enviar Relatório ({len(df_show)} erros) para Time {sigla}")
+
+    def enviar_email_interno(self):
+        if self.df_auditoria is None: return
+        sigla = self.filial_atual.split(" - ")[0]
+        email_time = self.tratar_emails(self.config_times.get(sigla, ""))
+        
+        if not email_time:
+            messagebox.showerror("Erro", f"Sem e-mails para {sigla}.")
+            return
+
+        df_envio = self.df_auditoria.copy()
+        if self.var_ocultar.get():
+            df_envio = df_envio[~df_envio['Situação'].astype(str).str.contains("Entregue", case=False, na=False)]
+
+        try:
+            outlook = win32.Dispatch('Outlook.Application')
+            mail = outlook.CreateItem(0)
+            self._adicionar_destinatarios(mail, email_time, 1)
+            mail.Subject = f"Ação Necessária: Divergências de Dados - {self.filial_atual}"
+            mail.HTMLBody = self.gerar_html_auditoria(df_envio)
+            mail.Display()
+            messagebox.showinfo("Sucesso", "Relatório de Auditoria enviado!")
+        except Exception as e: 
+            messagebox.showerror("Erro Outlook", str(e))
+
+    def abrir_historico_divergencias(self):
+        if not self.historico_auditoria:
+            messagebox.showinfo("Info", "Ainda não há histórico salvo.")
+            return
+            
+        top = Toplevel(self)
+        top.title("Análise Histórica de Divergências")
+        top.geometry("900x600")
+        top.configure(bg="#F0F2F5")
+        
+        df_hist = pd.DataFrame(self.historico_auditoria)
+        
+        tabview = ctk.CTkTabview(top, width=850, height=550)
+        tabview.pack(padx=20, pady=20)
+        tabview.add("Evolução (Atual)")
+        tabview.add("Ranking Geral")
+        
+        df_filial = df_hist[df_hist['filial'] == self.filial_atual]
+        if not df_filial.empty:
+            df_filial['data_dt'] = pd.to_datetime(df_filial['data'], dayfirst=True)
+            df_filial = df_filial.sort_values('data_dt')
+            
+            fig1 = Figure(figsize=(8, 5), dpi=100)
+            ax1 = fig1.add_subplot(111)
+            ax1.plot(df_filial['data'], df_filial['qtd_erros'], marker='o', color=COLOR_PURPLE, linewidth=2)
+            ax1.set_title(f"Evolução de Erros - {self.filial_atual}")
+            ax1.grid(True, linestyle='--', alpha=0.6)
+            fig1.tight_layout()
+            
+            FigureCanvasTkAgg(fig1, master=tabview.tab("Evolução (Atual)")).get_tk_widget().pack(fill="both", expand=True)
+        else:
+            ctk.CTkLabel(tabview.tab("Evolução (Atual)"), text=f"Sem dados históricos para {self.filial_atual}").pack(pady=50)
+
+        ranking = df_hist.groupby('filial')['qtd_erros'].sum().sort_values(ascending=True)
+        
+        fig2 = Figure(figsize=(8, 5), dpi=100)
+        ax2 = fig2.add_subplot(111)
+        bars = ax2.barh(ranking.index, ranking.values, color=COLOR_SIDEBAR)
+        ax2.set_title("Ranking Acumulado de Divergências")
+        
+        for bar in bars:
+            width = bar.get_width()
+            ax2.text(width + 0.5, bar.get_y() + bar.get_height()/2, f'{int(width)}', va='center')
+        
+        fig2.tight_layout()
+        FigureCanvasTkAgg(fig2, master=tabview.tab("Ranking Geral")).get_tk_widget().pack(fill="both", expand=True)
+
+    def show_cadastro(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="Gestão de Contatos")
+        
+        self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_columnconfigure(1, weight=2)
+        self.main_frame.grid_rowconfigure(0, weight=1)
+        
+        # Frame Esquerda (Busca e Lista)
+        f_left = ctk.CTkFrame(self.main_frame, fg_color="white")
+        f_left.grid(row=0, column=0, sticky="nsew", padx=(0,10))
+        
+        # Campo de Busca
+        self.var_busca_transp.set("")
+        search_bar = ctk.CTkEntry(f_left, placeholder_text="🔍 Buscar Transportadora...", textvariable=self.var_busca_transp)
+        search_bar.pack(fill="x", padx=10, pady=10)
+        search_bar.bind("<KeyRelease>", self.filtrar_lista_transp)
+
+        self.scroll_cad = ctk.CTkScrollableFrame(f_left, fg_color="transparent")
+        self.scroll_cad.pack(fill="both", expand=True)
+        
+        # Frame Direita (Edição)
+        f_edit = ctk.CTkFrame(self.main_frame, fg_color="transparent")
+        f_edit.grid(row=0, column=1, sticky="nsew")
+        
+        # Edição Transportadora
+        c_tr = ctk.CTkFrame(f_edit, fg_color="white")
+        c_tr.pack(fill="x", pady=(0,20))
+        ctk.CTkLabel(c_tr, text="Editar Transportadora", font=("bold", 14), text_color=COLOR_SIDEBAR).pack(pady=10)
+        self.lbl_sel_transp = ctk.CTkLabel(c_tr, text="Selecione na lista...", text_color="gray", font=("Arial", 16, "bold"))
+        self.lbl_sel_transp.pack(pady=5)
+        
+        ctk.CTkLabel(c_tr, text="E-mails (separe por ; )", font=("Arial", 11), text_color="gray").pack(anchor="w", padx=20)
+        self.txt_email_transp = ctk.CTkTextbox(c_tr, height=100)
+        self.txt_email_transp.pack(fill="x", padx=20, pady=5)
+        ctk.CTkButton(c_tr, text="Salvar Alterações", command=self.salvar_contato_transp, height=40).pack(pady=15)
+
+        # Edição Times
+        c_tm = ctk.CTkFrame(f_edit, fg_color="white")
+        c_tm.pack(fill="x")
+        ctk.CTkLabel(c_tm, text="Times (Cópia)", font=("bold", 14), text_color=COLOR_SIDEBAR).pack(pady=10)
+        self.opt_filial_edit = ctk.CTkOptionMenu(c_tm, values=list(self.config_times.keys()), command=self.carregar_emails_time)
+        self.opt_filial_edit.pack(pady=5)
+        
+        ctk.CTkLabel(c_tm, text="E-mails do Time (separe por ; )", font=("Arial", 11), text_color="gray").pack(anchor="w", padx=20)
+        self.txt_email_time = ctk.CTkTextbox(c_tm, height=100)
+        self.txt_email_time.pack(fill="x", padx=20, pady=5)
+        ctk.CTkButton(c_tm, text="Salvar Time", fg_color=COLOR_SUCCESS, command=self.salvar_contato_time, height=40).pack(pady=15)
+        
+        self.render_lista_lateral()
+        self.carregar_emails_time(self.opt_filial_edit.get())
+
+    def filtrar_lista_transp(self, event):
+        termo = self.var_busca_transp.get().lower()
+        self.render_lista_lateral(termo)
+
+    def render_lista_lateral(self, filtro=""):
+        for w in self.scroll_cad.winfo_children(): w.destroy()
+        transps = sorted(self.dados_transportadoras.keys())
+        count = 0
+        for t in transps:
+            if filtro in t.lower():
+                btn = ctk.CTkButton(self.scroll_cad, text=f" {t[:30]}", fg_color="transparent", text_color="#333", anchor="w", hover_color="#E0E0E0", command=lambda x=t: self.selecionar_transp(x))
+                btn.pack(fill="x", pady=1)
+                count += 1
+        if count == 0:
+            ctk.CTkLabel(self.scroll_cad, text="Nenhum resultado.", text_color="gray").pack(pady=10)
+
+    def selecionar_transp(self, nome):
+        self.lbl_sel_transp.configure(text=nome, text_color=COLOR_SIDEBAR)
+        self.txt_email_transp.delete("0.0", "end")
+        e = self.dados_transportadoras.get(nome, "")
+        if e: 
+            self.txt_email_transp.insert("0.0", e.replace(",", ";").replace(";", ";\n"))
+
+    def salvar_contato_transp(self):
+        nm = self.lbl_sel_transp.cget("text")
+        if "Selecione" in nm: return
+        raw = self.txt_email_transp.get("0.0", "end").replace("\n", "").strip()
+        # Limpa espaços extras
+        clean_emails = ";".join([x.strip() for x in raw.split(";") if x.strip()])
+        self.dados_transportadoras[nm] = clean_emails
+        self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
+        messagebox.showinfo("Sucesso", "Salvo!")
+
+    def carregar_emails_time(self, filial):
+        self.txt_email_time.delete("0.0", "end")
+        e = self.config_times.get(filial, "")
+        if e: 
+            self.txt_email_time.insert("0.0", e.replace(",", ";").replace(";", ";\n"))
+
+    def salvar_contato_time(self):
+        f = self.opt_filial_edit.get()
+        raw = self.txt_email_time.get("0.0", "end").replace("\n", "").strip()
+        clean_emails = ";".join([x.strip() for x in raw.split(";") if x.strip()])
+        self.config_times[f] = clean_emails
+        self.salvar_json(ARQUIVO_CONFIG, self.config_times)
+        messagebox.showinfo("Sucesso", "Time Salvo!")
+
+    def show_sla(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="SLA Detalhado")
+        
+        if self.df_dash is None: 
+            ctk.CTkLabel(self.main_frame, text="Sem dados.").pack(pady=50)
+            return
+        
+        self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_columnconfigure(1, weight=3)
+        self.main_frame.grid_rowconfigure(0, weight=1)
+        
+        f_list = ctk.CTkFrame(self.main_frame, fg_color="white")
+        f_list.grid(row=0, column=0, sticky="nsew", padx=(0,10))
+        
+        scroll = ctk.CTkScrollableFrame(f_list, fg_color="transparent")
+        scroll.pack(fill="both", expand=True)
+        
+        ctk.CTkButton(scroll, text="GERAL", fg_color=COLOR_SIDEBAR, command=lambda: self.upd_sla(self.df_dash, "Geral")).pack(fill="x", pady=2)
+        
+        for t in sorted(self.df_dash['Transportadora'].unique()): 
+            ctk.CTkButton(scroll, text=f"{t[:20]}", fg_color="white", text_color="#333", border_width=1, command=lambda x=t: self.upd_sla(self.df_dash[self.df_dash['Transportadora']==x], x)).pack(fill="x", pady=2)
+        
+        self.f_chart = ctk.CTkFrame(self.main_frame, fg_color="transparent")
+        self.f_chart.grid(row=0, column=1, sticky="nsew")
+        
+        self.upd_sla(self.df_dash, "Geral")
+
+    def upd_sla(self, df, t):
+        for w in self.f_chart.winfo_children(): 
+            w.destroy()
+            
+        ctk.CTkLabel(self.f_chart, text=t, font=("bold", 20), text_color=COLOR_SIDEBAR).pack(pady=10)
+        
+        s = df['Situação'].astype(str).str.lower()
+        
+        # 4 Pilares Restaurados
+        v_ent_ok = len(df[s.str.contains("entreg") & s.str.contains("no prazo")])
+        v_ent_nok = len(df[s.str.contains("entreg") & s.str.contains("fora do prazo")])
+        v_tra_ok = len(df[s.str.contains("trânsito") & s.str.contains("no prazo")])
+        v_tra_nok = len(df[s.str.contains("trânsito") & s.str.contains("fora do prazo")])
+
+        f = ctk.CTkFrame(self.f_chart, fg_color="white", corner_radius=10)
+        f.pack(fill="both", expand=True)
+        
+        fig = Figure(figsize=(6, 4), dpi=90)
+        ax = fig.add_subplot(111)
+        
+        bars = ax.bar(['Entr\n(OK)', 'Entr\n(Nok)', 'Trans\n(OK)', 'Trans\n(Nok)'], 
+                      [v_ent_ok, v_ent_nok, v_tra_ok, v_tra_nok], 
+                      color=[COLOR_SUCCESS, COLOR_ERROR, COLOR_SIDEBAR, COLOR_ACCENT])
+        
+        ax.spines['top'].set_visible(False)
+        ax.spines['right'].set_visible(False)
+        fig.tight_layout()
+        
+        total = v_ent_ok + v_ent_nok + v_tra_ok + v_tra_nok
+        for b in bars: 
+            h = b.get_height()
+            pct = (h/total*100) if total > 0 else 0
+            ax.text(b.get_x()+b.get_width()/2., h, f'{int(h)}\n({pct:.1f}%)', ha='center', va='bottom')
+            
+        FigureCanvasTkAgg(fig, master=f).get_tk_widget().pack(fill="both", expand=True, padx=20, pady=20)
+
+    def show_historico(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="Histórico")
+        
+        scroll = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
+        scroll.pack(fill="both", expand=True)
+        
+        if not self.historico_envios: 
+            ctk.CTkLabel(scroll, text="Vazio.").pack(pady=20)
+            return
+        
+        for ev in self.historico_envios:
+            row = ctk.CTkFrame(scroll, fg_color="white", height=50)
+            row.pack(fill="x", pady=5)
+            ctk.CTkLabel(row, text="📤", font=("Arial", 20)).pack(side="left", padx=15)
+            ctk.CTkLabel(row, text=f"{ev['data']} - {ev['transportadora']}", font=("bold", 12)).pack(side="left")
+            ctk.CTkLabel(row, text=f"{ev['qtd_notas']} Envios", text_color=COLOR_SUCCESS).pack(side="right", padx=20)
+
+    def show_modelos(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="Modelos de Importação")
+        
+        scroll = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=20, pady=10)
+        
+        # Tracking
+        card1 = ctk.CTkFrame(scroll, fg_color="white", corner_radius=10)
+        card1.pack(fill="x", pady=10)
+        ctk.CTkLabel(card1, text="1. Planilha Principal (Tracking e Dashboards)", font=("Segoe UI", 18, "bold"), text_color=COLOR_SIDEBAR).pack(anchor="w", padx=20, pady=(20, 5))
+        ctk.CTkLabel(card1, text="Para que os painéis de envio e relatórios funcionem corretamente, sua planilha precisa conter as colunas abaixo:", justify="left", font=("Segoe UI", 12)).pack(anchor="w", padx=20, pady=(0, 10))
+        
+        colunas_trk = [
+            ("Transportadora", "Nome da transportadora para agrupamento de e-mails."),
+            ("Situação", "Status da entrega (ex: Entregue - No Prazo, Trânsito)."),
+            ("Prev. entrega", "Data prevista para a entrega (formato de data)."),
+            ("Remetente", "Nome ou CNPJ da filial (usado para identificar a filial do remetente automaticamente)."),
+            ("Destino", "Cidade/Estado de destino (usado para separar UFs no dashboard)."),
+            ("NF", "Número da Nota Fiscal."),
+            ("Dt. emi. (ou Emissão NF)", "Data de emissão da nota fiscal.")
+        ]
+        for col, desc in colunas_trk:
+            ctk.CTkLabel(card1, text=f"• {col}:", font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=40)
+            ctk.CTkLabel(card1, text=f"  {desc}", font=("Segoe UI", 12), text_color="#555").pack(anchor="w", padx=40, pady=(0, 5))
+        ctk.CTkLabel(card1, text="").pack(pady=5)
+
+        # XML
+        card2 = ctk.CTkFrame(scroll, fg_color="white", corner_radius=10)
+        card2.pack(fill="x", pady=10)
+        ctk.CTkLabel(card2, text="2. Planilha de Cobrança XML (CTE)", font=("Segoe UI", 18, "bold"), text_color=COLOR_SIDEBAR).pack(anchor="w", padx=20, pady=(20, 5))
+        ctk.CTkLabel(card2, text="Para o disparo automático de cobrança de arquivos XML, a planilha deve ter as seguintes colunas:", justify="left", font=("Segoe UI", 12)).pack(anchor="w", padx=20, pady=(0, 10))
+        
+        colunas_xml = [
+            ("NF", "Número da nota fiscal pendente."),
+            ("Pedido", "Número do pedido."),
+            ("Remetente", "Nome e CNPJ do remetente."),
+            ("Destinatário", "Nome e CNPJ do destinatário."),
+            ("Tomador", "Nome e CNPJ do tomador."),
+            ("Transportador", "Nome da transportadora para onde a cobrança será enviada."),
+            ("Origem", "Local de origem (ex: Viana/ES)."),
+            ("Destino", "Local de destino."),
+            ("Valor total (R$)", "Valor total da nota."),
+            ("Peso (KG)", "Peso da mercadoria."),
+            ("Qtd Vol (UN)", "Quantidade de volumes."),
+            ("Emissão", "Data de emissão da nota fiscal.")
+        ]
+        for col, desc in colunas_xml:
+            ctk.CTkLabel(card2, text=f"• {col}:", font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=40)
+            ctk.CTkLabel(card2, text=f"  {desc}", font=("Segoe UI", 12), text_color="#555").pack(anchor="w", padx=40, pady=(0, 5))
+        ctk.CTkLabel(card2, text="").pack(pady=5)
+
+    # --- TELA: COBRANÇA XML CTE ---
+    def show_painel_xml(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="Cobrança de Arquivos XML CTE")
+        
+        self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_columnconfigure(1, weight=0)
+        self.main_frame.grid_rowconfigure(0, weight=1)
+        self.main_frame.grid_rowconfigure(1, weight=0)
+        
+        card = ctk.CTkFrame(self.main_frame, fg_color="white", corner_radius=20)
+        card.grid(row=0, column=0, sticky="nsew")
+        
+        card.grid_rowconfigure(0, weight=1)
+        card.grid_rowconfigure(1, weight=0)
+        card.grid_columnconfigure(0, weight=1)
+
+        center = ctk.CTkFrame(card, fg_color="transparent")
+        center.grid(row=0, column=0, sticky="nsew")
+        
+        wrapper = ctk.CTkFrame(center, fg_color="transparent")
+        wrapper.place(relx=0.5, rely=0.5, anchor="center")
+
+        ctk.CTkLabel(wrapper, text="Processar Pendências de XML CTE", font=("Segoe UI", 28, "bold"), text_color=COLOR_SIDEBAR).pack(pady=(0, 5))
+        ctk.CTkLabel(wrapper, text="Importe a planilha de pendências para gerar cobranças direcionadas.", font=("Segoe UI", 14), text_color="gray").pack(pady=(0, 20))
+
+        frame_cfg = ctk.CTkFrame(wrapper, fg_color="#F0F8FF", corner_radius=10)
+        frame_cfg.pack(pady=5, padx=10, ipadx=10, ipady=5)
+        
+        ctk.CTkLabel(frame_cfg, text="E-mail EDI (Envio XML):", font=("Segoe UI", 11, "bold")).pack(pady=2)
+        self.entry_email_edi = ctk.CTkEntry(frame_cfg, placeholder_text="E-mail EDI", width=350, justify="center", height=25)
+        self.entry_email_edi.insert(0, "edi@exemplo.com.br")
+        self.entry_email_edi.pack(pady=5)
+        
+        ctk.CTkLabel(frame_cfg, text="E-mails CC (Cópia):", font=("Segoe UI", 11, "bold")).pack(pady=2)
+        self.entry_cc_xml = ctk.CTkEntry(frame_cfg, placeholder_text="E-mails CC", width=350, justify="center", height=25)
+        self.entry_cc_xml.pack(pady=5)
+
+        action_frame = ctk.CTkFrame(wrapper, fg_color="transparent")
+        action_frame.pack(pady=10)
+
+        col_all = ctk.CTkFrame(action_frame, fg_color="#F4F6F7", corner_radius=10)
+        col_all.pack(side="left", padx=10, ipadx=10, ipady=10)
+        ctk.CTkLabel(col_all, text="Operação em Lote", font=("bold", 12)).pack()
+        self.btn_upload_xml = ctk.CTkButton(col_all, text="📂 1. IMPORTAR PLANILHA XML", font=("Segoe UI", 13, "bold"), height=40, fg_color=COLOR_SIDEBAR, command=self.acao_upload_xml)
+        self.btn_upload_xml.pack(pady=5)
+        
+        self.btn_disparar_xml_lote = ctk.CTkButton(col_all, text="🚀 2. DISPARAR TUDO", font=("Segoe UI", 13, "bold"), height=40, fg_color=COLOR_SUCCESS, state="disabled", command=self.acao_disparar_xml)
+        self.btn_disparar_xml_lote.pack(pady=5)
+
+        col_one = ctk.CTkFrame(action_frame, fg_color="#FDF2E9", corner_radius=10)
+        col_one.pack(side="left", padx=10, ipadx=10, ipady=10)
+        ctk.CTkLabel(col_one, text="Disparo Único", font=("bold", 12), text_color="#D35400").pack()
+        self.opt_transp_individual_xml = ctk.CTkOptionMenu(col_one, values=["Carregue a planilha..."], width=200, fg_color=COLOR_ACCENT, button_color="#D35400")
+        self.opt_transp_individual_xml.pack(pady=5)
+        self.btn_disparar_individual_xml = ctk.CTkButton(col_one, text="✈️ ENVIAR SELECIONADO", font=("Segoe UI", 12, "bold"), height=40, fg_color="#E67E22", state="disabled", command=self.acao_disparar_individual_xml)
+        self.btn_disparar_individual_xml.pack(pady=5)
+
+        log_frame = ctk.CTkFrame(card, fg_color="transparent")
+        log_frame.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 20))
+        
+        lbl_log_title = ctk.CTkLabel(log_frame, text="Log de Operações:", font=("Segoe UI", 11, "bold"), text_color="gray", anchor="w")
+        lbl_log_title.pack(fill="x")
+        self.txt_log_operacoes = ctk.CTkTextbox(log_frame, height=100, fg_color="#F1F1F1", text_color="#333", font=("Consolas", 11))
+        self.txt_log_operacoes.pack(fill="x", pady=2)
+        self.txt_log_operacoes.configure(state="disabled")
+
+        if self.df_xml is not None:
+            self.log(f"♻️ Planilha de XML restaurada da memória ({len(self.df_xml)} registros).")
+            self.btn_disparar_xml_lote.configure(state="normal")
+            self.btn_disparar_individual_xml.configure(state="normal")
+            transps = sorted(list(self.df_xml['Transportador'].unique()))
+            self.opt_transp_individual_xml.configure(values=transps)
+
+        self.entry_cc_xml.delete(0, "end")
+        if self.filial_xml:
+            sigla = self.filial_xml.split(" - ")[0]
+            self.entry_cc_xml.insert(0, self.config_times.get(sigla, ""))
+            
+    def acao_upload_xml(self):
+        f = filedialog.askopenfilename(filetypes=[("Excel", "*.xlsx *.xls")])
+        if not f: return
+        try:
+            df = pd.read_excel(f)
+            df.columns = [c.strip() for c in df.columns]
+            
+            if 'Transportador' not in df.columns:
+                messagebox.showerror("Erro", "Coluna 'Transportador' não encontrada na planilha.")
+                return
+                
+            self.filial_xml = "Geral"
+            if 'Remetente' in df.columns:
+                remetentes_unicos = df['Remetente'].dropna().astype(str).unique()
+                encontrou = False
+                for r in remetentes_unicos:
+                    r_limpo = self.limpar_cnpj(r)
+                    for cnpj_key, nome_filial in MAPA_FILIAIS.items():
+                        if cnpj_key in r_limpo:
+                            self.filial_xml = nome_filial
+                            encontrou = True
+                            break
+                    if encontrou: break
+            
+            self.df_xml = df
+            
+            novas_transp_adicionadas = 0
+            novos = 0
+            for t in df['Transportador'].unique():
+                ts = str(t).strip()
+                if ts and ts not in self.dados_transportadoras:
+                    self.dados_transportadoras[ts] = ""
+                    novos += 1
+            if novos > 0: 
+                self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
+                novas_transp_adicionadas = novos
+
+            transps = sorted(list(df['Transportador'].unique()))
+            self.opt_transp_individual_xml.configure(values=transps)
+
+            self.btn_disparar_xml_lote.configure(state="normal")
+            self.btn_disparar_individual_xml.configure(state="normal")
+            
+            self.log(f"✅ Planilha de XML carregada: {len(df)} registros. Filial detectada: {self.filial_xml}.")
+            messagebox.showinfo("Sucesso", f"Planilha de pendências de XML carregada! ({len(df)} registros)")
+
+            if novas_transp_adicionadas > 0:
+                resp = messagebox.askyesno("Novas Transportadoras", f"Foram detectadas {novas_transp_adicionadas} novas transportadoras sem e-mail cadastrado.\nDeseja preencher os e-mails agora na tela de Gestão de Contatos?")
+                if resp:
+                    self.show_cadastro()
+                    return
+        except Exception as e: 
+            messagebox.showerror("Erro", f"Falha ao ler planilha: {str(e)}")
+
+    def gerar_html_cobranca_xml(self, transportadora, df_pendencias):
+        df_copy = df_pendencias.copy()
+        try:
+            df_copy['Emissão_dt'] = pd.to_datetime(df_copy['Emissão'], errors='coerce')
+            hoje = pd.to_datetime('today').normalize()
+            df_copy['QUANTIDADE DIAS PENDENTE'] = (hoje - (df_copy['Emissão_dt'] + pd.Timedelta(days=1))).dt.days
+            df_copy['QUANTIDADE DIAS PENDENTE'] = df_copy['QUANTIDADE DIAS PENDENTE'].fillna(0).apply(lambda x: int(x) if x > 0 else 0)
+            df_copy['EMISSÃO NF'] = df_copy['Emissão_dt'].dt.strftime('%d/%m/%Y').fillna(df_copy['Emissão'])
+        except:
+            df_copy['QUANTIDADE DIAS PENDENTE'] = 0
+            df_copy['EMISSÃO NF'] = df_copy['Emissão']
+            
+        def abbreviar_remetente(r):
+            r_limpo = self.limpar_cnpj(r)
+            for cnpj_key, nome_filial in MAPA_FILIAIS.items():
+                if cnpj_key in r_limpo:
+                    sigla = nome_filial.split(' - ')[0]
+                    return f"FOTUS {sigla}"
+            return str(r)[:15] + "..." if len(str(r)) > 15 else str(r)
+            
+        if 'Remetente' in df_copy.columns:
+            df_copy['Remetente'] = df_copy['Remetente'].apply(abbreviar_remetente)
+            
+        colunas_esperadas = ['Remetente', 'NF', 'EMISSÃO NF', 'Destino', 'QUANTIDADE DIAS PENDENTE']
+        colunas_exibir = [c for c in colunas_esperadas if c in df_copy.columns]
+        
+        if 'QUANTIDADE DIAS PENDENTE' in df_copy.columns:
+            df_copy = df_copy[df_copy['QUANTIDADE DIAS PENDENTE'] > 5]
+            if df_copy.empty: return None
+            df_copy = df_copy.sort_values(by='QUANTIDADE DIAS PENDENTE', ascending=False)
+            
+        tabela_html = df_copy[colunas_exibir].to_html(index=False)
+        
+        html = f"""
+        <html><head><style>body{{font-family:'Segoe UI',Arial,sans-serif;color:#333;background-color:#f9f9f9;padding:20px;}} .container{{max-width:800px;margin:0 auto;background-color:#fff;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,0.1);overflow:hidden;}} .header{{background-color:{COLOR_SIDEBAR};padding:20px;text-align:center;}} .content{{padding:15px;}} .footer{{background-color:#f1f1f1;padding:15px;text-align:center;font-size:12px;color:#777;border-top:1px solid #ddd;}} table{{border-collapse:collapse;width:100%;margin-top:10px;}}th{{background-color:{COLOR_SIDEBAR};color:white;padding:2px 4px;font-size:11px;text-align:center;}}td{{border:1px solid #eee;padding:2px 4px;font-size:11px;text-align:center;}}tr:nth-child(even){{background-color:#f8f9fa;}} h2{{color:{COLOR_SIDEBAR};margin-top:0;margin-bottom:10px;}} p{{margin:4px 0;font-size:12px;}}</style></head>
+        <body>
+            <div class="container">
+                <div class="header">
+                    <img src="cid:logo_fotus" alt="FOTUS Distribuidora Solar" height="45">
+                </div>
+                <div class="content">
+                    <h2>Solicitação de Arquivos XML (CTEs)</h2>
+                    <p>Olá, equipe <b>{transportadora}</b>,</p>
+                    <p>Gostaríamos de solicitar o envio dos arquivos <b>XML referentes aos CTEs</b> das notas relacionadas abaixo.</p>
+                    <p>Por gentileza, pedimos a padronização e envio dos arquivos diretamente para o nosso e-mail do EDI: <b><a href="mailto:{self.entry_email_edi.get()}">{self.entry_email_edi.get()}</a></b> para que os mesmos sejam devidamente parametrizados em nosso sistema.</p>
+                    {tabela_html}
+                </div>
+                <div class="footer">
+                    <b>Logística FOTUS - {self.filial_xml}</b><br>
+                    Auditoria de Controle e Tracking
+                </div>
+            </div>
+        </body></html>
+        """
+        return html
+
+    def acao_disparar_xml(self):
+        if self.df_xml is None: return
+        df = self.df_xml
+        
+        resp = messagebox.askyesno("Confirmar Disparo em Lote", f"Deseja disparar para TODAS as {len(df['Transportador'].unique())} transportadoras?")
+        if not resp: return
+        
+        count = 0
+        
+        email_cc = self.tratar_emails(self.entry_cc_xml.get())
+        
+        for t in df['Transportador'].unique():
+            email_to = self.tratar_emails(self.dados_transportadoras.get(str(t).strip(), ""))
+            df_t = df[df['Transportador'] == t]
+            corpo = self.gerar_html_cobranca_xml(t, df_t)
+            if not corpo: continue
+            try:
+                if not email_to: continue
+                outlook = win32.Dispatch('Outlook.Application')
+                mail = outlook.CreateItem(0)
+                self._adicionar_destinatarios(mail, email_to, 1)
+                if email_cc:
+                    self._adicionar_destinatarios(mail, email_cc, 2)
+                mail.Subject = f"Pendência de Arquivo XML (CTE) - {t} ({self.filial_xml}) - {datetime.now().strftime('%d/%m/%Y')}"
+                
+                logo_path = resource_path("logo_fotus_branca.png")
+                if os.path.exists(logo_path):
+                    attachment = mail.Attachments.Add(logo_path)
+                    attachment.PropertyAccessor.SetProperty("http://schemas.microsoft.com/mapi/proptag/0x3712001F", "logo_fotus")
+                    
+                mail.HTMLBody = corpo
+                mail.Send()
+                self.registrar_historico(f"{t} (XML CTE)", len(df_t))
+                self.log(f"✅ E-mail XML enviado para {t}.")
+                count += 1
+                self.update()
+                time.sleep(5)
+            except Exception as e:
+                self.log(f"❌ Falha ao enviar para {t}: {str(e)}")
+        self.log(f"🚀 Disparo em lote concluído. {count} e-mails enviados.")
+        messagebox.showinfo("Disparo Concluído", f"{count} e-mails de cobrança XML enviados.")
+
+    def acao_disparar_individual_xml(self):
+        target = self.opt_transp_individual_xml.get()
+        if not target or target == "Carregue a planilha...": return
+        df = self.df_xml
+        df_target = df[df['Transportador'] == target]
+        if df_target.empty: return
+        
+        resp = messagebox.askyesno("Confirmar Disparo Individual", f"Deseja enviar cobrança XML APENAS para {target}?")
+        if not resp: return
+        
+        email_to = self.tratar_emails(self.dados_transportadoras.get(str(target).strip(), ""))
+        email_cc = self.tratar_emails(self.entry_cc_xml.get())
+        
+        corpo = self.gerar_html_cobranca_xml(target, df_target)
+        if not corpo:
+            messagebox.showinfo("Aviso", f"Não há notas com mais de 5 dias de pendência para {target}.")
+            return
+            
+        try:
+            if not email_to:
+                messagebox.showwarning("Aviso", "Transportador sem e-mail cadastrado.")
+                return
+            outlook = win32.Dispatch('Outlook.Application')
+            mail = outlook.CreateItem(0)
+            self._adicionar_destinatarios(mail, email_to, 1)
+            if email_cc: self._adicionar_destinatarios(mail, email_cc, 2)
+            mail.Subject = f"Pendência de Arquivo XML (CTE) - {target} ({self.filial_xml}) - {datetime.now().strftime('%d/%m/%Y')}"
+            
+            logo_path = resource_path("logo_fotus_branca.png")
+            if os.path.exists(logo_path):
+                attachment = mail.Attachments.Add(logo_path)
+                attachment.PropertyAccessor.SetProperty("http://schemas.microsoft.com/mapi/proptag/0x3712001F", "logo_fotus")
+                
+            mail.HTMLBody = corpo
+            mail.Display()
+            self.registrar_historico(f"{target} (XML CTE)", len(df_target))
+            self.log(f"✅ E-mail XML individual enviado para {target}.")
+            messagebox.showinfo("Sucesso", f"Enviado para {target}!")
+        except Exception as e:
+            self.log(f"❌ Falha ao enviar individual para {target}: {str(e)}")
+            messagebox.showerror("Erro", str(e))
+
+if __name__ == "__main__":
+    try:
+        import pyi_splash
+        pyi_splash.close()
+    except ImportError:
+        pass
+        
+    app = AppLogistica()
+    app.mainloop()
