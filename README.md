@@ -108,9 +108,9 @@ processo sem console.
    o build morre com `PermissionError: [WinError 32]` e o `dist/` continua
    com o binário anterior — publicar ali enviaria a versão errada. Gerando
    fora da pasta sincronizada o problema não acontece:
-   ```bash
-   python -m PyInstaller RPA_DISPARO_DE_EMAILS_LOG.spec --noconfirm ^
-     --distpath %LOCALAPPDATA%pa_build\dist --workpath %LOCALAPPDATA%pa_build\work
+   ```bat
+   set SAIDA=%LOCALAPPDATA%\rpa_build
+   python -m PyInstaller RPA_DISPARO_DE_EMAILS_LOG.spec --noconfirm --distpath "%SAIDA%\dist" --workpath "%SAIDA%\work"
    ```
    Depois use `--exe` para apontar o publicador a esse caminho, ou copie o
    arquivo para `dist/`.
