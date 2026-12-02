@@ -2187,14 +2187,24 @@ class AppLogistica(ctk.CTk):
             return
 
         # 1) Contatos por unidade: fonte principal na hora do disparo.
-        novo_por_unidade = {}
-        for sigla, por_nome in dados.items():
-            novo_por_unidade[sigla] = {
-                nome: ";".join(emails) for nome, emails in por_nome.items() if emails
-            }
-
+        #    MESCLA, nao substitui. A planilha atualiza quem ela traz, e o que
+        #    foi cadastrado a mao na tela de contatos continua valendo. Trocar
+        #    o dicionario inteiro apagaria silenciosamente o preenchimento
+        #    manual do time a cada reimportacao.
         self._backup_seguranca(ARQUIVO_DB_UNIDADE)
-        self.dados_transportadoras_unidade = novo_por_unidade
+        for sigla, por_nome in dados.items():
+            destino = self.dados_transportadoras_unidade.setdefault(sigla, {})
+            for nome, emails in por_nome.items():
+                if emails:
+                    destino[nome] = ";".join(emails)
+
+        mantidos = sum(
+            1
+            for sigla, por_nome in self.dados_transportadoras_unidade.items()
+            for nome in por_nome
+            if nome not in (dados.get(sigla) or {})
+        )
+
         self.salvar_json(ARQUIVO_DB_UNIDADE, self.dados_transportadoras_unidade)
         self.recarregar_indice_unidade()
 
@@ -2245,7 +2255,8 @@ class AppLogistica(ctk.CTk):
             "Importação concluída",
             f"{total_contatos} contatos gravados em {len(self.dados_transportadoras_unidade)} unidades.\n"
             f"{preenchidos} transportadoras do cadastro global foram preenchidas.\n"
-            f"{len(plano['confirmar'])} ambíguas ficaram para conferência manual.\n\n"
+            f"{len(plano['confirmar'])} ambíguas ficaram para conferência manual.\n"
+            f"{mantidos} contatos cadastrados à mão foram preservados.\n\n"
             + ("Enviado ao Supabase: disponível em qualquer máquina."
                if enviado else
                "Supabase não configurado: os contatos ficaram apenas nesta máquina.")
