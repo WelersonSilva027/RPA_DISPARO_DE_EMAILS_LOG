@@ -224,8 +224,13 @@ class SupabaseSync:
         dados = {}
         for r in rows:
             nome, filial = str(r.get("nome") or "").strip(), str(r.get("filial") or "").strip()
-            if nome and filial:
-                dados.setdefault(filial, {})[nome] = str(r.get("emails") or "")
+            emails = str(r.get("emails") or "").strip()
+            # Linha sem e-mail nao carrega informacao: no disparo da no mesmo
+            # que nao existir, e a tabela nao aceita DELETE (protecao anti-perda),
+            # entao limpar um contato deixa a linha para tras. Filtrar aqui
+            # impede que esse residuo entre no cache local.
+            if nome and filial and emails:
+                dados.setdefault(filial, {})[nome] = emails
         return dados
 
     def salvar_transportadora_unidade(self, nome, filial, emails):

@@ -145,6 +145,10 @@ MAX_BACKUPS = 10
 # Siglas das filiais com time de CC configuravel
 SIGLAS_TIMES = ["ES", "SP", "GO", "MT", "SC", "PE", "PA", "BA"]
 
+# Rotulo do cadastro global na tela de contatos. O contato de uma unidade
+# tem precedencia sobre ele na hora do disparo.
+ESCOPO_GLOBAL = "Global (todas as unidades)"
+
 # --- MAPA DE FILIAIS OFICIAL ---
 MAPA_FILIAIS = {
     "07117654000149": "ES - Espírito Santo",
@@ -202,6 +206,7 @@ class AppLogistica(ctk.CTk):
         self.var_force_send = ctk.BooleanVar(value=False)
         self.var_dash_view = ctk.StringVar(value="Visão Individual")
         self.var_busca_transp = ctk.StringVar() # Variável para busca de contatos
+        self.var_escopo_transp = ctk.StringVar(value=ESCOPO_GLOBAL)
         
         for s in SIGLAS_TIMES:
             if s not in self.config_times:
@@ -2017,6 +2022,24 @@ class AppLogistica(ctk.CTk):
         self.lbl_sel_transp = ctk.CTkLabel(c_tr, text="Selecione na lista...", text_color="gray", font=("Arial", 15, "bold"), wraplength=480)
         self.lbl_sel_transp.pack(pady=4, padx=16)
         
+        # Escopo do contato. Sem isto, editar uma transportadora que ja tem
+        # contato de unidade gravaria no cadastro global e a alteracao seria
+        # silenciosamente ignorada no disparo, que consulta a unidade primeiro.
+        ctk.CTkLabel(c_tr, text="Contato de:", font=("Arial", 11), text_color="gray").pack(anchor="w", padx=20)
+        self.var_escopo_transp.set(ESCOPO_GLOBAL)
+        ctk.CTkOptionMenu(
+            c_tr,
+            variable=self.var_escopo_transp,
+            values=[ESCOPO_GLOBAL] + SIGLAS_TIMES,
+            command=self.trocar_escopo_transp,
+            height=32,
+        ).pack(fill="x", padx=20, pady=(0, 6))
+
+        self.lbl_escopo_info = ctk.CTkLabel(
+            c_tr, text="", font=("Arial", 11), text_color="gray", wraplength=480, justify="left"
+        )
+        self.lbl_escopo_info.pack(anchor="w", padx=20, pady=(0, 4))
+
         ctk.CTkLabel(c_tr, text="E-mails (separe por ; )", font=("Arial", 11), text_color="gray").pack(anchor="w", padx=20)
         self.txt_email_transp = ctk.CTkTextbox(c_tr, height=95)
         self.txt_email_transp.pack(fill="x", padx=20, pady=5)
@@ -2055,10 +2078,67 @@ class AppLogistica(ctk.CTk):
 
     def selecionar_transp(self, nome):
         self.lbl_sel_transp.configure(text=nome, text_color=COLOR_SIDEBAR)
+        self.carregar_emails_transp()
+
+    def trocar_escopo_transp(self, _valor=None):
+        """Recarrega a caixa de e-mails ao trocar de unidade."""
+        self.carregar_emails_transp()
+
+    def _entrada_unidade(self, nome, sigla):
+        """Chave ja existente dessa transportadora na unidade, se houver.
+
+        Evita criar "BRASPRESS TRANSPORTES URGENTES LTDA" ao lado de
+        "Braspress Transportes" na mesma unidade: a edicao atualiza a entrada
+        que o disparo ja encontra, em vez de duplicar o cadastro.
+        """
+        por_nome = (self.dados_transportadoras_unidade or {}).get(sigla) or {}
+        if nome in por_nome:
+            return nome
+        _emails, casado, _conf = imp_transp.resolver(nome, sigla, self.indice_transp_unidade)
+        return casado if casado and casado in por_nome else None
+
+    def carregar_emails_transp(self):
+        """Mostra os e-mails do escopo escolhido e diz qual vale no disparo."""
+        nome = self.lbl_sel_transp.cget("text")
         self.txt_email_transp.delete("0.0", "end")
-        e = self.dados_transportadoras.get(nome, "")
-        if e: 
-            self.txt_email_transp.insert("0.0", e.replace(",", ";").replace(";", ";\n"))
+        if "Selecione" in nome:
+            self.lbl_escopo_info.configure(text="")
+            return
+
+        escopo = self.var_escopo_transp.get()
+        if escopo == ESCOPO_GLOBAL:
+            emails = str(self.dados_transportadoras.get(nome) or "")
+        else:
+            chave = self._entrada_unidade(nome, escopo)
+            emails = str((self.dados_transportadoras_unidade.get(escopo) or {}).get(chave) or "") if chave else ""
+
+        if emails:
+            self.txt_email_transp.insert("0.0", emails.replace(",", ";").replace(";", ";\n"))
+
+        # Lista as unidades com contato proprio: sao elas que mandam no disparo.
+        com_contato = []
+        for sigla in SIGLAS_TIMES:
+            chave = self._entrada_unidade(nome, sigla)
+            if chave and str((self.dados_transportadoras_unidade.get(sigla) or {}).get(chave) or "").strip():
+                com_contato.append(sigla)
+
+        if escopo == ESCOPO_GLOBAL and com_contato:
+            self.lbl_escopo_info.configure(
+                text=("\u26a0\ufe0f Unidades com contato pr\u00f3prio: " + ", ".join(com_contato) +
+                      ".\nNessas filiais o disparo usa o contato da unidade, n\u00e3o este global."),
+                text_color=COLOR_ERROR,
+            )
+        elif escopo == ESCOPO_GLOBAL:
+            self.lbl_escopo_info.configure(
+                text="Usado em todas as filiais que n\u00e3o tiverem contato pr\u00f3prio.",
+                text_color="gray",
+            )
+        else:
+            marca = " (j\u00e1 cadastrada)" if escopo in com_contato else " (ainda sem contato)"
+            self.lbl_escopo_info.configure(
+                text=f"Contato exclusivo da filial {escopo}{marca}. Tem prioridade sobre o global.",
+                text_color=COLOR_INFO,
+            )
 
     def acao_importar_planilha_contatos(self):
         """Importa os e-mails das transportadoras da planilha por unidade.
@@ -2225,10 +2305,24 @@ class AppLogistica(ctk.CTk):
         raw = self.txt_email_transp.get("0.0", "end").replace("\n", "").strip()
         # Limpa espaços extras
         clean_emails = ";".join([x.strip() for x in raw.split(";") if x.strip()])
-        self.dados_transportadoras[nm] = clean_emails
-        self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
+        escopo = self.var_escopo_transp.get()
+        if escopo == ESCOPO_GLOBAL:
+            self.dados_transportadoras[nm] = clean_emails
+            self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
+        else:
+            # Atualiza a entrada que o disparo ja encontra nessa unidade; se
+            # ainda nao existir, cadastra sob o nome como veio das cargas.
+            chave = self._entrada_unidade(nm, escopo) or nm
+            self.dados_transportadoras_unidade.setdefault(escopo, {})[chave] = clean_emails
+            self.salvar_json(ARQUIVO_DB_UNIDADE, self.dados_transportadoras_unidade)
+            self.recarregar_indice_unidade()
+            nm = chave
+
         if self.supabase.is_configured():
-            ok = self.supabase.salvar_transportadora(nm, clean_emails)
+            if escopo == ESCOPO_GLOBAL:
+                ok = self.supabase.salvar_transportadora(nm, clean_emails)
+            else:
+                ok = self.supabase.salvar_transportadora_unidade(nm, escopo, clean_emails)
             self._atualizar_status_supabase()
             if ok:
                 messagebox.showinfo("Sucesso", "Salvo e sincronizado no Supabase!")
