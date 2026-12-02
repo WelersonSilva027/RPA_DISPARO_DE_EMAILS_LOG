@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 #
-# Receita de build do Tracking Logistico FOTUS.
-# Gere com:  pyinstaller "Tracking Logistico FOTUS.spec" --noconfirm
+# Receita de build do RPA_DISPARO_DE_EMAILS_LOG.
+# Gere com:  pyinstaller "RPA_DISPARO_DE_EMAILS_LOG.spec" --noconfirm
 #
 # Observacao: db_supabase_config.json NAO e empacotado de proposito.
 # A chave fica ao lado do .exe (ou em um .env) e e configurada pela
@@ -63,7 +63,7 @@ exe = EXE(
     splash,
     splash.binaries,
     [],
-    name='Tracking Logistico FOTUS',
+    name='RPA_DISPARO_DE_EMAILS_LOG',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

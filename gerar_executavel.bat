@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo =======================================================
-echo  Tracking Logistico FOTUS - Compilacao do executavel
+echo  RPA_DISPARO_DE_EMAILS_LOG - Compilacao do executavel
 echo =======================================================
 echo.
 echo [1/3] Instalando dependencias do projeto...
@@ -13,13 +13,13 @@ python -m pip install pyinstaller
 echo.
 
 echo [2/3] Compilando a partir do arquivo .spec...
-pyinstaller "Tracking Logistico FOTUS.spec" --noconfirm
+pyinstaller "RPA_DISPARO_DE_EMAILS_LOG.spec" --noconfirm
 if errorlevel 1 goto erro
 echo.
 
 echo [3/3] Concluido.
 echo =======================================================
-echo  Executavel gerado em: dist\Tracking Logistico FOTUS.exe
+echo  Executavel gerado em: dist\RPA_DISPARO_DE_EMAILS_LOG.exe
 echo.
 echo  IMPORTANTE: copie o arquivo db_supabase_config.json
 echo  (ou um .env com SUPABASE_URL e SUPABASE_KEY) para a

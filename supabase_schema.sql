@@ -1,5 +1,5 @@
 -- ============================================================================
--- Schema Supabase - Tracking Logistico FOTUS
+-- Schema Supabase - RPA_DISPARO_DE_EMAILS_LOG
 -- Execute este script no SQL Editor do seu projeto Supabase.
 -- Idempotente: pode ser reexecutado com seguranca.
 -- ============================================================================
