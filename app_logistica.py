@@ -4,7 +4,7 @@ import pandas as pd
 import json
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, date, timedelta
 import win32com.client as win32
 import numpy as np
 import io
@@ -13,6 +13,7 @@ import glob
 import sys
 import time
 from PIL import Image
+from supabase_sync import SupabaseSync
 
 def resource_path(relative_path):
     """ Get absolute path to resource, works for dev and for PyInstaller """
@@ -21,6 +22,72 @@ def resource_path(relative_path):
     except Exception:
         base_path = os.path.abspath(".")
     return os.path.join(base_path, relative_path)
+
+
+def parse_datas(serie):
+    """Converte uma Series (datetime, DD/MM/YYYY ou YYYY-MM-DD) para datetime64[ns] sem inverter dia e mes."""
+    if pd.api.types.is_datetime64_any_dtype(serie):
+        return pd.to_datetime(serie, errors='coerce').astype('datetime64[ns]')
+
+    resultado = pd.Series(pd.NaT, index=serie.index, dtype='datetime64[ns]')
+    is_dt_obj = serie.apply(lambda v: isinstance(v, (pd.Timestamp, datetime, date)))
+    if is_dt_obj.any():
+        resultado.loc[is_dt_obj] = pd.to_datetime(serie.loc[is_dt_obj], errors='coerce').astype('datetime64[ns]')
+
+    restante = serie.loc[~is_dt_obj]
+    if restante.empty:
+        return resultado
+
+    texto = restante.astype(str).str.strip()
+    valido = ~texto.isin(['', 'nan', 'None', 'NaT', 'nat', 'null', 'NULL']) & restante.notna()
+    texto = texto.loc[valido]
+    if texto.empty:
+        return resultado
+
+    mask_iso = texto.str.match(r'^\d{4}[-/\.]\d{1,2}[-/\.]\d{1,2}')
+    if mask_iso.any():
+        iso_parsed = pd.to_datetime(
+            texto.loc[mask_iso], format='mixed', dayfirst=False, yearfirst=True, errors='coerce'
+        ).astype('datetime64[ns]')
+        resultado.loc[iso_parsed.index] = iso_parsed
+
+    mask_br = (~mask_iso) & texto.str.match(r'^\d{1,2}[-/\.]\d{1,2}[-/\.]\d{2,4}')
+    if mask_br.any():
+        br_parsed = pd.to_datetime(
+            texto.loc[mask_br], format='mixed', dayfirst=True, errors='coerce'
+        ).astype('datetime64[ns]')
+        resultado.loc[br_parsed.index] = br_parsed
+
+    mask_outros = (~mask_iso) & (~mask_br)
+    if mask_outros.any():
+        outros_parsed = pd.to_datetime(
+            texto.loc[mask_outros], format='mixed', dayfirst=True, errors='coerce'
+        ).astype('datetime64[ns]')
+        resultado.loc[outros_parsed.index] = outros_parsed
+
+    return resultado
+
+
+def processar_datas_tracking(df, usar_data_filtro_existente=False):
+    """Padroniza datas de previsao/emissao e recalcula Dias em Atraso e Dias Restantes."""
+    tem_prev = 'Prev. entrega' in df.columns
+    if tem_prev:
+        df['Prev. entrega'] = parse_datas(df['Prev. entrega'])
+        prev_norm = df['Prev. entrega'].dt.normalize()
+        hoje = pd.Timestamp.now().normalize()
+        df['Dias em Atraso'] = (hoje - prev_norm).dt.days.fillna(0).astype(int)
+        df['Dias Restantes'] = (prev_norm - hoje).dt.days.fillna(-999).astype(int)
+    else:
+        df['Dias em Atraso'] = 0
+        df['Dias Restantes'] = 0
+
+    candidatos_dt = ['DATA_FILTRO', 'Dt. emi.', 'Emissão NF', 'Data Emissão'] if usar_data_filtro_existente else ['Dt. emi.', 'Emissão NF', 'Data Emissão']
+    col_dt = next((c for c in candidatos_dt if c in df.columns), None)
+    if col_dt:
+        df['DATA_FILTRO'] = parse_datas(df[col_dt])
+    else:
+        df['DATA_FILTRO'] = pd.NaT
+    return tem_prev
 
 # --- GRÁFICOS ---
 from matplotlib.figure import Figure
@@ -52,11 +119,29 @@ COLORS_STATUS = {
 }
 
 # --- ARQUIVOS ---
-ARQUIVO_DB = "db_transportadoras.json"
-ARQUIVO_HISTORICO = "db_historico.json"
-ARQUIVO_AUDIT_HIST = "db_auditoria_hist.json"
-ARQUIVO_CONFIG = "db_config_times.json"
-PASTA_DADOS = "dados_filiais"
+def diretorio_dados():
+    """Pasta estavel para dados e configuracoes.
+
+    No executavel empacotado aponta para a pasta do .exe; em desenvolvimento,
+    para a pasta do script. Evita que os JSONs sejam gravados no diretorio de
+    trabalho do atalho que iniciou o app.
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+DIR_DADOS = diretorio_dados()
+ARQUIVO_DB = os.path.join(DIR_DADOS, "db_transportadoras.json")
+ARQUIVO_HISTORICO = os.path.join(DIR_DADOS, "db_historico.json")
+ARQUIVO_AUDIT_HIST = os.path.join(DIR_DADOS, "db_auditoria_hist.json")
+ARQUIVO_CONFIG = os.path.join(DIR_DADOS, "db_config_times.json")
+PASTA_DADOS = os.path.join(DIR_DADOS, "dados_filiais")
+PASTA_BACKUP = os.path.join(DIR_DADOS, "backups_locais")
+MAX_BACKUPS = 10
+
+# Siglas das filiais com time de CC configuravel
+SIGLAS_TIMES = ["ES", "SP", "GO", "SC", "PE", "PA", "BA"]
 
 # --- MAPA DE FILIAIS OFICIAL ---
 MAPA_FILIAIS = {
@@ -75,12 +160,13 @@ class AppLogistica(ctk.CTk):
         super().__init__()
 
         self.title("Fotus Energia Solar - Intelligent Process Automation v35.1")
+        self.minsize(1100, 680)
         try: 
             self.state('zoomed') 
         except: 
-            self.geometry("1400x800")
+            self.geometry("1366x768")
         
-        self.grid_columnconfigure(0, minsize=320, weight=0)
+        self.grid_columnconfigure(0, minsize=275, weight=0)
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
@@ -96,6 +182,7 @@ class AppLogistica(ctk.CTk):
         self.historico_envios = self.carregar_json(ARQUIVO_HISTORICO, is_list=True)
         self.historico_auditoria = self.carregar_json(ARQUIVO_AUDIT_HIST, is_list=True)
         self.config_times = self.carregar_json(ARQUIVO_CONFIG)
+        self.supabase = SupabaseSync()
         
         self.df_atual = None
         self.df_dash = None
@@ -109,52 +196,80 @@ class AppLogistica(ctk.CTk):
         self.var_dash_view = ctk.StringVar(value="Visão Individual")
         self.var_busca_transp = ctk.StringVar() # Variável para busca de contatos
         
-        for s in ["ES", "SP", "GO", "SC", "PE", "PA", "BA"]:
+        for s in SIGLAS_TIMES:
             if s not in self.config_times:
                 self.config_times[s] = ""
         self.salvar_json(ARQUIVO_CONFIG, self.config_times)
+        self.sincronizar_contatos_e_historico()
 
         # --- SIDEBAR ---
-        self.sidebar = ctk.CTkFrame(self, width=320, corner_radius=0, fg_color=COLOR_SIDEBAR)
+        self.sidebar = ctk.CTkFrame(self, width=275, corner_radius=0, fg_color=COLOR_SIDEBAR)
         self.sidebar.grid(row=0, column=0, sticky="nsew")
         self.sidebar.grid_propagate(False)
-        self.sidebar.grid_rowconfigure(20, weight=1)
 
         try:
             img = Image.open(resource_path("logo_fotus_branca.png"))
             w, h = img.size
             ratio = w / h
-            new_w = 180
+            new_w = 155
             new_h = int(new_w / ratio)
             self.logo_image = ctk.CTkImage(light_image=img, dark_image=img, size=(new_w, new_h))
-            ctk.CTkLabel(self.sidebar, text="", image=self.logo_image).pack(pady=(40, 5))
+            ctk.CTkLabel(self.sidebar, text="", image=self.logo_image).pack(pady=(20, 10))
         except:
-            ctk.CTkLabel(self.sidebar, text="FOTUS", font=("Segoe UI", 36, "bold"), text_color="white").pack(pady=(50, 60))
+            ctk.CTkLabel(self.sidebar, text="FOTUS", font=("Segoe UI", 32, "bold"), text_color="white").pack(pady=(24, 14))
 
-        self.btn_painel = self.criar_btn_menu("🚀   Painel de Disparo", self.show_painel)
-        self.btn_xml = self.criar_btn_menu("📄   Cobrança XML CTE", self.show_painel_xml)
-        self.btn_dash = self.criar_btn_menu("📊   Relatório Gerencial", self.show_dashboard)
-        self.btn_comp = self.criar_btn_menu("🌎   Análise de Filiais", self.show_comparativo)
-        self.btn_prev = self.criar_btn_menu("⏳   Gestão Preventiva", self.show_preventivo)
-        self.btn_sla = self.criar_btn_menu("📈   Detalhes SLA", self.show_sla)
-        self.btn_cad = self.criar_btn_menu("👥   Gestão Contatos", self.show_cadastro)
-        self.btn_audit = self.criar_btn_menu("🔍   Auditoria", self.show_auditoria)
-        self.btn_modelos = self.criar_btn_menu("📚   Modelos de Planilha", self.show_modelos)
-        self.btn_hist = self.criar_btn_menu("📜   Histórico", self.show_historico)
-        
-        ctk.CTkButton(self.sidebar, text="🗑️ Limpar Base de Dados", fg_color="#C0392B", hover_color="#922B21", 
-                      height=40, anchor="w", command=self.limpar_base_dados).pack(fill="x", padx=20, pady=(40, 10))
+        # Rodape fixo da sidebar (empacotado antes do scroll para nunca ser cortado)
+        footer_sidebar = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        footer_sidebar.pack(side="bottom", fill="x", padx=16, pady=(6, 12))
 
-        ctk.CTkLabel(self.sidebar, text="v35.1 Fixed", font=("Arial", 10), text_color="#607D8B").pack(side="bottom", pady=(5, 20))
-        ctk.CTkLabel(self.sidebar, text="LOGISTICS INTELLIGENCE", font=("Segoe UI", 11, "bold"), text_color="#AAB7C4").pack(side="bottom", pady=(0, 0))
+        ctk.CTkButton(
+            footer_sidebar,
+            text="🗑️ Limpar Base de Dados",
+            fg_color="#C0392B",
+            hover_color="#922B21",
+            height=36,
+            anchor="w",
+            command=self.limpar_base_dados,
+        ).pack(fill="x", pady=(0, 6))
+
+        self.btn_supabase_status = ctk.CTkButton(
+            footer_sidebar,
+            text="☁️ Supabase",
+            fg_color="#34495E",
+            hover_color="#2C3E50",
+            height=34,
+            anchor="w",
+            command=self.abrir_config_supabase,
+        )
+        self.btn_supabase_status.pack(fill="x", pady=(0, 8))
+        self._atualizar_status_supabase()
+
         try:
             img_robot = Image.open(resource_path("logo_app_nobg.png"))
-            robot_image = ctk.CTkImage(light_image=img_robot, dark_image=img_robot, size=(120, 120))
-            self.lbl_robot = ctk.CTkLabel(self.sidebar, text="", image=robot_image)
-            self.lbl_robot.pack(side="bottom", pady=(0, 5))
-            self.lbl_robot.image = robot_image 
+            robot_image = ctk.CTkImage(light_image=img_robot, dark_image=img_robot, size=(84, 84))
+            self.lbl_robot = ctk.CTkLabel(footer_sidebar, text="", image=robot_image)
+            self.lbl_robot.pack(pady=(2, 2))
+            self.lbl_robot.image = robot_image
         except:
             pass
+
+        ctk.CTkLabel(footer_sidebar, text="LOGISTICS INTELLIGENCE", font=("Segoe UI", 10, "bold"), text_color="#AAB7C4").pack()
+        ctk.CTkLabel(footer_sidebar, text="v35.1 Fixed", font=("Arial", 10), text_color="#607D8B").pack()
+
+        # Area de navegacao com rolagem para caber em qualquer resolucao/DPI
+        self.menu_scroll = ctk.CTkScrollableFrame(self.sidebar, fg_color="transparent")
+        self.menu_scroll.pack(fill="both", expand=True, padx=0, pady=(0, 4))
+
+        self.btn_painel = self.criar_btn_menu("🚀   Painel de Disparo", self.show_painel, master=self.menu_scroll)
+        self.btn_xml = self.criar_btn_menu("📄   Cobrança XML CTE", self.show_painel_xml, master=self.menu_scroll)
+        self.btn_dash = self.criar_btn_menu("📊   Relatório Gerencial", self.show_dashboard, master=self.menu_scroll)
+        self.btn_comp = self.criar_btn_menu("🌎   Análise de Filiais", self.show_comparativo, master=self.menu_scroll)
+        self.btn_prev = self.criar_btn_menu("⏳   Gestão Preventiva", self.show_preventivo, master=self.menu_scroll)
+        self.btn_sla = self.criar_btn_menu("📈   Detalhes SLA", self.show_sla, master=self.menu_scroll)
+        self.btn_cad = self.criar_btn_menu("👥   Gestão Contatos", self.show_cadastro, master=self.menu_scroll)
+        self.btn_audit = self.criar_btn_menu("🔍   Auditoria", self.show_auditoria, master=self.menu_scroll)
+        self.btn_modelos = self.criar_btn_menu("📚   Modelos de Planilha", self.show_modelos, master=self.menu_scroll)
+        self.btn_hist = self.criar_btn_menu("📜   Histórico", self.show_historico, master=self.menu_scroll)
 
         # --- CONTEÚDO ---
         self.content_area = ctk.CTkFrame(self, corner_radius=0, fg_color=COLOR_BG_MAIN)
@@ -162,30 +277,31 @@ class AppLogistica(ctk.CTk):
         self.content_area.grid_columnconfigure(0, weight=1)
         self.content_area.grid_rowconfigure(1, weight=1)
 
-        self.topbar = ctk.CTkFrame(self.content_area, height=80, fg_color="white", corner_radius=0)
+        self.topbar = ctk.CTkFrame(self.content_area, height=68, fg_color="white", corner_radius=0)
         self.topbar.grid(row=0, column=0, sticky="ew")
         
-        self.lbl_page_title = ctk.CTkLabel(self.topbar, text="Visão Geral", font=("Segoe UI", 26, "bold"), text_color=COLOR_SIDEBAR)
-        self.lbl_page_title.pack(side="left", padx=50, pady=25)
+        self.lbl_page_title = ctk.CTkLabel(self.topbar, text="Visão Geral", font=("Segoe UI", 22, "bold"), text_color=COLOR_SIDEBAR)
+        self.lbl_page_title.pack(side="left", padx=30, pady=18)
 
         frame_ctx = ctk.CTkFrame(self.topbar, fg_color="transparent")
-        frame_ctx.pack(side="right", padx=40)
-        ctk.CTkLabel(frame_ctx, text="Contexto:", font=("Arial", 12), text_color="gray").pack(side="left", padx=10)
+        frame_ctx.pack(side="right", padx=30)
+        ctk.CTkLabel(frame_ctx, text="Contexto:", font=("Arial", 12), text_color="gray").pack(side="left", padx=8)
         self.opt_filial = ctk.CTkOptionMenu(frame_ctx, values=["Nenhuma"] + self.listar_filiais_salvas(), 
-                                            width=220, height=35, fg_color=COLOR_SIDEBAR, command=self.trocar_contexto)
+                                            width=210, height=34, fg_color=COLOR_SIDEBAR, command=self.trocar_contexto)
         self.opt_filial.pack(side="left")
 
         self.main_frame = ctk.CTkFrame(self.content_area, fg_color="transparent")
-        self.main_frame.grid(row=1, column=0, sticky="nsew", padx=50, pady=40)
+        self.main_frame.grid(row=1, column=0, sticky="nsew", padx=25, pady=20)
 
         self.show_painel()
 
     # --- HELPERS ---
-    def criar_btn_menu(self, texto, comando):
-        btn = ctk.CTkButton(self.sidebar, text=f"  {texto}", command=comando, 
+    def criar_btn_menu(self, texto, comando, master=None):
+        alvo = master if master is not None else self.sidebar
+        btn = ctk.CTkButton(alvo, text=f"  {texto}", command=comando, 
                             fg_color="transparent", text_color=COLOR_TEXT_MENU, hover_color=COLOR_BTN_HOVER,
-                            anchor="w", height=55, font=("Segoe UI", 15), corner_radius=0)
-        btn.pack(fill="x", padx=0, pady=2)
+                            anchor="w", height=42, font=("Segoe UI", 14), corner_radius=6)
+        btn.pack(fill="x", padx=4, pady=2)
         return btn
 
     def limpar_main_frame(self):
@@ -206,7 +322,229 @@ class AppLogistica(ctk.CTk):
             json.dump(d, file, indent=4)
 
     def listar_filiais_salvas(self):
-        return sorted([f.replace(".json", "") for f in os.listdir(PASTA_DADOS) if f.endswith(".json")])
+        locais = {f.replace(".json", "") for f in os.listdir(PASTA_DADOS) if f.endswith(".json")}
+        if hasattr(self, "supabase") and self.supabase.is_configured():
+            remotas = self.supabase.listar_filiais()
+            self._atualizar_status_supabase()
+            if remotas is not None:
+                locais.update(remotas)
+        return sorted(locais)
+
+    def _atualizar_status_supabase(self):
+        btn = self.__dict__.get("btn_supabase_status")
+        if btn is None:
+            return
+        if not self.supabase.is_configured():
+            btn.configure(text="⚪ Supabase: Não configurado", fg_color="#566573")
+        elif self.supabase.online:
+            btn.configure(text="🟢 Supabase: Online", fg_color="#1E8449")
+        else:
+            btn.configure(text="🟡 Supabase: Cache Local", fg_color="#B7791F")
+
+    def _backup_seguranca(self, arquivo):
+        """Guarda uma copia do arquivo antes de sobrescreve-lo com dados remotos."""
+        if not os.path.exists(arquivo):
+            return
+        try:
+            if not os.path.exists(PASTA_BACKUP):
+                os.makedirs(PASTA_BACKUP)
+            # Milissegundos no carimbo: dois syncs no mesmo segundo nao se sobrescrevem.
+            carimbo = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+            base = os.path.basename(arquivo).replace(".json", "")
+            destino = os.path.join(PASTA_BACKUP, f"{base}_{carimbo}.json")
+            with open(arquivo, "r", encoding="utf-8") as origem:
+                conteudo = origem.read()
+            with open(destino, "w", encoding="utf-8") as saida:
+                saida.write(conteudo)
+
+            # Mantem apenas os backups mais recentes de cada arquivo.
+            antigos = sorted(glob.glob(os.path.join(PASTA_BACKUP, f"{base}_*.json")))
+            for obsoleto in antigos[:-MAX_BACKUPS]:
+                try:
+                    os.remove(obsoleto)
+                except OSError:
+                    pass
+        except Exception:
+            pass
+
+    def sincronizar_contatos_e_historico(self):
+        """Sincroniza transportadoras, times CC e historico de disparos do Supabase.
+
+        Protecao anti-perda: uma resposta remota VAZIA nunca sobrescreve um cache
+        local populado. Nesse caso o cache local e promovido ao Supabase (seed da
+        base compartilhada), evitando que uma base recem-criada zere os dados.
+        """
+        if not hasattr(self, "supabase") or not self.supabase.is_configured():
+            self._atualizar_status_supabase()
+            return False
+
+        ok_algum = False
+        transps = self.supabase.carregar_transportadoras()
+        if transps is not None:
+            if not transps and self.dados_transportadoras:
+                if self.supabase.migrar_transportadoras(self.dados_transportadoras):
+                    self.log(f"☁️ Supabase sem transportadoras: {len(self.dados_transportadoras)} contatos locais enviados.")
+            else:
+                self._backup_seguranca(ARQUIVO_DB)
+                self.dados_transportadoras = transps
+                self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
+            ok_algum = True
+
+        times = self.supabase.carregar_config_times()
+        if times is not None:
+            for s in SIGLAS_TIMES:
+                times.setdefault(s, "")
+            remoto_vazio = not any(str(v or "").strip() for v in times.values())
+            local_populado = any(str(v or "").strip() for v in (self.config_times or {}).values())
+            if remoto_vazio and local_populado:
+                if self.supabase.migrar_config_times(self.config_times):
+                    self.log("☁️ Supabase sem times de CC: configuração local enviada.")
+            else:
+                self._backup_seguranca(ARQUIVO_CONFIG)
+                self.config_times = times
+                self.salvar_json(ARQUIVO_CONFIG, self.config_times)
+            ok_algum = True
+
+        hist = self.supabase.carregar_historico()
+        if hist is not None:
+            if not hist and self.historico_envios:
+                if self.supabase.migrar_historico(self.historico_envios):
+                    self.log(f"☁️ Supabase sem histórico: {len(self.historico_envios)} registros locais enviados.")
+            else:
+                self._backup_seguranca(ARQUIVO_HISTORICO)
+                self.historico_envios = hist
+                self.salvar_json(ARQUIVO_HISTORICO, self.historico_envios)
+            ok_algum = True
+
+        self._atualizar_status_supabase()
+        return ok_algum
+
+    def sincronizar_com_supabase(self, incluir_filiais=True):
+        ok = self.sincronizar_contatos_e_historico()
+        if incluir_filiais and hasattr(self, "opt_filial"):
+            valores = ["Nenhuma"] + self.listar_filiais_salvas()
+            self.opt_filial.configure(values=valores)
+        return ok
+
+    def _salvar_filial_cache_e_supabase(self, filial, df):
+        path_save = os.path.join(PASTA_DADOS, f"{filial}.json")
+        df_save = df.copy()
+        for col in ['DATA_FILTRO', 'Prev. entrega']:
+            if col in df_save.columns:
+                df_save[col] = df_save[col].astype(str)
+        json_str = df_save.to_json(orient="records", indent=4)
+        with open(path_save, "w", encoding="utf-8") as f:
+            f.write(json_str)
+
+        if self.supabase.is_configured():
+            registros = json.loads(json_str)
+            self.supabase.salvar_filial(filial, registros)
+            self._atualizar_status_supabase()
+
+    def _sincronizar_novas_transportadoras(self, transps_planilha):
+        """Registra novas transportadoras sem sobrescrever e-mails no Supabase e retorna quantas novas seguem sem e-mail."""
+        unicas = sorted({str(t).strip() for t in transps_planilha if str(t).strip()})
+        novas_locais = [ts for ts in unicas if ts not in self.dados_transportadoras]
+        if self.supabase.is_configured():
+            self.supabase.inserir_novas_transportadoras(unicas)
+            self.sincronizar_contatos_e_historico()
+        novos = 0
+        for ts in unicas:
+            if ts not in self.dados_transportadoras:
+                self.dados_transportadoras[ts] = ""
+                novos += 1
+        if novos > 0:
+            self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
+        return sum(1 for ts in novas_locais if not str(self.dados_transportadoras.get(ts) or "").strip())
+
+    def _centralizar_modal(self, win, largura, altura):
+        win.update_idletasks()
+        x = max(0, self.winfo_rootx() + (self.winfo_width() - largura) // 2)
+        y = max(0, self.winfo_rooty() + (self.winfo_height() - altura) // 2)
+        win.geometry(f"{largura}x{altura}+{x}+{y}")
+
+    def abrir_config_supabase(self):
+        top = Toplevel(self)
+        top.title("Configuração & Sincronização Supabase")
+        top.minsize(540, 470)
+        top.configure(bg="#F0F2F5")
+        self._centralizar_modal(top, 580, 490)
+        top.transient(self)
+        top.grab_set()
+
+        card = ctk.CTkFrame(top, fg_color="white", corner_radius=12)
+        card.pack(fill="both", expand=True, padx=20, pady=20)
+
+        ctk.CTkLabel(card, text="Conexão em Tempo Real (Supabase)", font=("Segoe UI", 18, "bold"), text_color=COLOR_SIDEBAR).pack(pady=(18, 5))
+        status_txt = "Conectado" if self.supabase.online else ("Não configurado" if not self.supabase.is_configured() else f"Offline ({self.supabase.last_error[:60]})")
+        lbl_status = ctk.CTkLabel(card, text=f"Status atual: {status_txt}", text_color="gray", font=("Segoe UI", 12), wraplength=490)
+        lbl_status.pack(pady=(0, 14), padx=20)
+
+        ctk.CTkLabel(card, text="SUPABASE_URL:", anchor="w", font=("Segoe UI", 12, "bold")).pack(fill="x", padx=25)
+        ent_url = ctk.CTkEntry(card, placeholder_text="https://seu-projeto.supabase.co", height=34)
+        ent_url.insert(0, self.supabase.url)
+        ent_url.pack(fill="x", padx=25, pady=(4, 10))
+
+        ctk.CTkLabel(card, text="SUPABASE_KEY (anon / publishable):", anchor="w", font=("Segoe UI", 12, "bold")).pack(fill="x", padx=25)
+        ent_key = ctk.CTkEntry(card, placeholder_text="eyJ...", show="*", height=34)
+        ent_key.insert(0, self.supabase.key)
+        ent_key.pack(fill="x", padx=25, pady=(4, 16))
+
+        def acao_salvar_testar():
+            url = ent_url.get().strip()
+            key = ent_key.get().strip()
+            self.supabase.salvar_config(url, key)
+            ok, msg = self.supabase.testar_conexao()
+            self._atualizar_status_supabase()
+            if ok:
+                self.sincronizar_com_supabase(incluir_filiais=True)
+                lbl_status.configure(text="Status atual: Conectado", text_color=COLOR_SUCCESS)
+                messagebox.showinfo("Supabase", msg, parent=top)
+            else:
+                lbl_status.configure(text=f"Erro: {msg[:55]}", text_color=COLOR_ERROR)
+                messagebox.showerror("Supabase", msg, parent=top)
+
+        def acao_sincronizar():
+            if not self.supabase.is_configured():
+                messagebox.showwarning("Supabase", "Configure URL e Key primeiro.", parent=top)
+                return
+            ok = self.sincronizar_com_supabase(incluir_filiais=True)
+            if ok:
+                lbl_status.configure(text="Status atual: Sincronizado", text_color=COLOR_SUCCESS)
+                messagebox.showinfo("Supabase", "Contatos, times, histórico e filiais sincronizados!", parent=top)
+            else:
+                messagebox.showerror("Supabase", f"Falha ao sincronizar: {self.supabase.last_error}", parent=top)
+
+        def acao_migrar_local():
+            if not self.supabase.is_configured():
+                messagebox.showwarning("Supabase", "Configure e salve URL e Key primeiro.", parent=top)
+                return
+            if not messagebox.askyesno("Migrar Dados Locais", "Enviar os dados locais (transportadoras, times, histórico e filiais salvas) para o Supabase?", parent=top):
+                return
+            ok_t = self.supabase.migrar_transportadoras(self.dados_transportadoras)
+            ok_c = self.supabase.migrar_config_times(self.config_times)
+            ok_h = self.supabase.migrar_historico(self.historico_envios)
+            ok_f = True
+            for fname in os.listdir(PASTA_DADOS):
+                if fname.endswith(".json"):
+                    filial = fname.replace(".json", "")
+                    regs = self.carregar_json(os.path.join(PASTA_DADOS, fname), is_list=True)
+                    if not self.supabase.salvar_filial(filial, regs):
+                        ok_f = False
+            self._atualizar_status_supabase()
+            if ok_t and ok_c and ok_h and ok_f:
+                self.sincronizar_com_supabase(incluir_filiais=True)
+                messagebox.showinfo("Migração Concluída", "Todos os dados locais foram enviados ao Supabase!", parent=top)
+            else:
+                messagebox.showwarning("Migração Parcial", f"Alguns envios falharam: {self.supabase.last_error}", parent=top)
+
+        btn_row = ctk.CTkFrame(card, fg_color="transparent")
+        btn_row.pack(fill="x", padx=25, pady=4)
+        ctk.CTkButton(btn_row, text="Testar e Salvar", height=36, fg_color=COLOR_SIDEBAR, command=acao_salvar_testar).pack(side="left", expand=True, fill="x", padx=(0, 5))
+        ctk.CTkButton(btn_row, text="🔄 Sincronizar Agora", height=36, fg_color=COLOR_INFO, command=acao_sincronizar).pack(side="left", expand=True, fill="x", padx=(5, 0))
+
+        ctk.CTkButton(card, text="⬆️ Enviar Dados Locais p/ Supabase", height=38, fg_color=COLOR_SUCCESS, command=acao_migrar_local).pack(fill="x", padx=25, pady=(10, 8))
+        ctk.CTkLabel(card, text="Dica: execute 'supabase_schema.sql' no SQL Editor do Supabase antes do primeiro uso.", text_color="gray", font=("Segoe UI", 10), wraplength=490).pack(pady=(4, 14), padx=20)
 
     def extrair_uf_segura(self, texto):
         t = str(texto).upper().strip()
@@ -218,11 +556,14 @@ class AppLogistica(ctk.CTk):
         return re.sub(r'\D', '', str(valor))
     
     def limpar_base_dados(self):
-        if messagebox.askyesno("Limpar Base", "Tem certeza? Isso apagará todas as planilhas importadas."):
+        if messagebox.askyesno("Limpar Base", "Tem certeza? Isso apagará todas as planilhas importadas (local e Supabase)."):
             try:
                 files = glob.glob(os.path.join(PASTA_DADOS, "*.json"))
                 for f in files:
                     os.remove(f)
+                if self.supabase.is_configured():
+                    self.supabase.limpar_filiais()
+                    self._atualizar_status_supabase()
                 self.opt_filial.configure(values=["Nenhuma"])
                 self.opt_filial.set("Nenhuma")
                 self.df_atual = None
@@ -233,15 +574,20 @@ class AppLogistica(ctk.CTk):
             except Exception as e:
                 messagebox.showerror("Erro", str(e))
 
-    def registrar_historico(self, transp, qtd):
+    def registrar_historico(self, transp, qtd, filial=""):
         evento = {
             "data": datetime.now().strftime("%d/%m/%Y"), 
             "hora": datetime.now().strftime("%H:%M"), 
             "transportadora": transp, 
-            "qtd_notas": int(qtd)
+            "qtd_notas": int(qtd),
+            "filial": filial or self.filial_atual,
+            "usuario": self.supabase.usuario_atual(),
         }
         self.historico_envios.insert(0, evento)
         self.salvar_json(ARQUIVO_HISTORICO, self.historico_envios)
+        if self.supabase.is_configured():
+            self.supabase.registrar_historico(evento)
+            self._atualizar_status_supabase()
 
     def registrar_audit_hist(self, filial, qtd_erros):
         hoje = datetime.now().strftime("%d/%m/%Y")
@@ -268,7 +614,7 @@ class AppLogistica(ctk.CTk):
         return False
 
     def log(self, mensagem):
-        if hasattr(self, 'txt_log_operacoes'):
+        if hasattr(self, 'txt_log_operacoes') and self.txt_log_operacoes.winfo_exists():
             ts = datetime.now().strftime("[%H:%M:%S]")
             self.txt_log_operacoes.configure(state="normal")
             self.txt_log_operacoes.insert("0.0", f"{ts} {mensagem}\n")
@@ -299,17 +645,22 @@ class AppLogistica(ctk.CTk):
     def trocar_contexto(self, escolha):
         if escolha == "Nenhuma": return
         path = os.path.join(PASTA_DADOS, f"{escolha}.json")
-        if os.path.exists(path):
+        df_carregado = None
+        if self.supabase.is_configured():
+            regs = self.supabase.carregar_filial(escolha)
+            self._atualizar_status_supabase()
+            # Lista vazia nao sobrescreve o cache local: cai no arquivo em disco.
+            if regs:
+                df_carregado = pd.DataFrame(regs)
+                self.salvar_json(path, regs)
+
+        if df_carregado is None and os.path.exists(path):
+            df_carregado = pd.read_json(path)
+
+        if df_carregado is not None:
             try:
-                self.df_atual = pd.read_json(path)
-                for col in ['DATA_FILTRO', 'Prev. entrega']:
-                    if col in self.df_atual.columns:
-                        self.df_atual[col] = pd.to_datetime(self.df_atual[col], errors='coerce')
-                
-                if 'Prev. entrega' in self.df_atual.columns:
-                    hoje = pd.Timestamp.now().normalize()
-                    self.df_atual['Dias em Atraso'] = (hoje - self.df_atual['Prev. entrega']).dt.days
-                    self.df_atual['Dias Restantes'] = (self.df_atual['Prev. entrega'] - hoje).dt.days
+                self.df_atual = df_carregado
+                processar_datas_tracking(self.df_atual, usar_data_filtro_existente=True)
                 
                 self.df_atual['Status_Padrao'] = self.df_atual.apply(self.padronizar_status, axis=1)
                 
@@ -368,23 +719,9 @@ class AppLogistica(ctk.CTk):
             df = pd.read_excel(f)
             df.columns = [c.strip() for c in df.columns]
             
-            if 'Prev. entrega' in df.columns:
-                df['Prev. entrega'] = pd.to_datetime(df['Prev. entrega'], dayfirst=True, errors='coerce')
-                hoje = pd.Timestamp.now().normalize()
-                df['Dias em Atraso'] = (hoje - df['Prev. entrega']).dt.days
-                df['Dias em Atraso'] = df['Dias em Atraso'].fillna(0).astype(int)
-                df['Dias Restantes'] = (df['Prev. entrega'] - hoje).dt.days
-                df['Dias Restantes'] = df['Dias Restantes'].fillna(-999).astype(int)
-            else:
+            tem_prev = processar_datas_tracking(df, usar_data_filtro_existente=False)
+            if not tem_prev:
                 self.log("Aviso: Sem 'Prev. entrega'.")
-                df['Dias em Atraso'] = 0
-                df['Dias Restantes'] = 0
-
-            col_dt = next((c for c in ['Dt. emi.', 'Emissão NF', 'Data Emissão'] if c in df.columns), None)
-            if col_dt: 
-                df['DATA_FILTRO'] = pd.to_datetime(df[col_dt], dayfirst=True, errors='coerce')
-            else: 
-                df['DATA_FILTRO'] = pd.NaT
 
             if 'Destino' in df.columns: 
                 df['UF'] = df['Destino'].apply(self.extrair_uf_segura)
@@ -415,24 +752,11 @@ class AppLogistica(ctk.CTk):
             
             novas_transp_adicionadas = 0
             if 'Transportadora' in df.columns:
-                novos = 0
-                for t in df['Transportadora'].unique():
-                    ts = str(t).strip()
-                    if ts and ts not in self.dados_transportadoras:
-                        self.dados_transportadoras[ts] = ""
-                        novos += 1
-                if novos > 0: 
-                    self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
-                    novas_transp_adicionadas = novos
+                novas_transp_adicionadas = self._sincronizar_novas_transportadoras(df['Transportadora'].unique())
 
-            path_save = os.path.join(PASTA_DADOS, f"{self.filial_atual}.json")
-            df_save = df.copy()
-            for col in ['DATA_FILTRO', 'Prev. entrega']:
-                if col in df_save.columns: 
-                    df_save[col] = df_save[col].astype(str)
-            df_save.to_json(path_save, orient="records", indent=4)
+            self._salvar_filial_cache_e_supabase(self.filial_atual, df)
             
-            self.opt_filial.configure(values=self.listar_filiais_salvas())
+            self.opt_filial.configure(values=["Nenhuma"] + self.listar_filiais_salvas())
             self.opt_filial.set(self.filial_atual)
 
             cond1 = df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)
@@ -688,9 +1012,8 @@ class AppLogistica(ctk.CTk):
     def gerar_html_cobranca(self, transportadora, df_pendencias):
         df_sorted = df_pendencias.sort_values(by='Dias em Atraso', ascending=False).copy()
         if 'Prev. entrega' in df_sorted.columns:
-            try:
-                df_sorted['Prev. entrega'] = pd.to_datetime(df_sorted['Prev. entrega']).dt.strftime('%d/%m/%Y')
-            except: pass
+            dt_prev = parse_datas(df_sorted['Prev. entrega'])
+            df_sorted['Prev. entrega'] = dt_prev.dt.strftime('%d/%m/%Y').fillna('')
             
         sigla = self.filial_atual.split(" - ")[0]
         df_sorted['Remetente'] = f"FOTUS {sigla}"
@@ -725,11 +1048,11 @@ class AppLogistica(ctk.CTk):
         return html
 
     def gerar_html_preventivo(self, transportadora, df_prev):
-        df_sorted = df_prev.sort_values(by='Prev. entrega', ascending=True).copy()
+        df_sorted = df_prev.copy()
         if 'Prev. entrega' in df_sorted.columns:
-            try:
-                df_sorted['Prev. entrega'] = pd.to_datetime(df_sorted['Prev. entrega']).dt.strftime('%d/%m/%Y')
-            except: pass
+            df_sorted['_Prev_dt'] = parse_datas(df_sorted['Prev. entrega'])
+            df_sorted = df_sorted.sort_values(by='_Prev_dt', ascending=True)
+            df_sorted['Prev. entrega'] = df_sorted['_Prev_dt'].dt.strftime('%d/%m/%Y').fillna('')
             
         sigla = self.filial_atual.split(" - ")[0]
         df_sorted['Remetente'] = f"FOTUS {sigla}"
@@ -764,6 +1087,8 @@ class AppLogistica(ctk.CTk):
     def acao_disparar(self):
         if self.df_atual is None: return
         self.log(">>> Iniciando Disparo em Lote...")
+        if self.sincronizar_contatos_e_historico():
+            self.log("☁️ Contatos e histórico sincronizados em tempo real via Supabase.")
         df = self.df_atual
         if 'Dias em Atraso' not in df.columns: df['Dias em Atraso'] = 0
         cond1 = df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)
@@ -809,6 +1134,8 @@ class AppLogistica(ctk.CTk):
         target = self.opt_transp_individual.get()
         if not target or target == "Carregue a planilha...": return
         self.log(f">>> Disparo Individual: {target}")
+        if self.sincronizar_contatos_e_historico():
+            self.log("☁️ Contatos sincronizados em tempo real via Supabase.")
         df = self.df_atual
         cond1 = df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)
         cond2 = df['Situação'].astype(str).str.contains("Trânsito", case=False, na=False)
@@ -858,44 +1185,44 @@ class AppLogistica(ctk.CTk):
         card.grid_rowconfigure(1, weight=0)
         card.grid_columnconfigure(0, weight=1)
 
-        center = ctk.CTkFrame(card, fg_color="transparent")
-        center.grid(row=0, column=0, sticky="nsew")
+        center = ctk.CTkScrollableFrame(card, fg_color="transparent")
+        center.grid(row=0, column=0, sticky="nsew", padx=10, pady=(10, 0))
         
         wrapper = ctk.CTkFrame(center, fg_color="transparent")
-        wrapper.place(relx=0.5, rely=0.5, anchor="center")
+        wrapper.pack(expand=True, pady=15)
 
-        ctk.CTkLabel(wrapper, text="Processar Relatório de Tracking", font=("Segoe UI", 28, "bold"), text_color=COLOR_SIDEBAR).pack(pady=(0, 5))
-        ctk.CTkLabel(wrapper, text="Identificação de filial, auditoria e disparo automático.", font=("Segoe UI", 14), text_color="gray").pack(pady=(0, 20))
+        ctk.CTkLabel(wrapper, text="Processar Relatório de Tracking", font=("Segoe UI", 26, "bold"), text_color=COLOR_SIDEBAR).pack(pady=(0, 4))
+        ctk.CTkLabel(wrapper, text="Identificação de filial, auditoria e disparo automático.", font=("Segoe UI", 13), text_color="gray").pack(pady=(0, 16))
 
         frame_cfg = ctk.CTkFrame(wrapper, fg_color="#F0F8FF", corner_radius=10)
-        frame_cfg.pack(pady=5, padx=10, ipadx=10, ipady=5)
+        frame_cfg.pack(pady=5, padx=10, ipadx=14, ipady=8)
         
-        ctk.CTkLabel(frame_cfg, text="Time Detectado / Cópia (CC):", font=("Segoe UI", 11, "bold")).pack(pady=2)
-        self.opt_filial_painel = ctk.CTkOptionMenu(frame_cfg, values=list(self.config_times.keys()), width=200, fg_color=COLOR_SIDEBAR, height=25)
-        self.opt_filial_painel.pack(pady=2)
-        self.entry_cc = ctk.CTkEntry(frame_cfg, placeholder_text="E-mails CC", width=350, justify="center", height=25)
-        self.entry_cc.pack(pady=5)
+        ctk.CTkLabel(frame_cfg, text="Time Detectado / Cópia (CC):", font=("Segoe UI", 11, "bold")).pack(pady=(4, 2))
+        self.opt_filial_painel = ctk.CTkOptionMenu(frame_cfg, values=list(self.config_times.keys()), width=220, fg_color=COLOR_SIDEBAR, height=30)
+        self.opt_filial_painel.pack(pady=3)
+        self.entry_cc = ctk.CTkEntry(frame_cfg, placeholder_text="E-mails CC", width=380, justify="center", height=32)
+        self.entry_cc.pack(pady=(4, 6), padx=12)
 
         action_frame = ctk.CTkFrame(wrapper, fg_color="transparent")
         action_frame.pack(pady=10)
 
         col_all = ctk.CTkFrame(action_frame, fg_color="#F4F6F7", corner_radius=10)
-        col_all.pack(side="left", padx=10, ipadx=10, ipady=10)
-        ctk.CTkLabel(col_all, text="Operação em Lote", font=("bold", 12)).pack()
-        self.btn_upload = ctk.CTkButton(col_all, text="📂 1. IMPORTAR PLANILHA", font=("Segoe UI", 13, "bold"), height=40, fg_color=COLOR_SIDEBAR, command=self.acao_upload)
-        self.btn_upload.pack(pady=5)
+        col_all.pack(side="left", padx=10, ipadx=12, ipady=10)
+        ctk.CTkLabel(col_all, text="Operação em Lote", font=("Segoe UI", 13, "bold")).pack(pady=(4, 4))
+        self.btn_upload = ctk.CTkButton(col_all, text="📂 1. IMPORTAR PLANILHA", font=("Segoe UI", 13, "bold"), height=40, width=220, fg_color=COLOR_SIDEBAR, command=self.acao_upload)
+        self.btn_upload.pack(pady=5, padx=10)
         self.sw_force = ctk.CTkSwitch(col_all, text="Forçar Envio (Ignorar hoje)", variable=self.var_force_send, onvalue=True, offvalue=False, font=("Segoe UI", 11))
         self.sw_force.pack(pady=5)
-        self.btn_disparar = ctk.CTkButton(col_all, text="🚀 2. DISPARAR TUDO", font=("Segoe UI", 13, "bold"), height=40, fg_color=COLOR_SUCCESS, state="disabled", command=self.acao_disparar)
-        self.btn_disparar.pack(pady=5)
+        self.btn_disparar = ctk.CTkButton(col_all, text="🚀 2. DISPARAR TUDO", font=("Segoe UI", 13, "bold"), height=40, width=220, fg_color=COLOR_SUCCESS, state="disabled", command=self.acao_disparar)
+        self.btn_disparar.pack(pady=5, padx=10)
 
         col_one = ctk.CTkFrame(action_frame, fg_color="#FDF2E9", corner_radius=10)
-        col_one.pack(side="left", padx=10, ipadx=10, ipady=10)
-        ctk.CTkLabel(col_one, text="Disparo Único / Forçado", font=("bold", 12), text_color="#D35400").pack()
-        self.opt_transp_individual = ctk.CTkOptionMenu(col_one, values=["Carregue a planilha..."], width=200, fg_color=COLOR_ACCENT, button_color="#D35400")
-        self.opt_transp_individual.pack(pady=5)
-        self.btn_disparar_individual = ctk.CTkButton(col_one, text="✈️ ENVIAR SELECIONADO", font=("Segoe UI", 12, "bold"), height=40, fg_color="#E67E22", state="disabled", command=self.acao_disparar_individual)
-        self.btn_disparar_individual.pack(pady=5)
+        col_one.pack(side="left", padx=10, ipadx=12, ipady=10, fill="y")
+        ctk.CTkLabel(col_one, text="Disparo Único / Forçado", font=("Segoe UI", 13, "bold"), text_color="#D35400").pack(pady=(4, 4))
+        self.opt_transp_individual = ctk.CTkOptionMenu(col_one, values=["Carregue a planilha..."], width=220, height=34, fg_color=COLOR_ACCENT, button_color="#D35400")
+        self.opt_transp_individual.pack(pady=8, padx=10)
+        self.btn_disparar_individual = ctk.CTkButton(col_one, text="✈️ ENVIAR SELECIONADO", font=("Segoe UI", 12, "bold"), height=40, width=220, fg_color="#E67E22", state="disabled", command=self.acao_disparar_individual)
+        self.btn_disparar_individual.pack(pady=(16, 5), padx=10)
 
         log_frame = ctk.CTkFrame(card, fg_color="transparent")
         log_frame.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 20))
@@ -990,22 +1317,32 @@ class AppLogistica(ctk.CTk):
         
         h = ctk.CTkFrame(self.scroll_prev, fg_color=COLOR_INFO, height=40)
         h.pack(fill="x", pady=2)
-        cols = ["Transportadora", "NF", "Destino", "Vence em"]
-        for c in cols: ctk.CTkLabel(h, text=c, text_color="white", font=("bold", 12), width=150).pack(side="left", padx=5)
+        h.grid_columnconfigure(0, weight=2, uniform="prev")
+        h.grid_columnconfigure(1, weight=1, uniform="prev")
+        h.grid_columnconfigure(2, weight=2, uniform="prev")
+        h.grid_columnconfigure(3, weight=1, uniform="prev")
+        cols = [("Transportadora", "w"), ("NF", "center"), ("Destino", "w"), ("Vence em", "center")]
+        for idx_c, (c, anc) in enumerate(cols):
+            ctk.CTkLabel(h, text=c, text_color="white", font=("Segoe UI", 12, "bold"), anchor=anc).grid(row=0, column=idx_c, sticky="ew", padx=10, pady=8)
 
         for _, r in self.df_preventivo.iterrows():
-            row = ctk.CTkFrame(self.scroll_prev, fg_color="white", height=35)
+            row = ctk.CTkFrame(self.scroll_prev, fg_color="white", height=36)
             row.pack(fill="x", pady=2)
-            t_nome = r['Transportadora'][:20]+".." if len(str(r['Transportadora']))>20 else r['Transportadora']
+            row.grid_columnconfigure(0, weight=2, uniform="prev")
+            row.grid_columnconfigure(1, weight=1, uniform="prev")
+            row.grid_columnconfigure(2, weight=2, uniform="prev")
+            row.grid_columnconfigure(3, weight=1, uniform="prev")
+            t_nome = r['Transportadora'][:28]+".." if len(str(r['Transportadora']))>28 else r['Transportadora']
             vence_txt = "HOJE!" if r['Dias Restantes'] == 0 else f"{int(r['Dias Restantes'])} dias"
             color_vence = COLOR_ERROR if r['Dias Restantes'] == 0 else "black"
-            ctk.CTkLabel(row, text=t_nome, width=150, anchor="w").pack(side="left", padx=5)
-            ctk.CTkLabel(row, text=str(r['NF']), width=150, anchor="center").pack(side="left", padx=5)
-            ctk.CTkLabel(row, text=str(r['Destino']), width=150, anchor="w").pack(side="left", padx=5)
-            ctk.CTkLabel(row, text=vence_txt, width=150, anchor="center", text_color=color_vence, font=("bold", 11)).pack(side="left", padx=5)
+            ctk.CTkLabel(row, text=t_nome, anchor="w").grid(row=0, column=0, sticky="ew", padx=10, pady=6)
+            ctk.CTkLabel(row, text=str(r['NF']), anchor="center").grid(row=0, column=1, sticky="ew", padx=10, pady=6)
+            ctk.CTkLabel(row, text=str(r['Destino']), anchor="w").grid(row=0, column=2, sticky="ew", padx=10, pady=6)
+            ctk.CTkLabel(row, text=vence_txt, anchor="center", text_color=color_vence, font=("Segoe UI", 11, "bold")).grid(row=0, column=3, sticky="ew", padx=10, pady=6)
 
     def acao_disparar_preventivo_geral(self):
         if self.df_preventivo is None or self.df_preventivo.empty: return
+        self.sincronizar_contatos_e_historico()
         count = 0
         email_cc = self.tratar_emails(self.config_times.get(self.filial_atual.split(" - ")[0], ""))
         transp_list = self.df_preventivo['Transportadora'].unique()
@@ -1032,6 +1369,7 @@ class AppLogistica(ctk.CTk):
     def acao_disparar_preventivo_individual(self):
         target = self.opt_transp_prev.get()
         if not target or target == "Sem dados": return
+        self.sincronizar_contatos_e_historico()
         df_t = self.df_preventivo[self.df_preventivo['Transportadora'] == target]
         if df_t.empty: return
         
@@ -1067,21 +1405,40 @@ class AppLogistica(ctk.CTk):
 
         ctk.CTkButton(btn_frame, text="📂 Importar Lote", font=("bold", 12), fg_color="#16A085", width=120, command=self.acao_importar_lote_comparativo).pack(side="left", padx=5)
 
-        files = [f for f in os.listdir(PASTA_DADOS) if f.endswith('.json')]
-        if not files:
-            ctk.CTkLabel(self.main_frame, text="Nenhum dado salvo. Importe planilhas.").pack(pady=50)
-            return
-        
         all_dfs = []
-        for f in files:
-            try:
-                df = pd.read_json(os.path.join(PASTA_DADOS, f))
-                sigla = f.replace(".json", "")
-                df['Filial_Origem'] = sigla
-                if 'Status_Padrao' not in df.columns:
-                    df['Status_Padrao'] = df.apply(self.padronizar_status, axis=1)
-                all_dfs.append(df)
-            except: pass
+        if self.supabase.is_configured():
+            remotas = self.supabase.carregar_todas_filiais()
+            self._atualizar_status_supabase()
+            if remotas:
+                for sigla, regs in remotas.items():
+                    try:
+                        # Filial vazia no remoto nao sobrescreve a planilha ja salva em disco.
+                        if not regs:
+                            continue
+                        self.salvar_json(os.path.join(PASTA_DADOS, f"{sigla}.json"), regs)
+                        df = pd.DataFrame(regs)
+                        if df.empty:
+                            continue
+                        df['Filial_Origem'] = sigla
+                        if 'Status_Padrao' not in df.columns:
+                            df['Status_Padrao'] = df.apply(self.padronizar_status, axis=1)
+                        all_dfs.append(df)
+                    except: pass
+
+        if not all_dfs:
+            files = [f for f in os.listdir(PASTA_DADOS) if f.endswith('.json')]
+            if not files:
+                ctk.CTkLabel(self.main_frame, text="Nenhum dado salvo. Importe planilhas.").pack(pady=50)
+                return
+            for f in files:
+                try:
+                    df = pd.read_json(os.path.join(PASTA_DADOS, f))
+                    sigla = f.replace(".json", "")
+                    df['Filial_Origem'] = sigla
+                    if 'Status_Padrao' not in df.columns:
+                        df['Status_Padrao'] = df.apply(self.padronizar_status, axis=1)
+                    all_dfs.append(df)
+                except: pass
             
         if not all_dfs: return
         df_comp = pd.concat(all_dfs)
@@ -1098,10 +1455,10 @@ class AppLogistica(ctk.CTk):
         
         # 1. Volume
         vol_por_filial = df_comp['Filial_Origem'].value_counts()
-        f1 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=350)
+        f1 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=340)
         f1.pack(fill="x", padx=10, pady=10)
         
-        fig1 = Figure(figsize=(10, 4), dpi=90)
+        fig1 = Figure(figsize=(9, 3.8), dpi=90)
         ax1 = fig1.add_subplot(111)
         bars1 = ax1.bar(vol_por_filial.index, vol_por_filial.values, color=COLOR_SIDEBAR, width=0.5)
         ax1.set_title("Volume Total por CD")
@@ -1128,9 +1485,9 @@ class AppLogistica(ctk.CTk):
             sla_data.append((f, sla, total_ent))
         sla_data.sort(key=lambda x: x[1], reverse=True)
         
-        f2 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=350)
+        f2 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=340)
         f2.pack(fill="x", padx=10, pady=10)
-        fig2 = Figure(figsize=(10, 4), dpi=90)
+        fig2 = Figure(figsize=(9, 3.8), dpi=90)
         ax2 = fig2.add_subplot(111)
         bars2 = ax2.bar([x[0] for x in sla_data], [x[1] for x in sla_data], color=COLOR_SUCCESS, width=0.5)
         ax2.set_title("Eficiência de Entrega (SLA %) - Considera apenas entregas finalizadas")
@@ -1144,10 +1501,10 @@ class AppLogistica(ctk.CTk):
         FigureCanvasTkAgg(fig2, master=f2).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
 
         # 3. Comparativo ENTREGA
-        f3 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=500)
+        f3 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=440)
         f3.pack(fill="x", padx=10, pady=10)
         
-        fig3 = Figure(figsize=(10, 6), dpi=90)
+        fig3 = Figure(figsize=(9, 4.6), dpi=90)
         ax3 = fig3.add_subplot(111)
         statuses_ent = ["Entregue - No Prazo", "Entregue - Fora do Prazo"]
         x = np.arange(len(filiais))
@@ -1162,7 +1519,7 @@ class AppLogistica(ctk.CTk):
             offset = (i - 0.5) * width
             bars = ax3.bar(x + offset, vals, width, label=status, color=COLORS_STATUS.get(status, "gray"))
             
-            for b in bars:
+            for k, b in enumerate(bars):
                 h = b.get_height()
                 if h > 0: 
                     # Calcula % relativo ao total da FILIAL
@@ -1180,10 +1537,10 @@ class AppLogistica(ctk.CTk):
         FigureCanvasTkAgg(fig3, master=f3).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
 
         # 4. Comparativo TRÂNSITO
-        f4 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=500)
+        f4 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=440)
         f4.pack(fill="x", padx=10, pady=10)
         
-        fig4 = Figure(figsize=(10, 6), dpi=90)
+        fig4 = Figure(figsize=(9, 4.6), dpi=90)
         ax4 = fig4.add_subplot(111)
         statuses_tra = ["Em Trânsito - No Prazo", "Em Trânsito - Fora do Prazo"]
         
@@ -1219,23 +1576,7 @@ class AppLogistica(ctk.CTk):
                 df = pd.read_excel(f)
                 df.columns = [c.strip() for c in df.columns]
                 
-                if 'Prev. entrega' in df.columns:
-                    df['Prev. entrega'] = pd.to_datetime(df['Prev. entrega'], dayfirst=True, errors='coerce')
-                    hoje = pd.Timestamp.now().normalize()
-                    df['Dias em Atraso'] = (hoje - df['Prev. entrega']).dt.days
-                    df['Dias em Atraso'] = df['Dias em Atraso'].fillna(0).astype(int)
-                    df['Dias Restantes'] = (df['Prev. entrega'] - hoje).dt.days
-                    df['Dias Restantes'] = df['Dias Restantes'].fillna(-999).astype(int)
-                else:
-                    df['Dias em Atraso'] = 0
-                    df['Dias Restantes'] = 0
-
-                possiveis = ['Dt. emi.', 'Emissão NF', 'Data Emissão']
-                col_dt = next((c for c in possiveis if c in df.columns), None)
-                if col_dt: 
-                    df['DATA_FILTRO'] = pd.to_datetime(df[col_dt], dayfirst=True, errors='coerce')
-                else: 
-                    df['DATA_FILTRO'] = pd.NaT
+                processar_datas_tracking(df, usar_data_filtro_existente=False)
 
                 if 'Destino' in df.columns: 
                     df['UF'] = df['Destino'].apply(self.extrair_uf_segura)
@@ -1244,23 +1585,25 @@ class AppLogistica(ctk.CTk):
 
                 filial_detectada = "Geral"
                 if 'Remetente' in df.columns:
-                    amostra = df['Remetente'].head(50).astype(str).apply(self.limpar_cnpj)
-                    for cnpj in amostra:
-                        if cnpj in MAPA_FILIAIS: 
-                            filial_detectada = MAPA_FILIAIS[cnpj]
+                    amostra = df['Remetente'].dropna().astype(str).unique()
+                    encontrou = False
+                    for r in amostra:
+                        r_limpo = self.limpar_cnpj(r)
+                        for cnpj_key, nome_filial in MAPA_FILIAIS.items():
+                            if cnpj_key in r_limpo:
+                                filial_detectada = nome_filial
+                                encontrou = True
+                                break
+                        if encontrou:
                             break
                 
                 df['Status_Padrao'] = df.apply(self.padronizar_status, axis=1)
-                
-                path_save = os.path.join(PASTA_DADOS, f"{filial_detectada}.json")
-                df_save = df.copy()
-                for col in ['DATA_FILTRO', 'Prev. entrega']:
-                    if col in df_save.columns: 
-                        df_save[col] = df_save[col].astype(str)
-                df_save.to_json(path_save, orient="records", indent=4)
+                self._salvar_filial_cache_e_supabase(filial_detectada, df)
                 sucesso += 1
             except: pass
         
+        if hasattr(self, "opt_filial"):
+            self.opt_filial.configure(values=["Nenhuma"] + self.listar_filiais_salvas())
         messagebox.showinfo("Importação em Lote", f"{sucesso} arquivos processados com sucesso!")
         self.show_comparativo() # Atualiza a tela
 
@@ -1311,33 +1654,33 @@ class AppLogistica(ctk.CTk):
         df = self.df_dash
         total = len(df)
         
-        filter_frame = ctk.CTkFrame(self.main_frame, fg_color="white", height=60, corner_radius=10)
-        filter_frame.pack(fill="x", pady=(0, 20))
-        ctk.CTkLabel(filter_frame, text="Período:", font=("bold", 12)).pack(side="left", padx=20)
-        self.dt_ini = ctk.CTkEntry(filter_frame, width=100)
-        self.dt_ini.pack(side="left", padx=5)
-        self.dt_fim = ctk.CTkEntry(filter_frame, width=100)
-        self.dt_fim.pack(side="left", padx=5)
-        ctk.CTkButton(filter_frame, text="Filtrar", width=80, fg_color=COLOR_SIDEBAR, command=self.aplicar_filtro).pack(side="left", padx=10)
-        ctk.CTkButton(filter_frame, text="Limpar", width=80, fg_color="gray", command=self.limpar_filtro).pack(side="left")
+        filter_frame = ctk.CTkFrame(self.main_frame, fg_color="white", height=54, corner_radius=10)
+        filter_frame.pack(fill="x", pady=(0, 14))
+        ctk.CTkLabel(filter_frame, text="Período:", font=("Segoe UI", 12, "bold")).pack(side="left", padx=(18, 10), pady=12)
+        self.dt_ini = ctk.CTkEntry(filter_frame, width=110, height=32, placeholder_text="dd/mm/aaaa")
+        self.dt_ini.pack(side="left", padx=5, pady=10)
+        self.dt_fim = ctk.CTkEntry(filter_frame, width=110, height=32, placeholder_text="dd/mm/aaaa")
+        self.dt_fim.pack(side="left", padx=5, pady=10)
+        ctk.CTkButton(filter_frame, text="Filtrar", width=85, height=32, fg_color=COLOR_SIDEBAR, command=self.aplicar_filtro).pack(side="left", padx=10)
+        ctk.CTkButton(filter_frame, text="Limpar", width=85, height=32, fg_color="gray", command=self.limpar_filtro).pack(side="left")
 
         atraso = len(df[df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)])
         no_prazo = total - atraso
         sla = (no_prazo/total*100) if total > 0 else 0
         
         kpi_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent")
-        kpi_frame.pack(fill="x", pady=(0, 20))
-        self.create_kpi_card(kpi_frame, "Volumes", str(total), COLOR_SIDEBAR).pack(side="left", fill="x", expand=True, padx=5)
-        self.create_kpi_card(kpi_frame, "No Prazo", str(no_prazo), COLOR_SUCCESS).pack(side="left", fill="x", expand=True, padx=5)
-        self.create_kpi_card(kpi_frame, "Atraso", str(atraso), COLOR_ERROR).pack(side="left", fill="x", expand=True, padx=5)
-        self.create_kpi_card(kpi_frame, "SLA", f"{sla:.1f}%", COLOR_ACCENT).pack(side="left", fill="x", expand=True)
+        kpi_frame.pack(fill="x", pady=(0, 14))
+        self.create_kpi_card(kpi_frame, "Volumes", str(total), COLOR_SIDEBAR).pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.create_kpi_card(kpi_frame, "No Prazo", str(no_prazo), COLOR_SUCCESS).pack(side="left", fill="x", expand=True, padx=6)
+        self.create_kpi_card(kpi_frame, "Atraso", str(atraso), COLOR_ERROR).pack(side="left", fill="x", expand=True, padx=6)
+        self.create_kpi_card(kpi_frame, "SLA", f"{sla:.1f}%", COLOR_ACCENT).pack(side="left", fill="x", expand=True, padx=(6, 0))
 
         grid = ctk.CTkFrame(self.main_frame, fg_color="transparent")
         grid.pack(fill="both", expand=True)
-        grid.grid_columnconfigure(0, weight=1)
-        grid.grid_columnconfigure(1, weight=1)
-        grid.grid_rowconfigure(0, weight=1)
-        grid.grid_rowconfigure(1, weight=1)
+        grid.grid_columnconfigure(0, weight=1, uniform="dash_col")
+        grid.grid_columnconfigure(1, weight=1, uniform="dash_col")
+        grid.grid_rowconfigure(0, weight=1, uniform="dash_row")
+        grid.grid_rowconfigure(1, weight=1, uniform="dash_row")
 
         s = df['Status_Padrao']
         v_ent_ok = len(df[s == "Entregue - No Prazo"])
@@ -1468,20 +1811,25 @@ class AppLogistica(ctk.CTk):
 
         h = ctk.CTkFrame(self.scroll_audit, fg_color=COLOR_PURPLE, height=40)
         h.pack(fill="x", pady=2)
-        ctk.CTkLabel(h, text="Transportadora", text_color="white", font=("bold", 12)).pack(side="left", padx=10)
-        ctk.CTkLabel(h, text="Problema", text_color="white", font=("bold", 12)).pack(side="right", padx=10)
+        h.grid_columnconfigure(0, weight=1, uniform="aud")
+        h.grid_columnconfigure(1, weight=1, uniform="aud")
+        ctk.CTkLabel(h, text="Transportadora", text_color="white", font=("Segoe UI", 12, "bold"), anchor="w").grid(row=0, column=0, sticky="ew", padx=12, pady=8)
+        ctk.CTkLabel(h, text="Problema", text_color="white", font=("Segoe UI", 12, "bold"), anchor="e").grid(row=0, column=1, sticky="ew", padx=12, pady=8)
 
         for _, r in df_show.iterrows():
             row = ctk.CTkFrame(self.scroll_audit, fg_color="#F4ECF7", height=40)
             row.pack(fill="x", pady=2)
-            ctk.CTkLabel(row, text=f"{r['Transportadora']} (NF: {r['NF']})", text_color="#333").pack(side="left", padx=10)
-            ctk.CTkLabel(row, text=r['Divergencias'], text_color=COLOR_ERROR, font=("bold", 11)).pack(side="right", padx=10)
+            row.grid_columnconfigure(0, weight=1, uniform="aud")
+            row.grid_columnconfigure(1, weight=1, uniform="aud")
+            ctk.CTkLabel(row, text=f"{r['Transportadora']} (NF: {r['NF']})", text_color="#333", anchor="w", wraplength=420).grid(row=0, column=0, sticky="ew", padx=12, pady=6)
+            ctk.CTkLabel(row, text=r['Divergencias'], text_color=COLOR_ERROR, font=("Segoe UI", 11, "bold"), anchor="e", wraplength=420).grid(row=0, column=1, sticky="ew", padx=12, pady=6)
         
         sigla = self.filial_atual.split(" - ")[0]
         self.btn_env_audit.configure(text=f"📧 Enviar Relatório ({len(df_show)} erros) para Time {sigla}")
 
     def enviar_email_interno(self):
         if self.df_auditoria is None: return
+        self.sincronizar_contatos_e_historico()
         sigla = self.filial_atual.split(" - ")[0]
         email_time = self.tratar_emails(self.config_times.get(sigla, ""))
         
@@ -1511,19 +1859,21 @@ class AppLogistica(ctk.CTk):
             
         top = Toplevel(self)
         top.title("Análise Histórica de Divergências")
-        top.geometry("900x600")
+        top.minsize(720, 500)
         top.configure(bg="#F0F2F5")
+        self._centralizar_modal(top, 920, 620)
+        top.transient(self)
         
         df_hist = pd.DataFrame(self.historico_auditoria)
         
-        tabview = ctk.CTkTabview(top, width=850, height=550)
-        tabview.pack(padx=20, pady=20)
+        tabview = ctk.CTkTabview(top)
+        tabview.pack(fill="both", expand=True, padx=20, pady=20)
         tabview.add("Evolução (Atual)")
         tabview.add("Ranking Geral")
         
-        df_filial = df_hist[df_hist['filial'] == self.filial_atual]
+        df_filial = df_hist[df_hist['filial'] == self.filial_atual].copy()
         if not df_filial.empty:
-            df_filial['data_dt'] = pd.to_datetime(df_filial['data'], dayfirst=True)
+            df_filial['data_dt'] = parse_datas(df_filial['data'])
             df_filial = df_filial.sort_values('data_dt')
             
             fig1 = Figure(figsize=(8, 5), dpi=100)
@@ -1554,8 +1904,9 @@ class AppLogistica(ctk.CTk):
     def show_cadastro(self):
         self.limpar_main_frame()
         self.lbl_page_title.configure(text="Gestão de Contatos")
+        self.sincronizar_contatos_e_historico()
         
-        self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_columnconfigure(0, weight=1, minsize=280)
         self.main_frame.grid_columnconfigure(1, weight=2)
         self.main_frame.grid_rowconfigure(0, weight=1)
         
@@ -1565,40 +1916,40 @@ class AppLogistica(ctk.CTk):
         
         # Campo de Busca
         self.var_busca_transp.set("")
-        search_bar = ctk.CTkEntry(f_left, placeholder_text="🔍 Buscar Transportadora...", textvariable=self.var_busca_transp)
+        search_bar = ctk.CTkEntry(f_left, placeholder_text="🔍 Buscar Transportadora...", textvariable=self.var_busca_transp, height=34)
         search_bar.pack(fill="x", padx=10, pady=10)
         search_bar.bind("<KeyRelease>", self.filtrar_lista_transp)
 
         self.scroll_cad = ctk.CTkScrollableFrame(f_left, fg_color="transparent")
         self.scroll_cad.pack(fill="both", expand=True)
         
-        # Frame Direita (Edição)
-        f_edit = ctk.CTkFrame(self.main_frame, fg_color="transparent")
+        # Frame Direita (Edição com scroll para telas menores)
+        f_edit = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
         f_edit.grid(row=0, column=1, sticky="nsew")
         
         # Edição Transportadora
         c_tr = ctk.CTkFrame(f_edit, fg_color="white")
-        c_tr.pack(fill="x", pady=(0,20))
-        ctk.CTkLabel(c_tr, text="Editar Transportadora", font=("bold", 14), text_color=COLOR_SIDEBAR).pack(pady=10)
-        self.lbl_sel_transp = ctk.CTkLabel(c_tr, text="Selecione na lista...", text_color="gray", font=("Arial", 16, "bold"))
-        self.lbl_sel_transp.pack(pady=5)
+        c_tr.pack(fill="x", pady=(0,15))
+        ctk.CTkLabel(c_tr, text="Editar Transportadora", font=("Segoe UI", 14, "bold"), text_color=COLOR_SIDEBAR).pack(pady=(12, 4))
+        self.lbl_sel_transp = ctk.CTkLabel(c_tr, text="Selecione na lista...", text_color="gray", font=("Arial", 15, "bold"), wraplength=480)
+        self.lbl_sel_transp.pack(pady=4, padx=16)
         
         ctk.CTkLabel(c_tr, text="E-mails (separe por ; )", font=("Arial", 11), text_color="gray").pack(anchor="w", padx=20)
-        self.txt_email_transp = ctk.CTkTextbox(c_tr, height=100)
+        self.txt_email_transp = ctk.CTkTextbox(c_tr, height=95)
         self.txt_email_transp.pack(fill="x", padx=20, pady=5)
-        ctk.CTkButton(c_tr, text="Salvar Alterações", command=self.salvar_contato_transp, height=40).pack(pady=15)
+        ctk.CTkButton(c_tr, text="Salvar Alterações", command=self.salvar_contato_transp, height=38).pack(pady=12)
 
         # Edição Times
         c_tm = ctk.CTkFrame(f_edit, fg_color="white")
         c_tm.pack(fill="x")
-        ctk.CTkLabel(c_tm, text="Times (Cópia)", font=("bold", 14), text_color=COLOR_SIDEBAR).pack(pady=10)
+        ctk.CTkLabel(c_tm, text="Times (Cópia)", font=("Segoe UI", 14, "bold"), text_color=COLOR_SIDEBAR).pack(pady=(12, 4))
         self.opt_filial_edit = ctk.CTkOptionMenu(c_tm, values=list(self.config_times.keys()), command=self.carregar_emails_time)
         self.opt_filial_edit.pack(pady=5)
         
         ctk.CTkLabel(c_tm, text="E-mails do Time (separe por ; )", font=("Arial", 11), text_color="gray").pack(anchor="w", padx=20)
-        self.txt_email_time = ctk.CTkTextbox(c_tm, height=100)
+        self.txt_email_time = ctk.CTkTextbox(c_tm, height=95)
         self.txt_email_time.pack(fill="x", padx=20, pady=5)
-        ctk.CTkButton(c_tm, text="Salvar Time", fg_color=COLOR_SUCCESS, command=self.salvar_contato_time, height=40).pack(pady=15)
+        ctk.CTkButton(c_tm, text="Salvar Time", fg_color=COLOR_SUCCESS, command=self.salvar_contato_time, height=38).pack(pady=12)
         
         self.render_lista_lateral()
         self.carregar_emails_time(self.opt_filial_edit.get())
@@ -1634,7 +1985,15 @@ class AppLogistica(ctk.CTk):
         clean_emails = ";".join([x.strip() for x in raw.split(";") if x.strip()])
         self.dados_transportadoras[nm] = clean_emails
         self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
-        messagebox.showinfo("Sucesso", "Salvo!")
+        if self.supabase.is_configured():
+            ok = self.supabase.salvar_transportadora(nm, clean_emails)
+            self._atualizar_status_supabase()
+            if ok:
+                messagebox.showinfo("Sucesso", "Salvo e sincronizado no Supabase!")
+            else:
+                messagebox.showwarning("Salvo Localmente", f"Salvo localmente, mas falhou ao enviar ao Supabase:\n{self.supabase.last_error}")
+        else:
+            messagebox.showinfo("Sucesso", "Salvo localmente!")
 
     def carregar_emails_time(self, filial):
         self.txt_email_time.delete("0.0", "end")
@@ -1648,7 +2007,15 @@ class AppLogistica(ctk.CTk):
         clean_emails = ";".join([x.strip() for x in raw.split(";") if x.strip()])
         self.config_times[f] = clean_emails
         self.salvar_json(ARQUIVO_CONFIG, self.config_times)
-        messagebox.showinfo("Sucesso", "Time Salvo!")
+        if self.supabase.is_configured():
+            ok = self.supabase.salvar_config_time(f, clean_emails)
+            self._atualizar_status_supabase()
+            if ok:
+                messagebox.showinfo("Sucesso", "Time salvo e sincronizado no Supabase!")
+            else:
+                messagebox.showwarning("Salvo Localmente", f"Salvo localmente, mas falhou ao enviar ao Supabase:\n{self.supabase.last_error}")
+        else:
+            messagebox.showinfo("Sucesso", "Time Salvo localmente!")
 
     def show_sla(self):
         self.limpar_main_frame()
@@ -1717,6 +2084,7 @@ class AppLogistica(ctk.CTk):
     def show_historico(self):
         self.limpar_main_frame()
         self.lbl_page_title.configure(text="Histórico")
+        self.sincronizar_contatos_e_historico()
         
         scroll = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
         scroll.pack(fill="both", expand=True)
@@ -1801,46 +2169,46 @@ class AppLogistica(ctk.CTk):
         card.grid_rowconfigure(1, weight=0)
         card.grid_columnconfigure(0, weight=1)
 
-        center = ctk.CTkFrame(card, fg_color="transparent")
-        center.grid(row=0, column=0, sticky="nsew")
+        center = ctk.CTkScrollableFrame(card, fg_color="transparent")
+        center.grid(row=0, column=0, sticky="nsew", padx=10, pady=(10, 0))
         
         wrapper = ctk.CTkFrame(center, fg_color="transparent")
-        wrapper.place(relx=0.5, rely=0.5, anchor="center")
+        wrapper.pack(expand=True, pady=15)
 
-        ctk.CTkLabel(wrapper, text="Processar Pendências de XML CTE", font=("Segoe UI", 28, "bold"), text_color=COLOR_SIDEBAR).pack(pady=(0, 5))
-        ctk.CTkLabel(wrapper, text="Importe a planilha de pendências para gerar cobranças direcionadas.", font=("Segoe UI", 14), text_color="gray").pack(pady=(0, 20))
+        ctk.CTkLabel(wrapper, text="Processar Pendências de XML CTE", font=("Segoe UI", 26, "bold"), text_color=COLOR_SIDEBAR).pack(pady=(0, 4))
+        ctk.CTkLabel(wrapper, text="Importe a planilha de pendências para gerar cobranças direcionadas.", font=("Segoe UI", 13), text_color="gray").pack(pady=(0, 16))
 
         frame_cfg = ctk.CTkFrame(wrapper, fg_color="#F0F8FF", corner_radius=10)
-        frame_cfg.pack(pady=5, padx=10, ipadx=10, ipady=5)
+        frame_cfg.pack(pady=5, padx=10, ipadx=14, ipady=8)
         
-        ctk.CTkLabel(frame_cfg, text="E-mail EDI (Envio XML):", font=("Segoe UI", 11, "bold")).pack(pady=2)
-        self.entry_email_edi = ctk.CTkEntry(frame_cfg, placeholder_text="E-mail EDI", width=350, justify="center", height=25)
+        ctk.CTkLabel(frame_cfg, text="E-mail EDI (Envio XML):", font=("Segoe UI", 11, "bold")).pack(pady=(4, 2))
+        self.entry_email_edi = ctk.CTkEntry(frame_cfg, placeholder_text="E-mail EDI", width=380, justify="center", height=32)
         self.entry_email_edi.insert(0, "edi@exemplo.com.br")
-        self.entry_email_edi.pack(pady=5)
+        self.entry_email_edi.pack(pady=4, padx=12)
         
-        ctk.CTkLabel(frame_cfg, text="E-mails CC (Cópia):", font=("Segoe UI", 11, "bold")).pack(pady=2)
-        self.entry_cc_xml = ctk.CTkEntry(frame_cfg, placeholder_text="E-mails CC", width=350, justify="center", height=25)
-        self.entry_cc_xml.pack(pady=5)
+        ctk.CTkLabel(frame_cfg, text="E-mails CC (Cópia):", font=("Segoe UI", 11, "bold")).pack(pady=(4, 2))
+        self.entry_cc_xml = ctk.CTkEntry(frame_cfg, placeholder_text="E-mails CC", width=380, justify="center", height=32)
+        self.entry_cc_xml.pack(pady=(4, 6), padx=12)
 
         action_frame = ctk.CTkFrame(wrapper, fg_color="transparent")
         action_frame.pack(pady=10)
 
         col_all = ctk.CTkFrame(action_frame, fg_color="#F4F6F7", corner_radius=10)
-        col_all.pack(side="left", padx=10, ipadx=10, ipady=10)
-        ctk.CTkLabel(col_all, text="Operação em Lote", font=("bold", 12)).pack()
-        self.btn_upload_xml = ctk.CTkButton(col_all, text="📂 1. IMPORTAR PLANILHA XML", font=("Segoe UI", 13, "bold"), height=40, fg_color=COLOR_SIDEBAR, command=self.acao_upload_xml)
-        self.btn_upload_xml.pack(pady=5)
+        col_all.pack(side="left", padx=10, ipadx=12, ipady=10)
+        ctk.CTkLabel(col_all, text="Operação em Lote", font=("Segoe UI", 13, "bold")).pack(pady=(4, 4))
+        self.btn_upload_xml = ctk.CTkButton(col_all, text="📂 1. IMPORTAR PLANILHA XML", font=("Segoe UI", 13, "bold"), height=40, width=230, fg_color=COLOR_SIDEBAR, command=self.acao_upload_xml)
+        self.btn_upload_xml.pack(pady=5, padx=10)
         
-        self.btn_disparar_xml_lote = ctk.CTkButton(col_all, text="🚀 2. DISPARAR TUDO", font=("Segoe UI", 13, "bold"), height=40, fg_color=COLOR_SUCCESS, state="disabled", command=self.acao_disparar_xml)
-        self.btn_disparar_xml_lote.pack(pady=5)
+        self.btn_disparar_xml_lote = ctk.CTkButton(col_all, text="🚀 2. DISPARAR TUDO", font=("Segoe UI", 13, "bold"), height=40, width=230, fg_color=COLOR_SUCCESS, state="disabled", command=self.acao_disparar_xml)
+        self.btn_disparar_xml_lote.pack(pady=5, padx=10)
 
         col_one = ctk.CTkFrame(action_frame, fg_color="#FDF2E9", corner_radius=10)
-        col_one.pack(side="left", padx=10, ipadx=10, ipady=10)
-        ctk.CTkLabel(col_one, text="Disparo Único", font=("bold", 12), text_color="#D35400").pack()
-        self.opt_transp_individual_xml = ctk.CTkOptionMenu(col_one, values=["Carregue a planilha..."], width=200, fg_color=COLOR_ACCENT, button_color="#D35400")
-        self.opt_transp_individual_xml.pack(pady=5)
-        self.btn_disparar_individual_xml = ctk.CTkButton(col_one, text="✈️ ENVIAR SELECIONADO", font=("Segoe UI", 12, "bold"), height=40, fg_color="#E67E22", state="disabled", command=self.acao_disparar_individual_xml)
-        self.btn_disparar_individual_xml.pack(pady=5)
+        col_one.pack(side="left", padx=10, ipadx=12, ipady=10, fill="y")
+        ctk.CTkLabel(col_one, text="Disparo Único", font=("Segoe UI", 13, "bold"), text_color="#D35400").pack(pady=(4, 4))
+        self.opt_transp_individual_xml = ctk.CTkOptionMenu(col_one, values=["Carregue a planilha..."], width=230, height=34, fg_color=COLOR_ACCENT, button_color="#D35400")
+        self.opt_transp_individual_xml.pack(pady=5, padx=10)
+        self.btn_disparar_individual_xml = ctk.CTkButton(col_one, text="✈️ ENVIAR SELECIONADO", font=("Segoe UI", 12, "bold"), height=40, width=230, fg_color="#E67E22", state="disabled", command=self.acao_disparar_individual_xml)
+        self.btn_disparar_individual_xml.pack(pady=5, padx=10)
 
         log_frame = ctk.CTkFrame(card, fg_color="transparent")
         log_frame.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 20))
@@ -1889,16 +2257,7 @@ class AppLogistica(ctk.CTk):
             
             self.df_xml = df
             
-            novas_transp_adicionadas = 0
-            novos = 0
-            for t in df['Transportador'].unique():
-                ts = str(t).strip()
-                if ts and ts not in self.dados_transportadoras:
-                    self.dados_transportadoras[ts] = ""
-                    novos += 1
-            if novos > 0: 
-                self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
-                novas_transp_adicionadas = novos
+            novas_transp_adicionadas = self._sincronizar_novas_transportadoras(df['Transportador'].unique())
 
             transps = sorted(list(df['Transportador'].unique()))
             self.opt_transp_individual_xml.configure(values=transps)
@@ -1919,15 +2278,17 @@ class AppLogistica(ctk.CTk):
 
     def gerar_html_cobranca_xml(self, transportadora, df_pendencias):
         df_copy = df_pendencias.copy()
-        try:
-            df_copy['Emissão_dt'] = pd.to_datetime(df_copy['Emissão'], errors='coerce')
-            hoje = pd.to_datetime('today').normalize()
-            df_copy['QUANTIDADE DIAS PENDENTE'] = (hoje - (df_copy['Emissão_dt'] + pd.Timedelta(days=1))).dt.days
-            df_copy['QUANTIDADE DIAS PENDENTE'] = df_copy['QUANTIDADE DIAS PENDENTE'].fillna(0).apply(lambda x: int(x) if x > 0 else 0)
-            df_copy['EMISSÃO NF'] = df_copy['Emissão_dt'].dt.strftime('%d/%m/%Y').fillna(df_copy['Emissão'])
-        except:
+        if 'Emissão' in df_copy.columns:
+            df_copy['Emissão_dt'] = parse_datas(df_copy['Emissão']).dt.normalize()
+            hoje = pd.Timestamp.now().normalize()
+            df_copy['QUANTIDADE DIAS PENDENTE'] = (
+                (hoje - (df_copy['Emissão_dt'] + pd.Timedelta(days=1))).dt.days
+            ).fillna(0).clip(lower=0).astype(int)
+            emissao_fallback = df_copy['Emissão'].where(df_copy['Emissão'].notna(), '').astype(str)
+            df_copy['EMISSÃO NF'] = df_copy['Emissão_dt'].dt.strftime('%d/%m/%Y').fillna(emissao_fallback)
+        else:
             df_copy['QUANTIDADE DIAS PENDENTE'] = 0
-            df_copy['EMISSÃO NF'] = df_copy['Emissão']
+            df_copy['EMISSÃO NF'] = ''
             
         def abbreviar_remetente(r):
             r_limpo = self.limpar_cnpj(r)
@@ -1979,6 +2340,9 @@ class AppLogistica(ctk.CTk):
         
         resp = messagebox.askyesno("Confirmar Disparo em Lote", f"Deseja disparar para TODAS as {len(df['Transportador'].unique())} transportadoras?")
         if not resp: return
+
+        if self.sincronizar_contatos_e_historico():
+            self.log("☁️ Contatos sincronizados em tempo real via Supabase.")
         
         count = 0
         
@@ -2024,6 +2388,9 @@ class AppLogistica(ctk.CTk):
         
         resp = messagebox.askyesno("Confirmar Disparo Individual", f"Deseja enviar cobrança XML APENAS para {target}?")
         if not resp: return
+
+        if self.sincronizar_contatos_e_historico():
+            self.log("☁️ Contatos sincronizados em tempo real via Supabase.")
         
         email_to = self.tratar_emails(self.dados_transportadoras.get(str(target).strip(), ""))
         email_cc = self.tratar_emails(self.entry_cc_xml.get())

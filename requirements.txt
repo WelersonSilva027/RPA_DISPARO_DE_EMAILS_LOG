@@ -1,8 +1,24 @@
+# --- RPA / Automacao (Datafrete_agent.py) ---
 playwright==1.61.0
 python-dotenv==1.2.2
+
+# --- Planilhas e dados ---
 openpyxl==3.1.5
 pandas==3.0.3
+numpy==2.5.0
 python-calamine==0.8.2
 lxml==6.1.1
+
+# --- Interface grafica (app_logistica.py) ---
 customtkinter==6.0.0
 pillow==12.3.0
+matplotlib==3.11.1
+
+# --- Integracao Outlook (Windows) ---
+pywin32==312
+
+# --- Sincronizacao Supabase (supabase_sync.py) ---
+requests==2.34.2
+
+# --- Build do executavel (opcional) ---
+# pyinstaller==6.21.0

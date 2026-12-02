@@ -1,6 +1,13 @@
+# Artefatos de build
 __pycache__/
 build/
-*.spec
 *.pyc
+
+# Segredos e configuracao local
 .env
 .venv/
+venv/
+db_supabase_config.json
+
+# Backups automaticos do cache local
+backups_locais/

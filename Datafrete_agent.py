@@ -976,6 +976,7 @@ class DatafreteApp(ctk.CTk):
 
         self.title("FOTUS — Agente de Automação Datafrete")
         self.geometry("700x650")
+        self.minsize(640, 580)
         ctk.set_appearance_mode("System")
         
         # Conecta a função de log global com a nossa UI
@@ -983,6 +984,7 @@ class DatafreteApp(ctk.CTk):
         UI_LOG_CALLBACK = self.append_log
         
         self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(4, weight=1)
 
         # ── Título ──
         self.label_titulo = ctk.CTkLabel(self, text="Agente de Relatórios Datafrete", font=ctk.CTkFont(size=24, weight="bold"))
