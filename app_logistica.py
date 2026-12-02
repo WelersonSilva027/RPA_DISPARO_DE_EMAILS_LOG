@@ -15,6 +15,8 @@ import time
 from PIL import Image
 from supabase_sync import SupabaseSync
 import importador_transportadoras as imp_transp
+import atualizador
+import threading
 
 def resource_path(relative_path):
     """ Get absolute path to resource, works for dev and for PyInstaller """
@@ -149,6 +151,11 @@ SIGLAS_TIMES = ["ES", "SP", "GO", "MT", "SC", "PE", "PA", "BA"]
 # tem precedencia sobre ele na hora do disparo.
 ESCOPO_GLOBAL = "Global (todas as unidades)"
 
+# Versao do aplicativo. E comparada com a linha ativa de app_versoes no
+# Supabase para oferecer a atualizacao automatica, entao precisa subir a
+# cada build publicado.
+VERSAO_APP = "35.1"
+
 # --- MAPA DE FILIAIS OFICIAL ---
 MAPA_FILIAIS = {
     "07117654000149": "ES - Espírito Santo",
@@ -165,7 +172,7 @@ class AppLogistica(ctk.CTk):
     def __init__(self):
         super().__init__()
 
-        self.title("Fotus Energia Solar - Intelligent Process Automation v35.1")
+        self.title(f"Fotus Energia Solar - Intelligent Process Automation v{VERSAO_APP}")
         self.minsize(1100, 680)
         try: 
             self.state('zoomed') 
@@ -213,6 +220,8 @@ class AppLogistica(ctk.CTk):
                 self.config_times[s] = ""
         self.salvar_json(ARQUIVO_CONFIG, self.config_times)
         self.sincronizar_contatos_e_historico()
+        # Sem travar a abertura: a consulta roda em thread e so avisa se houver versao nova.
+        self.after(2500, lambda: self.verificar_atualizacao(silencioso=True))
 
         # --- SIDEBAR ---
         self.sidebar = ctk.CTkFrame(self, width=275, corner_radius=0, fg_color=COLOR_SIDEBAR)
@@ -266,7 +275,7 @@ class AppLogistica(ctk.CTk):
             pass
 
         ctk.CTkLabel(footer_sidebar, text="LOGISTICS INTELLIGENCE", font=("Segoe UI", 10, "bold"), text_color="#AAB7C4").pack()
-        ctk.CTkLabel(footer_sidebar, text="v35.1 Fixed", font=("Arial", 10), text_color="#607D8B").pack()
+        ctk.CTkLabel(footer_sidebar, text=f"v{VERSAO_APP}", font=("Arial", 10), text_color="#607D8B").pack()
 
         # Area de navegacao com rolagem para caber em qualquer resolucao/DPI
         self.menu_scroll = ctk.CTkScrollableFrame(self.sidebar, fg_color="transparent")
@@ -649,6 +658,146 @@ class AppLogistica(ctk.CTk):
             self.txt_log_operacoes.configure(state="normal")
             self.txt_log_operacoes.insert("0.0", f"{ts} {mensagem}\n")
             self.txt_log_operacoes.configure(state="disabled")
+
+    # ------------------------------------------------------------------
+    # Atualizacao automatica
+    # ------------------------------------------------------------------
+    def verificar_atualizacao(self, silencioso=True):
+        """Consulta a versao publicada sem travar a interface.
+
+        Roda em thread porque a consulta depende da rede: na abertura, um
+        Supabase lento deixaria a janela congelada antes de aparecer.
+        """
+        if not self.supabase.is_configured():
+            if not silencioso:
+                messagebox.showinfo("Atualizacao", "Configure o Supabase para receber atualizacoes.")
+            return
+
+        def consultar():
+            try:
+                info = self.supabase.carregar_versao_publicada()
+            except Exception:
+                info = None
+            self.after(0, lambda: self._tratar_versao(info, silencioso))
+
+        threading.Thread(target=consultar, daemon=True).start()
+
+    def _tratar_versao(self, info, silencioso):
+        if not info:
+            if not silencioso:
+                messagebox.showinfo("Atualizacao", f"Voce esta na versao {VERSAO_APP}.\nNenhuma versao publicada foi encontrada.")
+            return
+
+        remota = str(info.get("versao") or "")
+        if not atualizador.ha_atualizacao(VERSAO_APP, remota):
+            self.log(f"\u2714\ufe0f Versao {VERSAO_APP} esta atualizada.")
+            if not silencioso:
+                messagebox.showinfo("Atualizacao", f"Voce ja esta na versao mais recente ({VERSAO_APP}).")
+            return
+
+        self.log(f"\u2b06\ufe0f Versao {remota} disponivel (voce esta na {VERSAO_APP}).")
+
+        if not atualizador.executavel_atual():
+            # Rodando pelo codigo-fonte nao ha binario para trocar.
+            if not silencioso:
+                messagebox.showinfo(
+                    "Atualizacao",
+                    f"Versao {remota} publicada.\n\nComo o app esta rodando pelo codigo-fonte, "
+                    "atualize pelo Git em vez do executavel.",
+                )
+            return
+
+        notas = str(info.get("notas") or "").strip()
+        obrigatoria = bool(info.get("obrigatoria"))
+        texto = f"Versao {remota} disponivel (voce esta na {VERSAO_APP})."
+        if notas:
+            texto += f"\n\nNovidades:\n{notas}"
+        texto += "\n\nO app vai baixar a atualizacao e reabrir sozinho.\nAtualizar agora?"
+
+        if obrigatoria:
+            messagebox.showwarning("Atualizacao obrigatoria", f"Versao {remota} e obrigatoria.\n\n{notas}")
+            self._aplicar_atualizacao(info)
+        elif messagebox.askyesno("Atualizacao disponivel", texto):
+            self._aplicar_atualizacao(info)
+
+    def _aplicar_atualizacao(self, info):
+        """Baixa, confere o hash e agenda a troca do executavel."""
+        exe_atual = atualizador.executavel_atual()
+        if not exe_atual:
+            return
+
+        destino = os.path.join(os.path.dirname(exe_atual), "_nova_versao.exe")
+
+        janela = Toplevel(self)
+        janela.title("Baixando atualizacao")
+        janela.geometry("420x150")
+        janela.transient(self)
+        janela.grab_set()
+        ctk.CTkLabel(janela, text=f"Baixando a versao {info.get('versao')}...", font=("Segoe UI", 13)).pack(pady=(22, 10))
+        barra = ctk.CTkProgressBar(janela, width=340)
+        barra.set(0)
+        barra.pack(pady=4)
+        lbl = ctk.CTkLabel(janela, text="iniciando...", font=("Arial", 11), text_color="gray")
+        lbl.pack(pady=6)
+
+        estado = {}
+
+        def progresso(baixado, total):
+            if total:
+                estado["fracao"] = baixado / total
+                estado["texto"] = f"{baixado / 1048576:.1f} MB de {total / 1048576:.1f} MB"
+            else:
+                estado["texto"] = f"{baixado / 1048576:.1f} MB"
+
+        def pintar():
+            if "fracao" in estado:
+                barra.set(estado["fracao"])
+            if "texto" in estado:
+                lbl.configure(text=estado["texto"])
+            if not estado.get("fim"):
+                self.after(200, pintar)
+
+        def baixar():
+            ok, resultado = atualizador.baixar(
+                str(info.get("url_download")),
+                destino,
+                sha256_esperado=str(info.get("sha256") or "") or None,
+                progresso=progresso,
+            )
+            estado["fim"] = True
+            self.after(0, lambda: concluir(ok, resultado))
+
+        def concluir(ok, resultado):
+            try:
+                janela.grab_release()
+                janela.destroy()
+            except Exception:
+                pass
+
+            if not ok:
+                self.log(f"\u274c Falha ao baixar a atualizacao: {resultado}")
+                messagebox.showerror(
+                    "Falha na atualizacao",
+                    f"Nao foi possivel atualizar:\n{resultado}\n\nO aplicativo continua funcionando normalmente.",
+                )
+                return
+
+            try:
+                bat = atualizador.montar_script_troca(exe_atual, destino)
+                atualizador.disparar_troca(bat)
+            except Exception as e:
+                self.log(f"\u274c Falha ao preparar a troca: {e}")
+                messagebox.showerror("Falha na atualizacao", f"Download concluido, mas a troca falhou:\n{e}")
+                return
+
+            messagebox.showinfo(
+                "Atualizacao pronta",
+                "O aplicativo vai fechar e reabrir ja atualizado.\nAguarde alguns segundos.",
+            )
+            self.destroy()
+
+        threading.Thread(target=baixar, daemon=True).start()
+        pintar()
 
     def sigla_filial(self, filial=None):
         """Sigla de duas letras da filial ("PA - Para" -> "PA")."""

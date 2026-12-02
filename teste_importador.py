@@ -144,6 +144,112 @@ checar("toda sigla de SIGLAS_TIMES tem CNPJ no mapa",
        [s for s in (_siglas or []) if s not in _siglas_mapa], [])
 checar("MT cadastrado", "MT" in _siglas_mapa, True)
 
+
+# ---------------------------------------------------------------------------
+# Atualizacao automatica
+#
+# O risco aqui e duplo: deixar de oferecer uma atualizacao que existe, e pior,
+# substituir um app que funciona por um arquivo corrompido. A troca so pode
+# acontecer com o conteudo conferido.
+# ---------------------------------------------------------------------------
+import hashlib
+import os
+import tempfile
+
+import atualizador
+
+
+print("comparacao de versao")
+checar("le numero a numero", atualizador.versao_tupla("35.10.2"), (35, 10, 2))
+checar("35.10 e mais nova que 35.9 (nao compara como texto)",
+       atualizador.ha_atualizacao("35.9", "35.10"), True)
+checar("35.9 nao e mais nova que 35.10",
+       atualizador.ha_atualizacao("35.10", "35.9"), False)
+checar("mesma versao nao atualiza", atualizador.ha_atualizacao("35.1", "35.1"), False)
+checar("versao maior atualiza", atualizador.ha_atualizacao("35.1", "36.0"), True)
+checar("remota vazia nao atualiza", atualizador.ha_atualizacao("35.1", ""), False)
+checar("prefixo 'v' nao atrapalha", atualizador.ha_atualizacao("v35.1", "v35.2"), True)
+
+print("rodando pelo codigo-fonte nao ha binario a trocar")
+checar("executavel_atual devolve None fora do .exe", atualizador.executavel_atual(), None)
+
+
+class _RespostaFalsa:
+    """Imita o streaming do requests, sem rede."""
+
+    def __init__(self, dados, content_length=None):
+        self._dados = dados
+        self.headers = {"Content-Length": str(content_length if content_length is not None else len(dados))}
+
+    def raise_for_status(self):
+        pass
+
+    def iter_content(self, chunk_size=1):
+        for i in range(0, len(self._dados), chunk_size):
+            yield self._dados[i:i + chunk_size]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _com_resposta(dados, content_length=None):
+    original = atualizador.requests.get
+    atualizador.requests.get = lambda *a, **k: _RespostaFalsa(dados, content_length)
+    return original
+
+
+print("download conferido")
+CONTEUDO = b"executavel-de-mentira" * 500
+HASH_OK = hashlib.sha256(CONTEUDO).hexdigest()
+
+_orig = _com_resposta(CONTEUDO)
+try:
+    with tempfile.TemporaryDirectory() as tmp:
+        destino = os.path.join(tmp, "novo.exe")
+
+        ok, _ = atualizador.baixar("http://x/y.exe", destino, sha256_esperado=HASH_OK)
+        checar("baixa quando o hash confere", ok, True)
+        checar("arquivo foi gravado", os.path.isfile(destino), True)
+        checar("conteudo integro", open(destino, "rb").read(), CONTEUDO)
+
+        destino2 = os.path.join(tmp, "novo2.exe")
+        ok2, msg2 = atualizador.baixar("http://x/y.exe", destino2, sha256_esperado="0" * 64)
+        checar("RECUSA quando o hash nao confere", ok2, False)
+        checar("nao deixa arquivo para tras", os.path.isfile(destino2), False)
+        checar("explica o motivo", "nao confere" in msg2, True)
+
+        # Content-Length maior que o recebido: download truncado.
+        atualizador.requests.get = lambda *a, **k: _RespostaFalsa(CONTEUDO, content_length=len(CONTEUDO) + 999)
+        destino3 = os.path.join(tmp, "novo3.exe")
+        ok3, msg3 = atualizador.baixar("http://x/y.exe", destino3)
+        checar("RECUSA download truncado", ok3, False)
+        checar("nao deixa arquivo truncado", os.path.isfile(destino3), False)
+
+        # Sem lixo temporario sobrando apos as falhas.
+        checar("nenhum arquivo .parcial sobrou",
+               [f for f in os.listdir(tmp) if f.endswith(".parcial")], [])
+finally:
+    atualizador.requests.get = _orig
+
+print("script de troca")
+with tempfile.TemporaryDirectory() as tmp:
+    exe = os.path.join(tmp, "App.exe")
+    novo = os.path.join(tmp, "_nova_versao.exe")
+    open(exe, "wb").write(b"antigo")
+    open(novo, "wb").write(b"novo")
+    bat = atualizador.montar_script_troca(exe, novo)
+    texto = open(bat, encoding="utf-8").read()
+    checar("script foi criado", os.path.isfile(bat), True)
+    checar("aponta para o executavel atual", exe in texto, True)
+    checar("aponta para o arquivo baixado", novo in texto, True)
+    checar("guarda copia do binario anterior", ".anterior" in texto, True)
+    checar("restaura se a troca falhar", ":restaurar" in texto, True)
+    checar("reabre o app no fim", 'start "" "' + exe + '"' in texto, True)
+    checar("desiste em vez de esperar para sempre", "GTR 60" in texto, True)
+
 print()
 if _falhas:
     print(f"{len(_falhas)} FALHA(S): " + "; ".join(_falhas))

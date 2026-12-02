@@ -21,6 +21,8 @@ a = Analysis(
         # Importador da planilha de contatos por unidade
         'importador_transportadoras',
         'openpyxl',
+        # Atualizacao automatica do proprio executavel
+        'atualizador',
         'requests',
         'dotenv',
         # Backend grafico usado pelos dashboards

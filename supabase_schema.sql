@@ -122,8 +122,34 @@ CREATE TRIGGER trg_transportadoras_unidade_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION public.set_updated_at();
 
+-- ----------------------------------------------------------------------------
+-- 6. Versao publicada do aplicativo (atualizacao automatica)
+--
+-- O app compara a propria versao com a linha ativa desta tabela e, havendo uma
+-- mais nova, baixa o arquivo de url_download, confere o sha256 e se substitui.
+--
+-- ATENCAO - esta tabela e somente leitura para o papel 'anon', e precisa
+-- continuar assim. A chave publishable acompanha o executavel e deve ser
+-- tratada como publica; se quem a possui pudesse escrever aqui, bastaria
+-- apontar url_download para um arquivo malicioso para que TODAS as maquinas do
+-- time o baixassem e executassem na abertura seguinte. Publique versao nova
+-- pelo painel do Supabase ou com a service_role key, nunca pelo app.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.app_versoes (
+    versao TEXT PRIMARY KEY,
+    url_download TEXT NOT NULL,
+    sha256 TEXT NOT NULL DEFAULT '',
+    notas TEXT NOT NULL DEFAULT '',
+    obrigatoria BOOLEAN NOT NULL DEFAULT FALSE,
+    ativa BOOLEAN NOT NULL DEFAULT TRUE,
+    publicada_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_versoes_ativa
+    ON public.app_versoes (ativa, publicada_em DESC);
+
 -- ============================================================================
--- 6. Politicas RLS
+-- 7. Politicas RLS
 --
 -- A chave publishable acompanha o aplicativo desktop, portanto deve ser tratada
 -- como publica. As politicas abaixo concedem ao papel 'anon' apenas o que o app
@@ -143,6 +169,7 @@ ALTER TABLE public.config_times ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.historico_envios ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.filiais_dados ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.transportadoras_unidade ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.app_versoes ENABLE ROW LEVEL SECURITY;
 
 -- Remove as politicas permissivas da versao anterior (FOR ALL).
 DROP POLICY IF EXISTS "Acesso app transportadoras" ON public.transportadoras;
@@ -218,3 +245,27 @@ CREATE POLICY "transp_unidade_insert" ON public.transportadoras_unidade
 DROP POLICY IF EXISTS "transp_unidade_update" ON public.transportadoras_unidade;
 CREATE POLICY "transp_unidade_update" ON public.transportadoras_unidade
     FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
+
+
+-- --- app_versoes: SOMENTE LEITURA para o app ---
+-- Nao crie politicas de INSERT/UPDATE/DELETE para 'anon' aqui: isso permitiria
+-- a qualquer portador da chave publishable publicar uma "atualizacao" que o
+-- time inteiro executaria.
+DROP POLICY IF EXISTS "app_versoes_select" ON public.app_versoes;
+CREATE POLICY "app_versoes_select" ON public.app_versoes
+    FOR SELECT TO anon, authenticated USING (true);
+
+-- ----------------------------------------------------------------------------
+-- Storage: bucket publico com os executaveis
+--
+-- Publico apenas para LEITURA. O envio de um novo build e feito pelo painel do
+-- Supabase ou com a service_role key, nunca pela chave que acompanha o app.
+-- ----------------------------------------------------------------------------
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('app-releases', 'app-releases', true)
+ON CONFLICT (id) DO UPDATE SET public = true;
+
+DROP POLICY IF EXISTS "releases_leitura_publica" ON storage.objects;
+CREATE POLICY "releases_leitura_publica" ON storage.objects
+    FOR SELECT TO anon, authenticated
+    USING (bucket_id = 'app-releases');

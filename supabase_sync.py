@@ -275,6 +275,33 @@ class SupabaseSync:
                 return False
         return True
 
+    # --- VERSAO PUBLICADA DO APP ---
+    def carregar_versao_publicada(self):
+        """Linha ativa mais recente de app_versoes, ou None se nao der para ler.
+
+        Devolve None tambem quando a tabela ainda nao existe: um Supabase que
+        nao recebeu o schema novo apenas nao oferece atualizacao, sem quebrar
+        a abertura do app.
+        """
+        rows = self._request(
+            "GET",
+            "app_versoes",
+            params={
+                "select": "versao,url_download,sha256,notas,obrigatoria,publicada_em",
+                "ativa": "eq.true",
+                "order": "publicada_em.desc",
+                "limit": "1",
+            },
+        )
+        if not rows:
+            return None
+        linha = rows[0]
+        if not str(linha.get("versao") or "").strip():
+            return None
+        if not str(linha.get("url_download") or "").strip():
+            return None
+        return linha
+
     # --- CONFIG TIMES ---
     def carregar_config_times(self):
         rows = self._request("GET", "config_times", params={"select": "sigla,emails", "order": "sigla.asc"})

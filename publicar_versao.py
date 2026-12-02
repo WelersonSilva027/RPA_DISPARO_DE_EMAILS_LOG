@@ -1,0 +1,155 @@
+"""
+Publica uma nova versao do executavel para o time.
+
+Envia o .exe para o bucket app-releases do Supabase Storage e registra a linha
+correspondente em app_versoes. A partir dai, todo app aberto nas maquinas do
+time detecta a versao nova, baixa, confere o SHA-256 e se substitui sozinho.
+
+Uso:
+    set SUPABASE_SERVICE_KEY=<service_role key>
+    python publicar_versao.py --notas "Correcao X e melhoria Y"
+
+Por que a service_role key, e nao a do app: a chave que acompanha o executavel
+tem permissao apenas de LEITURA em app_versoes e no bucket. Se ela pudesse
+publicar, qualquer pessoa de posse do .exe conseguiria apontar a atualizacao
+para um arquivo malicioso que o time inteiro executaria na abertura seguinte.
+A chave de publicacao fica com quem faz o build, nunca dentro do app.
+
+Rode com --dry-run para conferir tudo sem enviar nada.
+"""
+
+import argparse
+import json
+import os
+import re
+import sys
+
+import requests
+
+import atualizador
+
+ARQUIVO_CFG = "db_supabase_config.json"
+BUCKET = "app-releases"
+EXE_PADRAO = os.path.join("dist", "RPA_DISPARO_DE_EMAILS_LOG.exe")
+
+
+def ler_versao_do_fonte(caminho="app_logistica.py"):
+    """Le VERSAO_APP do codigo, para o publicado nunca divergir do compilado."""
+    with open(caminho, encoding="utf-8") as f:
+        m = re.search(r'^VERSAO_APP\s*=\s*"([^"]+)"', f.read(), re.M)
+    if not m:
+        raise SystemExit("VERSAO_APP nao encontrada em app_logistica.py")
+    return m.group(1)
+
+
+def ler_url_projeto():
+    if os.path.isfile(ARQUIVO_CFG):
+        with open(ARQUIVO_CFG, encoding="utf-8") as f:
+            cfg = json.load(f)
+        url = str(cfg.get("url") or "").strip().rstrip("/")
+        if url:
+            return url
+    url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+    if not url:
+        raise SystemExit("URL do Supabase nao encontrada (db_supabase_config.json ou SUPABASE_URL).")
+    return url
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Publica uma nova versao do app.")
+    ap.add_argument("--exe", default=EXE_PADRAO, help=f"caminho do executavel (padrao: {EXE_PADRAO})")
+    ap.add_argument("--notas", default="", help="o que mudou nesta versao (aparece para o usuario)")
+    ap.add_argument("--obrigatoria", action="store_true", help="forca a atualizacao sem perguntar")
+    ap.add_argument("--dry-run", action="store_true", help="confere tudo sem enviar")
+    args = ap.parse_args()
+
+    versao = ler_versao_do_fonte()
+    url_projeto = ler_url_projeto()
+
+    if not os.path.isfile(args.exe):
+        raise SystemExit(f"Executavel nao encontrado: {args.exe}\nRode gerar_executavel.bat antes.")
+
+    tamanho = os.path.getsize(args.exe)
+    print("Calculando SHA-256...")
+    sha = atualizador.sha256_arquivo(args.exe)
+    nome_remoto = f"RPA_DISPARO_DE_EMAILS_LOG_v{versao}.exe"
+    url_download = f"{url_projeto}/storage/v1/object/public/{BUCKET}/{nome_remoto}"
+
+    print()
+    print("  versao   :", versao)
+    print("  arquivo  :", args.exe, f"({tamanho / 1048576:.1f} MB)")
+    print("  sha256   :", sha)
+    print("  destino  :", nome_remoto)
+    print("  url      :", url_download)
+    print("  obrigat. :", args.obrigatoria)
+    print("  notas    :", args.notas or "(sem notas)")
+    print()
+
+    if args.dry_run:
+        print("--dry-run: nada foi enviado.")
+        return
+
+    chave = os.environ.get("SUPABASE_SERVICE_KEY", "").strip()
+    if not chave:
+        raise SystemExit(
+            "Defina SUPABASE_SERVICE_KEY com a service_role key.\n"
+            "Ela fica em Supabase > Project Settings > API > service_role.\n"
+            "NAO use a chave do aplicativo: ela so tem permissao de leitura."
+        )
+
+    cabecalho = {"apikey": chave, "Authorization": f"Bearer {chave}"}
+
+    print("Enviando o executavel para o Storage...")
+    with open(args.exe, "rb") as f:
+        resp = requests.post(
+            f"{url_projeto}/storage/v1/object/{BUCKET}/{nome_remoto}",
+            headers={**cabecalho,
+                     "Content-Type": "application/octet-stream",
+                     "x-upsert": "true"},
+            data=f,
+            timeout=(10, 600),
+        )
+    if resp.status_code >= 300:
+        raise SystemExit(f"Falha no upload ({resp.status_code}): {resp.text[:300]}")
+    print("  upload concluido.")
+
+    print("Conferindo o que ficou publicado...")
+    baixado = requests.get(url_download, timeout=(10, 300))
+    if baixado.status_code >= 300:
+        raise SystemExit(f"Arquivo enviado mas nao esta acessivel ({baixado.status_code}).")
+    import hashlib
+    sha_remoto = hashlib.sha256(baixado.content).hexdigest()
+    if sha_remoto != sha:
+        raise SystemExit(
+            "O arquivo no Storage nao confere com o local. Versao NAO registrada,\n"
+            "para que ninguem baixe um binario corrompido."
+        )
+    print("  conferido: o arquivo publicado e identico ao local.")
+
+    print("Registrando a versao...")
+    linha = {
+        "versao": versao,
+        "url_download": url_download,
+        "sha256": sha,
+        "notas": args.notas,
+        "obrigatoria": bool(args.obrigatoria),
+        "ativa": True,
+    }
+    resp = requests.post(
+        f"{url_projeto}/rest/v1/app_versoes",
+        headers={**cabecalho,
+                 "Content-Type": "application/json",
+                 "Prefer": "resolution=merge-duplicates,return=minimal"},
+        params={"on_conflict": "versao"},
+        json=[linha],
+        timeout=(10, 60),
+    )
+    if resp.status_code >= 300:
+        raise SystemExit(f"Falha ao registrar a versao ({resp.status_code}): {resp.text[:300]}")
+
+    print()
+    print(f"Versao {versao} publicada. O time recebe o aviso ao abrir o app.")
+
+
+if __name__ == "__main__":
+    main()
