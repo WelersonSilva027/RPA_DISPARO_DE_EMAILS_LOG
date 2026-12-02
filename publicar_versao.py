@@ -19,6 +19,7 @@ Rode com --dry-run para conferir tudo sem enviar nada.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -30,6 +31,10 @@ import atualizador
 
 ARQUIVO_CFG = "db_supabase_config.json"
 BUCKET = "app-releases"
+# Nome fixo, sempre apontando para a versao corrente. E o link que o time
+# usa para instalar pela primeira vez e que fica publicado no README: se
+# fosse versionado, quebraria a cada release.
+NOME_ESTAVEL = "RPA_DISPARO_DE_EMAILS_LOG.exe"
 EXE_PADRAO = os.path.join("dist", "RPA_DISPARO_DE_EMAILS_LOG.exe")
 
 
@@ -55,6 +60,39 @@ def ler_url_projeto():
     return url
 
 
+def enviar_e_conferir(url_projeto, cabecalho, caminho_local, nome_remoto, sha_esperado):
+    """Sobe o arquivo e baixa de volta para conferir que chegou inteiro.
+
+    Conferir depois do upload nao e zelo excessivo: um binario truncado no
+    Storage vira um app que nao abre na maquina de todo mundo, e so se
+    descobre quando alguem reclama.
+    """
+    url = f"{url_projeto}/storage/v1/object/public/{BUCKET}/{nome_remoto}"
+    with open(caminho_local, "rb") as f:
+        resp = requests.post(
+            f"{url_projeto}/storage/v1/object/{BUCKET}/{nome_remoto}",
+            headers={**cabecalho,
+                     "Content-Type": "application/octet-stream",
+                     "x-upsert": "true"},
+            data=f,
+            timeout=(10, 600),
+        )
+    if resp.status_code >= 300:
+        raise SystemExit(
+            f"Falha no upload de {nome_remoto} ({resp.status_code}): {resp.text[:300]}")
+
+    baixado = requests.get(url, timeout=(10, 300))
+    if baixado.status_code >= 300:
+        raise SystemExit(
+            f"{nome_remoto} foi enviado mas nao esta acessivel ({baixado.status_code}).")
+    if hashlib.sha256(baixado.content).hexdigest() != sha_esperado:
+        raise SystemExit(
+            f"""O arquivo {nome_remoto} no Storage nao confere com o local.
+Versao NAO registrada, para que ninguem baixe um binario corrompido."""
+        )
+    return url
+
+
 def main():
     ap = argparse.ArgumentParser(description="Publica uma nova versao do app.")
     ap.add_argument("--exe", default=EXE_PADRAO, help=f"caminho do executavel (padrao: {EXE_PADRAO})")
@@ -73,7 +111,12 @@ def main():
     print("Calculando SHA-256...")
     sha = atualizador.sha256_arquivo(args.exe)
     nome_remoto = f"RPA_DISPARO_DE_EMAILS_LOG_v{versao}.exe"
+    # url_download fica versionada de proposito: ela e gravada junto com o
+    # SHA-256 desta versao. Se apontasse para o nome fixo, uma publicacao
+    # posterior trocaria o arquivo sob um hash ja registrado e toda
+    # atualizacao em andamento passaria a ser recusada.
     url_download = f"{url_projeto}/storage/v1/object/public/{BUCKET}/{nome_remoto}"
+    url_estavel = f"{url_projeto}/storage/v1/object/public/{BUCKET}/{NOME_ESTAVEL}"
 
     print()
     print("  versao   :", versao)
@@ -81,6 +124,7 @@ def main():
     print("  sha256   :", sha)
     print("  destino  :", nome_remoto)
     print("  url      :", url_download)
+    print("  link fixo:", url_estavel)
     print("  obrigat. :", args.obrigatoria)
     print("  notas    :", args.notas or "(sem notas)")
     print()
@@ -100,31 +144,8 @@ def main():
     cabecalho = {"apikey": chave, "Authorization": f"Bearer {chave}"}
 
     print("Enviando o executavel para o Storage...")
-    with open(args.exe, "rb") as f:
-        resp = requests.post(
-            f"{url_projeto}/storage/v1/object/{BUCKET}/{nome_remoto}",
-            headers={**cabecalho,
-                     "Content-Type": "application/octet-stream",
-                     "x-upsert": "true"},
-            data=f,
-            timeout=(10, 600),
-        )
-    if resp.status_code >= 300:
-        raise SystemExit(f"Falha no upload ({resp.status_code}): {resp.text[:300]}")
-    print("  upload concluido.")
-
-    print("Conferindo o que ficou publicado...")
-    baixado = requests.get(url_download, timeout=(10, 300))
-    if baixado.status_code >= 300:
-        raise SystemExit(f"Arquivo enviado mas nao esta acessivel ({baixado.status_code}).")
-    import hashlib
-    sha_remoto = hashlib.sha256(baixado.content).hexdigest()
-    if sha_remoto != sha:
-        raise SystemExit(
-            "O arquivo no Storage nao confere com o local. Versao NAO registrada,\n"
-            "para que ninguem baixe um binario corrompido."
-        )
-    print("  conferido: o arquivo publicado e identico ao local.")
+    enviar_e_conferir(url_projeto, cabecalho, args.exe, nome_remoto, sha)
+    print("  enviado e conferido.")
 
     print("Registrando a versao...")
     linha = {
@@ -146,6 +167,13 @@ def main():
     )
     if resp.status_code >= 300:
         raise SystemExit(f"Falha ao registrar a versao ({resp.status_code}): {resp.text[:300]}")
+
+    # O link fixo e atualizado por ultimo, de proposito. Se ele falhar, a versao
+    # ja esta registrada e a atualizacao automatica funciona; o link apenas
+    # continua servindo a versao anterior, que se atualiza sozinha na abertura.
+    print("Atualizando o link fixo de download...")
+    enviar_e_conferir(url_projeto, cabecalho, args.exe, NOME_ESTAVEL, sha)
+    print("  ", url_estavel)
 
     print()
     print(f"Versao {versao} publicada. O time recebe o aviso ao abrir o app.")

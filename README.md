@@ -14,10 +14,14 @@ atualizada, e nada se perde ao trocar de computador.
 
 ### 1. Baixar
 
-Baixe o `RPA_DISPARO_DE_EMAILS_LOG.exe` pelo link que a equipe de
-desenvolvimento enviar e salve numa pasta fixa da sua máquina — por exemplo
-`C:\FOTUS\RPA`. Evite a pasta Downloads: o app se atualiza sozinho e precisa
-continuar no mesmo lugar.
+**[Baixar o aplicativo](https://SEU-PROJETO.supabase.co/storage/v1/object/public/app-releases/RPA_DISPARO_DE_EMAILS_LOG.exe)**
+
+O link serve sempre a versão mais recente, então vale guardá-lo. Salve o
+arquivo numa pasta fixa da sua máquina — por exemplo `C:\FOTUS\RPA`.
+
+Evite a pasta Downloads: o app se atualiza sozinho substituindo o próprio
+executável, e para isso precisa continuar onde está. Se ele for movido depois,
+nada quebra, mas a atualização passa a acontecer no novo lugar.
 
 Não é preciso instalar nada. O Windows pode exibir um aviso de "aplicativo não
 reconhecido" na primeira execução; clique em **Mais informações → Executar
@@ -125,6 +129,15 @@ O script calcula o SHA-256, envia para o bucket `app-releases`, **baixa de
 volta para conferir** que o arquivo publicado é idêntico ao local e só então
 registra a versão. Se a conferência falhar, nada é registrado — ninguém baixa
 um binário corrompido.
+
+Por último ele atualiza o arquivo de nome fixo (`RPA_DISPARO_DE_EMAILS_LOG.exe`,
+o link da seção "Baixar"), que também é conferido. O link do README nunca muda;
+não há nada a editar aqui a cada release.
+
+A linha gravada em `app_versoes` aponta para o arquivo **versionado**, não para
+o fixo. Essa separação é o que mantém o hash confiável: se ela apontasse para o
+nome fixo, a publicação seguinte trocaria o arquivo por baixo de um SHA-256 já
+registrado e toda atualização em andamento seria recusada.
 
 Use `--dry-run` para revisar sem enviar, e `--obrigatoria` para uma correção
 crítica que não deve ser adiada.
