@@ -11,3 +11,6 @@ db_supabase_config.json
 
 # Backups automaticos do cache local
 backups_locais/
+
+# Configuracao local do editor
+.vscode/
