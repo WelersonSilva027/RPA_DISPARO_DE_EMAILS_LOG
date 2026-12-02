@@ -143,16 +143,16 @@ PASTA_BACKUP = os.path.join(DIR_DADOS, "backups_locais")
 MAX_BACKUPS = 10
 
 # Siglas das filiais com time de CC configuravel
-SIGLAS_TIMES = ["ES", "SP", "GO", "SC", "PE", "PA", "BA"]
+SIGLAS_TIMES = ["ES", "SP", "GO", "MT", "SC", "PE", "PA", "BA"]
 
 # --- MAPA DE FILIAIS OFICIAL ---
 MAPA_FILIAIS = {
     "07117654000149": "ES - Espírito Santo",
-    "07117654000653": "ES - Espírito Santo",
-    "07117654000491": "PE - Pernambuco",
-    "07117654000572": "SC - Santa Catarina",
-    "07117654000653": "GO - Goiás",
     "07117654000815": "SP - São Paulo",
+    "07117654000653": "GO - Goiás",
+    "07117654001030": "MT - Mato Grosso",
+    "07117654000572": "SC - Santa Catarina",
+    "07117654000491": "PE - Pernambuco",
     "07117654000734": "PA - Pará",
     "07117654000904": "BA - Bahia"
 }

@@ -93,6 +93,57 @@ checar("casa a conhecida", plano["automaticos"],
 checar("a que nao esta na planilha fica intocada",
        plano["sem_contato"], ["EMPRESA SEM PLANILHA"])
 
+
+# ---------------------------------------------------------------------------
+# Mapa de filiais
+#
+# Le as constantes direto do fonte com ast, sem importar o app (que puxa
+# tkinter, matplotlib e o Outlook). O alvo aqui e um bug silencioso: chave
+# repetida num dict literal nao da erro em Python - a ultima simplesmente
+# vence e a primeira some sem aviso. Foi o que aconteceu com o CNPJ
+# 07117654000653, declarado para ES e depois para GO: toda carga de ES com
+# esse CNPJ era roteada como GO.
+# ---------------------------------------------------------------------------
+import ast
+
+
+def _ler_constantes(caminho="app_logistica.py"):
+    with open(caminho, encoding="utf-8") as f:
+        arvore = ast.parse(f.read())
+    mapa_pares, siglas = None, None
+    for no in arvore.body:
+        if not isinstance(no, ast.Assign):
+            continue
+        nome = getattr(no.targets[0], "id", None)
+        if nome == "MAPA_FILIAIS" and isinstance(no.value, ast.Dict):
+            mapa_pares = [
+                (ast.literal_eval(k), ast.literal_eval(v))
+                for k, v in zip(no.value.keys, no.value.values)
+            ]
+        elif nome == "SIGLAS_TIMES":
+            siglas = ast.literal_eval(no.value)
+    return mapa_pares, siglas
+
+
+print("mapa de filiais")
+_pares, _siglas = _ler_constantes()
+checar("MAPA_FILIAIS foi encontrado no fonte", _pares is not None, True)
+checar("SIGLAS_TIMES foi encontrado no fonte", _siglas is not None, True)
+
+_cnpjs = [c for c, _ in _pares]
+_duplicados = sorted({c for c in _cnpjs if _cnpjs.count(c) > 1})
+checar("nenhum CNPJ declarado duas vezes", _duplicados, [])
+
+checar("todo CNPJ tem 14 digitos",
+       sorted({c for c in _cnpjs if not (c.isdigit() and len(c) == 14)}), [])
+
+_siglas_mapa = sorted({nome.split(" - ")[0] for _, nome in _pares})
+checar("toda filial do mapa esta em SIGLAS_TIMES",
+       [s for s in _siglas_mapa if s not in (_siglas or [])], [])
+checar("toda sigla de SIGLAS_TIMES tem CNPJ no mapa",
+       [s for s in (_siglas or []) if s not in _siglas_mapa], [])
+checar("MT cadastrado", "MT" in _siglas_mapa, True)
+
 print()
 if _falhas:
     print(f"{len(_falhas)} FALHA(S): " + "; ".join(_falhas))
