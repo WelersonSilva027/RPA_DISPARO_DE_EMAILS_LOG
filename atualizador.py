@@ -118,44 +118,99 @@ def baixar(url, destino, sha256_esperado=None, progresso=None, timeout=TIMEOUT_P
                 pass
 
 
-def montar_script_troca(exe_atual, exe_novo, pasta_script=None):
+def caminho_windows(p):
+    """Caminho absoluto com barras invertidas.
+
+    O cmd.exe trata "/" como inicio de switch, entao um caminho com barra
+    normal faz copy e move falharem silenciosamente. Misturar separadores -
+    "C:/pasta/sub\\arquivo.exe" - e o bastante para quebrar a troca.
+    """
+    return os.path.normpath(os.path.abspath(p)).replace("/", "\\")
+
+
+def montar_script_troca(exe_atual, exe_novo, pid=None, pasta_script=None):
     """Gera o .bat que substitui o executavel depois que o app fecha.
 
-    O script tenta a copia varias vezes porque o Windows ainda mantem o arquivo
-    presa por um instante apos o processo sair; e guarda uma copia do binario
-    antigo, para que uma troca malsucedida nao deixe a pessoa sem aplicativo.
+    A espera e por PID, nao por nome: o tasklist corta o nome da imagem em 25
+    caracteres e "RPA_DISPARO_DE_EMAILS_LOG.exe" nao aparece inteiro, entao
+    filtrar por nome nunca casaria.
+
+    A troca e feita renomeando, nao sobrescrevendo. O Windows permite renomear
+    um .exe em uso, mas nao sobrescreve-lo; renomear primeiro deixa o nome
+    livre e torna a operacao possivel mesmo se algum processo demorar a sair.
+    Nao use copy como teste de "o app ja fechou": copiar um executavel em
+    execucao e permitido e o teste passaria sempre.
+
+    A renomeacao e tentada varias vezes: um build onefile roda como dois
+    processos e o filho pode segurar o arquivo por alguns instantes depois
+    que o principal ja saiu. Desistir na primeira falha deixaria a
+    atualizacao pela metade.
+
+    Apagar o binario anterior tambem e tentado varias vezes. O Windows leva
+    um instante para liberar a imagem de um processo recem-encerrado, e um
+    unico del logo apos a troca falha calado, deixando um arquivo de 48 MB
+    ao lado do executavel.
     """
-    pasta = pasta_script or os.path.dirname(os.path.abspath(exe_atual))
+    exe_atual = caminho_windows(exe_atual)
+    exe_novo = caminho_windows(exe_novo)
+    pasta = caminho_windows(pasta_script or os.path.dirname(exe_atual))
     caminho_bat = os.path.join(pasta, "_atualizar_rpa.bat")
-    backup = exe_atual + ".anterior"
+    pid = int(pid) if pid else os.getpid()
 
     conteudo = f"""@echo off
 chcp 65001 >nul
 title Atualizando RPA Disparo de Emails LOG
+
+set "EXE={exe_atual}"
+set "NOVO={exe_novo}"
+set "ANTERIOR={exe_atual}.anterior"
+set "PID={pid}"
 
 echo Aguardando o aplicativo fechar...
 set TENTATIVA=0
 
 :esperar
 set /a TENTATIVA+=1
-if %TENTATIVA% GTR 60 goto falhou
+if %TENTATIVA% GTR 90 goto trocar
+tasklist /FI "PID eq %PID%" /NH 2>nul | find "%PID%" >nul
+if errorlevel 1 goto trocar
 timeout /t 1 /nobreak >nul
-copy /y "{exe_atual}" "{backup}" >nul 2>&1
-if errorlevel 1 goto esperar
+goto esperar
 
+:trocar
 echo Substituindo o executavel...
-move /y "{exe_novo}" "{exe_atual}" >nul 2>&1
+set TROCA=0
+
+:tentar
+set /a TROCA+=1
+del "%ANTERIOR%" >nul 2>&1
+move /y "%EXE%" "%ANTERIOR%" >nul 2>&1
+if not errorlevel 1 goto instalar
+if %TROCA% GEQ 15 goto falhou
+timeout /t 2 /nobreak >nul
+goto tentar
+
+:instalar
+move /y "%NOVO%" "%EXE%" >nul 2>&1
 if errorlevel 1 goto restaurar
 
 echo Pronto. Reabrindo...
-start "" "{exe_atual}"
-del "{backup}" >nul 2>&1
-goto fim
+start "" "%EXE%"
+
+set LIMPEZA=0
+:limpar
+if not exist "%ANTERIOR%" goto fim
+set /a LIMPEZA+=1
+del "%ANTERIOR%" >nul 2>&1
+if not exist "%ANTERIOR%" goto fim
+if %LIMPEZA% GEQ 10 goto fim
+timeout /t 1 /nobreak >nul
+goto limpar
 
 :restaurar
-echo Falha ao substituir. Restaurando a versao anterior...
-move /y "{backup}" "{exe_atual}" >nul 2>&1
-start "" "{exe_atual}"
+echo Falha ao instalar a versao nova. Restaurando a anterior...
+move /y "%ANTERIOR%" "%EXE%" >nul 2>&1
+start "" "%EXE%"
 goto fim
 
 :falhou
@@ -172,15 +227,17 @@ del "%~f0" >nul 2>&1
 
 
 def disparar_troca(caminho_bat):
-    """Inicia o script e devolve na hora, para o app poder se encerrar.
+    """Inicia o script numa janela propria e devolve na hora.
 
-    DETACHED_PROCESS e necessario: como filho comum, o script morreria junto
-    com o app e a troca nunca aconteceria.
+    CREATE_NEW_CONSOLE, e nao DETACHED_PROCESS: sem console o "timeout" do cmd
+    falha de imediato, as esperas do script evaporam e a troca e tentada antes
+    de o aplicativo ter saido. Com console proprio as pausas funcionam, o
+    script sobrevive ao app fechar e o usuario ainda ve o progresso.
     """
-    DETACHED_PROCESS = 0x00000008
+    CREATE_NEW_CONSOLE = 0x00000010
     CREATE_NEW_PROCESS_GROUP = 0x00000200
     subprocess.Popen(
         ["cmd", "/c", caminho_bat],
-        creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+        creationflags=CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP,
         close_fds=True,
     )

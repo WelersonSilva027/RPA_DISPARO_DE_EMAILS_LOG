@@ -154,7 +154,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "35.1"
+VERSAO_APP = "35.2"
 
 # --- MAPA DE FILIAIS OFICIAL ---
 MAPA_FILIAIS = {
@@ -783,7 +783,8 @@ class AppLogistica(ctk.CTk):
                 return
 
             try:
-                bat = atualizador.montar_script_troca(exe_atual, destino)
+                # O PID vai para o script: ele espera ESTE processo sair antes de trocar.
+                bat = atualizador.montar_script_troca(exe_atual, destino, pid=os.getpid())
                 atualizador.disparar_troca(bat)
             except Exception as e:
                 self.log(f"\u274c Falha ao preparar a troca: {e}")

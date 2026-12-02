@@ -240,15 +240,39 @@ with tempfile.TemporaryDirectory() as tmp:
     novo = os.path.join(tmp, "_nova_versao.exe")
     open(exe, "wb").write(b"antigo")
     open(novo, "wb").write(b"novo")
-    bat = atualizador.montar_script_troca(exe, novo)
+    bat = atualizador.montar_script_troca(exe, novo, pid=4242)
     texto = open(bat, encoding="utf-8").read()
+    exe_win = atualizador.caminho_windows(exe)
+    novo_win = atualizador.caminho_windows(novo)
     checar("script foi criado", os.path.isfile(bat), True)
-    checar("aponta para o executavel atual", exe in texto, True)
-    checar("aponta para o arquivo baixado", novo in texto, True)
+    checar("aponta para o executavel atual", exe_win in texto, True)
+    checar("aponta para o arquivo baixado", novo_win in texto, True)
     checar("guarda copia do binario anterior", ".anterior" in texto, True)
     checar("restaura se a troca falhar", ":restaurar" in texto, True)
-    checar("reabre o app no fim", 'start "" "' + exe + '"' in texto, True)
-    checar("desiste em vez de esperar para sempre", "GTR 60" in texto, True)
+    checar("reabre o app no fim", 'start "" "%EXE%"' in texto, True)
+    checar("desiste em vez de esperar para sempre", "GTR 90" in texto, True)
+
+    # O cmd.exe le "/" como inicio de switch: um caminho com barra normal faz
+    # move e copy falharem calados, e a atualizacao nao acontece.
+    checar("nenhuma barra normal nos caminhos do script",
+           [l for l in texto.splitlines() if l.startswith('set "EXE=') and "/" in l], [])
+    checar("caminho convertido para barra invertida", "/" in exe_win, False)
+
+    # tasklist corta o nome da imagem em 25 caracteres, entao a espera e por PID.
+    checar("espera pelo PID, nao pelo nome", 'PID eq %PID%' in texto, True)
+    checar("o PID recebido vai para o script", 'set "PID=4242"' in texto, True)
+
+    # Renomear um exe em uso e permitido no Windows; sobrescrever nao e.
+    checar("troca por renomeacao, nao por sobrescrita",
+           'move /y "%EXE%" "%ANTERIOR%"' in texto, True)
+    checar("nao usa copy como teste de app fechado", "copy /y" in texto, False)
+
+    # O Windows demora um instante para liberar a imagem do processo que
+    # acabou de sair; um unico del falha calado e deixa 48 MB de lixo.
+    checar("insiste para apagar o binario anterior", ":limpar" in texto, True)
+    checar("mas desiste em vez de travar a janela", "LIMPEZA% GEQ" in texto, True)
+    checar("so limpa depois de reabrir o app",
+           texto.index('start "" "%EXE%"') < texto.index(":limpar"), True)
 
 print()
 if _falhas:
