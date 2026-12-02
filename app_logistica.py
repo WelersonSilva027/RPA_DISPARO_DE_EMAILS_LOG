@@ -671,7 +671,21 @@ class AppLogistica(ctk.CTk):
             if emails:
                 return self.tratar_emails(";".join(emails))
 
-        return self.tratar_emails(self.dados_transportadoras.get(nome, ""))
+        # Cadastro global: tenta a chave exata e, so se falhar, compara pelo
+        # nome normalizado. O mesmo transportador aparece nas cargas com
+        # grafias diferentes ("KR Transportes" e "KR TRANSPORTES" sao duas
+        # entradas, e so uma tem contato). A comparacao aqui e exata apos
+        # normalizar, sem aproximacao: nome parecido nao pode virar contato de
+        # outra empresa.
+        direto = str(self.dados_transportadoras.get(nome) or "").strip()
+        if direto:
+            return self.tratar_emails(direto)
+
+        alvo = imp_transp.normalizar_nome(nome)
+        for cadastrado, emails in self.dados_transportadoras.items():
+            if str(emails or "").strip() and imp_transp.normalizar_nome(cadastrado) == alvo:
+                return self.tratar_emails(emails)
+        return ""
 
     def recarregar_indice_unidade(self):
         """Reconstroi o indice de busca apos alterar os contatos por unidade."""
