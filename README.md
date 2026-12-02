@@ -87,6 +87,13 @@ python teste_importador.py
 Cobre o casamento de nomes de transportadora, o mapa de filiais e o
 atualizador. Rode antes de publicar.
 
+Os testes conferem o **texto** do script de troca; eles não trocam executável
+nenhum. A troca de verdade só aparece rodando os dois binários numa pasta
+separada: suba a versão publicada, deixe o script substituí-la pela nova e
+confira que o app reabre sozinho. Foi assim que apareceram os defeitos que a
+35.1 carrega — barra normal nos caminhos, espera pelo nome da imagem e o
+processo sem console.
+
 ### Publicar uma versão nova
 
 1. Suba `VERSAO_APP` em `app_logistica.py` (é a fonte única da versão: título,
@@ -95,6 +102,19 @@ atualizador. Rode antes de publicar.
    ```bash
    gerar_executavel.bat
    ```
+
+   O projeto fica dentro do OneDrive, que abre o `.exe` recém-criado para
+   sincronizar e, enquanto isso, o PyInstaller não consegue substituí-lo:
+   o build morre com `PermissionError: [WinError 32]` e o `dist/` continua
+   com o binário anterior — publicar ali enviaria a versão errada. Gerando
+   fora da pasta sincronizada o problema não acontece:
+   ```bash
+   python -m PyInstaller RPA_DISPARO_DE_EMAILS_LOG.spec --noconfirm ^
+     --distpath %LOCALAPPDATA%pa_build\dist --workpath %LOCALAPPDATA%pa_build\work
+   ```
+   Depois use `--exe` para apontar o publicador a esse caminho, ou copie o
+   arquivo para `dist/`.
+
 3. Publique:
    ```bash
    set SUPABASE_SERVICE_KEY=<service_role key>
