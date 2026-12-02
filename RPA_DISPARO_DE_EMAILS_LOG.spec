@@ -45,6 +45,21 @@ a = Analysis(
         'PySide6',
         'tornado',
         'notebook',
+        # lxml so e usado pelo Datafrete_agent, que e outro aplicativo e nao
+        # entra neste build (~5 MB).
+        'lxml',
+        'lxml.etree',
+        'lxml.objectify',
+        # Suporte a AVIF: este app so lida com PNG e ICO (~7 MB).
+        'PIL.AvifImagePlugin',
+        '_avif',
+        # Nao sao necessarios em tempo de execucao.
+        'setuptools',
+        'pkg_resources',
+        'pydoc_data',
+        # 'unittest' NAO pode sair: pyparsing.testing o importa no topo, e o
+        # matplotlib carrega pyparsing. Sem ele o app nem abre.
+        #   ModuleNotFoundError: No module named 'unittest'
     ],
     noarchive=False,
     optimize=0,
