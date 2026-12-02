@@ -208,6 +208,68 @@ class SupabaseSync:
                 return False
         return True
 
+    # --- TRANSPORTADORAS POR UNIDADE ---
+    def carregar_transportadoras_unidade(self):
+        """Devolve {filial: {nome: emails}} ou None se a consulta falhar.
+
+        None e vazio significam coisas diferentes: None e falha de rede ou
+        tabela ausente (o app mantem o cache local), {} e banco realmente sem
+        contatos por unidade (vale migrar o local para la).
+        """
+        rows = self._get_paginado(
+            "transportadoras_unidade", "nome,filial,emails", order="filial.asc"
+        )
+        if rows is None:
+            return None
+        dados = {}
+        for r in rows:
+            nome, filial = str(r.get("nome") or "").strip(), str(r.get("filial") or "").strip()
+            if nome and filial:
+                dados.setdefault(filial, {})[nome] = str(r.get("emails") or "")
+        return dados
+
+    def salvar_transportadora_unidade(self, nome, filial, emails):
+        payload = [{
+            "nome": str(nome).strip(),
+            "filial": str(filial).strip(),
+            "emails": str(emails or "").strip(),
+        }]
+        res = self._request(
+            "POST",
+            "transportadoras_unidade",
+            params={"on_conflict": "nome,filial"},
+            json_body=payload,
+            extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+        )
+        return res is not None
+
+    def migrar_transportadoras_unidade(self, dados):
+        """Envia {filial: {nome: emails}} em lotes, atualizando o que ja existe."""
+        itens = []
+        for filial, por_nome in (dados or {}).items():
+            filial = str(filial).strip()
+            if not filial:
+                continue
+            for nome, emails in (por_nome or {}).items():
+                nome = str(nome).strip()
+                if nome:
+                    itens.append({
+                        "nome": nome,
+                        "filial": filial,
+                        "emails": str(emails or "").strip(),
+                    })
+        for i in range(0, len(itens), 200):
+            res = self._request(
+                "POST",
+                "transportadoras_unidade",
+                params={"on_conflict": "nome,filial"},
+                json_body=itens[i:i + 200],
+                extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+            )
+            if res is None:
+                return False
+        return True
+
     # --- CONFIG TIMES ---
     def carregar_config_times(self):
         rows = self._request("GET", "config_times", params={"select": "sigla,emails", "order": "sigla.asc"})

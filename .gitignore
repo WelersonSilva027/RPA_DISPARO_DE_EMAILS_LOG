@@ -16,3 +16,6 @@ backups_locais/
 
 # Configuracao local do editor
 .vscode/
+
+# Relatorio gerado pela importacao de contatos
+relatorio_importacao_contatos.txt

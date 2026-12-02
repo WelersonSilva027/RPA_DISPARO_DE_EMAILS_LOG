@@ -18,6 +18,9 @@ a = Analysis(
     hiddenimports=[
         # Camada de sincronizacao e suas dependencias
         'supabase_sync',
+        # Importador da planilha de contatos por unidade
+        'importador_transportadoras',
+        'openpyxl',
         'requests',
         'dotenv',
         # Backend grafico usado pelos dashboards

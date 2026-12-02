@@ -14,6 +14,7 @@ import sys
 import time
 from PIL import Image
 from supabase_sync import SupabaseSync
+import importador_transportadoras as imp_transp
 
 def resource_path(relative_path):
     """ Get absolute path to resource, works for dev and for PyInstaller """
@@ -133,6 +134,7 @@ def diretorio_dados():
 
 DIR_DADOS = diretorio_dados()
 ARQUIVO_DB = os.path.join(DIR_DADOS, "db_transportadoras.json")
+ARQUIVO_DB_UNIDADE = os.path.join(DIR_DADOS, "db_transportadoras_unidade.json")
 ARQUIVO_HISTORICO = os.path.join(DIR_DADOS, "db_historico.json")
 ARQUIVO_AUDIT_HIST = os.path.join(DIR_DADOS, "db_auditoria_hist.json")
 ARQUIVO_CONFIG = os.path.join(DIR_DADOS, "db_config_times.json")
@@ -179,6 +181,11 @@ class AppLogistica(ctk.CTk):
             os.makedirs(PASTA_DADOS)
             
         self.dados_transportadoras = self.carregar_json(ARQUIVO_DB)
+        # Contatos por unidade: {sigla: {nome: emails}}. Tem precedencia
+        # sobre o cadastro global porque a mesma transportadora atende
+        # filiais diferentes com contatos diferentes.
+        self.dados_transportadoras_unidade = self.carregar_json(ARQUIVO_DB_UNIDADE)
+        self.indice_transp_unidade = imp_transp.construir_indice(self.dados_transportadoras_unidade)
         self.historico_envios = self.carregar_json(ARQUIVO_HISTORICO, is_list=True)
         self.historico_auditoria = self.carregar_json(ARQUIVO_AUDIT_HIST, is_list=True)
         self.config_times = self.carregar_json(ARQUIVO_CONFIG)
@@ -388,6 +395,24 @@ class AppLogistica(ctk.CTk):
                 self._backup_seguranca(ARQUIVO_DB)
                 self.dados_transportadoras = transps
                 self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
+            ok_algum = True
+
+        # Contatos por unidade: mesma protecao anti-perda do cadastro global.
+        # A tabela pode nao existir ainda num Supabase antigo; nesse caso
+        # carregar_* devolve None e o cache local segue valendo.
+        por_unidade = self.supabase.carregar_transportadoras_unidade()
+        if por_unidade is not None:
+            if not por_unidade and self.dados_transportadoras_unidade:
+                if self.supabase.migrar_transportadoras_unidade(self.dados_transportadoras_unidade):
+                    qtd = sum(len(v) for v in self.dados_transportadoras_unidade.values())
+                    self.log(f"☁️ Supabase sem contatos por unidade: {qtd} enviados do cache local.")
+            elif por_unidade:
+                self._backup_seguranca(ARQUIVO_DB_UNIDADE)
+                self.dados_transportadoras_unidade = por_unidade
+                self.salvar_json(ARQUIVO_DB_UNIDADE, self.dados_transportadoras_unidade)
+                self.recarregar_indice_unidade()
+                total = sum(len(v) for v in por_unidade.values())
+                self.log(f"☁️ Contatos por unidade sincronizados: {total} em {len(por_unidade)} unidades.")
             ok_algum = True
 
         times = self.supabase.carregar_config_times()
@@ -619,6 +644,40 @@ class AppLogistica(ctk.CTk):
             self.txt_log_operacoes.configure(state="normal")
             self.txt_log_operacoes.insert("0.0", f"{ts} {mensagem}\n")
             self.txt_log_operacoes.configure(state="disabled")
+
+    def sigla_filial(self, filial=None):
+        """Sigla de duas letras da filial ("PA - Para" -> "PA")."""
+        alvo = filial if filial is not None else self.filial_atual
+        return str(alvo or "").split(" - ")[0].strip().upper()
+
+    def emails_da_transportadora(self, nome, filial=None):
+        """Contatos de cobranca de uma transportadora na filial informada.
+
+        Procura primeiro o contato especifico da unidade; so cai para o
+        cadastro global quando a unidade nao tem contato proprio. A ordem
+        importa: a Braspress, por exemplo, atende o PA com uma equipe e as
+        demais filiais com outra, e o cadastro global mandaria a cobranca do
+        PA para a regional errada.
+        """
+        nome = str(nome or "").strip()
+        if not nome:
+            return ""
+
+        sigla = self.sigla_filial(filial)
+        if sigla and self.indice_transp_unidade:
+            emails, _casado, _conf = imp_transp.resolver(
+                nome, sigla, self.indice_transp_unidade
+            )
+            if emails:
+                return self.tratar_emails(";".join(emails))
+
+        return self.tratar_emails(self.dados_transportadoras.get(nome, ""))
+
+    def recarregar_indice_unidade(self):
+        """Reconstroi o indice de busca apos alterar os contatos por unidade."""
+        self.indice_transp_unidade = imp_transp.construir_indice(
+            self.dados_transportadoras_unidade
+        )
 
     def tratar_emails(self, texto):
         if not texto: return ""
@@ -1102,7 +1161,7 @@ class AppLogistica(ctk.CTk):
             if not force and self.verificar_envio_hoje(t):
                 self.log(f"⏹️ Pulei {t} (Já enviado hoje).")
                 continue
-            email_to = self.tratar_emails(self.dados_transportadoras.get(str(t).strip(), ""))
+            email_to = self.emails_da_transportadora(t)
             if email_to:
                 df_t = pendentes[pendentes['Transportadora'] == t]
                 corpo = self.gerar_html_cobranca(t, df_t)
@@ -1144,7 +1203,7 @@ class AppLogistica(ctk.CTk):
             self.log(f"⚠️ Sem pendências para {target}.")
             return
         
-        email_to = self.tratar_emails(self.dados_transportadoras.get(str(target).strip(), ""))
+        email_to = self.emails_da_transportadora(target)
         if not email_to:
             self.log(f"⚠️ Sem e-mail para {target}.")
             return
@@ -1349,7 +1408,7 @@ class AppLogistica(ctk.CTk):
         if not messagebox.askyesno("Confirmar", f"Enviar preventivo para {len(transp_list)} transportadoras?"): return
         
         for t in transp_list:
-            email_to = self.tratar_emails(self.dados_transportadoras.get(str(t).strip(), ""))
+            email_to = self.emails_da_transportadora(t)
             if email_to:
                 df_t = self.df_preventivo[self.df_preventivo['Transportadora'] == t]
                 try:
@@ -1373,7 +1432,7 @@ class AppLogistica(ctk.CTk):
         df_t = self.df_preventivo[self.df_preventivo['Transportadora'] == target]
         if df_t.empty: return
         
-        email_to = self.tratar_emails(self.dados_transportadoras.get(str(target).strip(), ""))
+        email_to = self.emails_da_transportadora(target)
         email_cc = self.tratar_emails(self.config_times.get(self.filial_atual.split(" - ")[0], ""))
         
         if not email_to:
@@ -1920,6 +1979,16 @@ class AppLogistica(ctk.CTk):
         search_bar.pack(fill="x", padx=10, pady=10)
         search_bar.bind("<KeyRelease>", self.filtrar_lista_transp)
 
+        # Importacao em massa dos contatos a partir da planilha por unidade.
+        ctk.CTkButton(
+            f_left,
+            text="📥  Importar planilha por unidade",
+            command=self.acao_importar_planilha_contatos,
+            fg_color=COLOR_INFO,
+            hover_color=COLOR_SIDEBAR,
+            height=34,
+        ).pack(fill="x", padx=10, pady=(0, 8))
+
         self.scroll_cad = ctk.CTkScrollableFrame(f_left, fg_color="transparent")
         self.scroll_cad.pack(fill="both", expand=True)
         
@@ -1976,6 +2045,165 @@ class AppLogistica(ctk.CTk):
         e = self.dados_transportadoras.get(nome, "")
         if e: 
             self.txt_email_transp.insert("0.0", e.replace(",", ";").replace(";", ";\n"))
+
+    def acao_importar_planilha_contatos(self):
+        """Importa os e-mails das transportadoras da planilha por unidade.
+
+        Cada aba da planilha vira uma unidade. O que casa com seguranca e
+        aplicado; o que ficou ambiguo e apenas relatado, para que ninguem
+        receba cobranca de outra empresa por um casamento errado de nome.
+        """
+        caminho_padrao = os.path.join(DIR_DADOS, "E-mails Transportadores por Unidade.xlsx")
+        caminho = filedialog.askopenfilename(
+            title="Planilha de e-mails por unidade",
+            initialdir=DIR_DADOS,
+            initialfile=os.path.basename(caminho_padrao) if os.path.isfile(caminho_padrao) else "",
+            filetypes=[("Excel", "*.xlsx *.xlsm *.xls")],
+        )
+        if not caminho:
+            return
+
+        try:
+            dados, relatorio = imp_transp.ler_planilha(caminho)
+        except Exception as e:
+            messagebox.showerror("Erro ao ler planilha", str(e))
+            self.log(f"❌ Falha ao ler a planilha de contatos: {e}")
+            return
+
+        if not dados:
+            messagebox.showwarning("Planilha vazia", "Nenhuma aba com transportadoras foi encontrada.")
+            return
+
+        plano = imp_transp.planejar_importacao(dados, self.dados_transportadoras.keys())
+
+        resumo_abas = "\n".join(
+            f"   • {a['aba']}  ->  {a['sigla']}: {a['transportadoras']} transportadoras"
+            for a in relatorio["abas"]
+        )
+        pergunta = (
+            "Planilha lida com sucesso.\n\n"
+            f"{resumo_abas}\n\n"
+            f"Total: {relatorio['linhas_lidas']} linhas e {relatorio['emails_validos']} e-mails válidos.\n\n"
+            f"Serão vinculadas {len(plano['automaticos'])} transportadoras já conhecidas.\n"
+            f"{len(plano['confirmar'])} ficaram ambíguas e NÃO serão alteradas.\n"
+            f"{len(plano['novos_da_planilha'])} nomes novos entram no cadastro.\n\n"
+            "Confirma a importação?"
+        )
+        if not messagebox.askyesno("Importar contatos por unidade", pergunta):
+            return
+
+        # 1) Contatos por unidade: fonte principal na hora do disparo.
+        novo_por_unidade = {}
+        for sigla, por_nome in dados.items():
+            novo_por_unidade[sigla] = {
+                nome: ";".join(emails) for nome, emails in por_nome.items() if emails
+            }
+
+        self._backup_seguranca(ARQUIVO_DB_UNIDADE)
+        self.dados_transportadoras_unidade = novo_por_unidade
+        self.salvar_json(ARQUIVO_DB_UNIDADE, self.dados_transportadoras_unidade)
+        self.recarregar_indice_unidade()
+
+        # 2) Cadastro global: so preenche quem esta vazio E aparece numa unica
+        #    unidade. Com a transportadora em varias unidades nao existe um
+        #    contato global correto, e chutar um mandaria a cobranca para a
+        #    regional errada quando a filial nao for identificada.
+        unidades_por_nome = {}
+        for sigla, por_nome in dados.items():
+            for nome in por_nome:
+                unidades_por_nome.setdefault(nome, []).append(sigla)
+
+        preenchidos = 0
+        for conhecido, nome_planilha in plano["automaticos"].items():
+            if str(self.dados_transportadoras.get(conhecido) or "").strip():
+                continue  # ja tem contato: nao sobrescreve
+            unidades = unidades_por_nome.get(nome_planilha, [])
+            if len(unidades) != 1:
+                continue
+            emails = dados[unidades[0]].get(nome_planilha) or []
+            if emails:
+                self.dados_transportadoras[conhecido] = ";".join(emails)
+                preenchidos += 1
+
+        # Nomes novos entram sem e-mail no global; o contato util fica por unidade.
+        for nome in plano["novos_da_planilha"]:
+            self.dados_transportadoras.setdefault(nome, "")
+
+        self._backup_seguranca(ARQUIVO_DB)
+        self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
+
+        # 3) Supabase: e isto que faz os contatos sobreviverem a troca de maquina.
+        enviado = False
+        if self.supabase.is_configured():
+            ok_u = self.supabase.migrar_transportadoras_unidade(self.dados_transportadoras_unidade)
+            ok_g = self.supabase.migrar_transportadoras(self.dados_transportadoras)
+            enviado = bool(ok_u and ok_g)
+            self._atualizar_status_supabase()
+
+        caminho_relatorio = self._gravar_relatorio_importacao(relatorio, plano, caminho)
+        total_contatos = sum(len(v) for v in self.dados_transportadoras_unidade.values())
+
+        self.log(
+            f"📥 Importação concluída: {total_contatos} contatos em "
+            f"{len(self.dados_transportadoras_unidade)} unidades."
+        )
+        messagebox.showinfo(
+            "Importação concluída",
+            f"{total_contatos} contatos gravados em {len(self.dados_transportadoras_unidade)} unidades.\n"
+            f"{preenchidos} transportadoras do cadastro global foram preenchidas.\n"
+            f"{len(plano['confirmar'])} ambíguas ficaram para conferência manual.\n\n"
+            + ("Enviado ao Supabase: disponível em qualquer máquina."
+               if enviado else
+               "Supabase não configurado: os contatos ficaram apenas nesta máquina.")
+            + f"\n\nRelatório: {caminho_relatorio}"
+        )
+        self.show_cadastro()
+
+    def _gravar_relatorio_importacao(self, relatorio, plano, origem):
+        """Grava um .txt com o que entrou e, principalmente, o que NAO entrou."""
+        caminho = os.path.join(DIR_DADOS, "relatorio_importacao_contatos.txt")
+        linhas = [
+            "RELATORIO DE IMPORTACAO DE CONTATOS POR UNIDADE",
+            f"Planilha: {origem}",
+            f"Data: {datetime.now().strftime('%d/%m/%Y %H:%M')}",
+            "",
+            "ABAS LIDAS",
+        ]
+        for a in relatorio["abas"]:
+            linhas.append(
+                f"  {a['aba']} -> {a['sigla']}: {a['transportadoras']} transportadoras, {a['linhas']} linhas"
+            )
+        linhas += ["", f"E-mails validos: {relatorio['emails_validos']}", ""]
+
+        if plano["confirmar"]:
+            linhas.append("AMBIGUAS - NAO APLICADAS, confira manualmente:")
+            for item in plano["confirmar"]:
+                cands = ", ".join(item["candidatos"])
+                linhas.append(
+                    f"  {item['nome_base']}  ->  candidatos: {cands}  (nota {item['nota']:.2f})"
+                )
+            linhas.append("")
+
+        if plano["sem_contato"]:
+            linhas.append("SEM CORRESPONDENCIA NA PLANILHA (seguem sem e-mail):")
+            linhas += [f"  {n}" for n in plano["sem_contato"]]
+            linhas.append("")
+
+        if relatorio["linhas_sem_email"]:
+            linhas.append("LINHAS DA PLANILHA SEM NENHUM E-MAIL:")
+            linhas += [f"  [{s}] {n}" for s, n in relatorio["linhas_sem_email"]]
+            linhas.append("")
+
+        if relatorio["emails_invalidos"]:
+            linhas.append("ENDERECOS DESCARTADOS POR FORMATO INVALIDO:")
+            linhas += [f"  [{s}] {n}: {e}" for s, n, e in relatorio["emails_invalidos"]]
+
+        try:
+            with open(caminho, "w", encoding="utf-8") as f:
+                f.write("\n".join(linhas))
+        except Exception as e:
+            self.log(f"⚠️ Nao consegui gravar o relatorio: {e}")
+        return caminho
 
     def salvar_contato_transp(self):
         nm = self.lbl_sel_transp.cget("text")
@@ -2349,7 +2577,7 @@ class AppLogistica(ctk.CTk):
         email_cc = self.tratar_emails(self.entry_cc_xml.get())
         
         for t in df['Transportador'].unique():
-            email_to = self.tratar_emails(self.dados_transportadoras.get(str(t).strip(), ""))
+            email_to = self.emails_da_transportadora(t, self.filial_xml)
             df_t = df[df['Transportador'] == t]
             corpo = self.gerar_html_cobranca_xml(t, df_t)
             if not corpo: continue
@@ -2392,7 +2620,7 @@ class AppLogistica(ctk.CTk):
         if self.sincronizar_contatos_e_historico():
             self.log("☁️ Contatos sincronizados em tempo real via Supabase.")
         
-        email_to = self.tratar_emails(self.dados_transportadoras.get(str(target).strip(), ""))
+        email_to = self.emails_da_transportadora(target, self.filial_xml)
         email_cc = self.tratar_emails(self.entry_cc_xml.get())
         
         corpo = self.gerar_html_cobranca_xml(target, df_target)

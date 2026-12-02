@@ -93,8 +93,36 @@ CREATE TRIGGER trg_filiais_dados_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION public.set_updated_at();
 
+-- ----------------------------------------------------------------------------
+-- 5. E-mails de transportadoras POR UNIDADE
+--
+-- A mesma transportadora atende filiais diferentes com contatos diferentes:
+-- a Braspress usa bel./mao./the. no PA e cob./cwb./vix. nas demais. Um cadastro
+-- unico por nome mandaria a cobranca do PA para a regional errada, por isso a
+-- chave primaria e (nome, filial).
+--
+-- A tabela public.transportadoras continua existindo como cadastro global e e
+-- usada quando a unidade nao tem contato proprio para aquela transportadora.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.transportadoras_unidade (
+    nome TEXT NOT NULL,
+    filial TEXT NOT NULL,
+    emails TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (nome, filial)
+);
+
+CREATE INDEX IF NOT EXISTS idx_transp_unidade_filial
+    ON public.transportadoras_unidade (filial);
+
+DROP TRIGGER IF EXISTS trg_transportadoras_unidade_updated_at ON public.transportadoras_unidade;
+CREATE TRIGGER trg_transportadoras_unidade_updated_at
+    BEFORE UPDATE ON public.transportadoras_unidade
+    FOR EACH ROW
+    EXECUTE FUNCTION public.set_updated_at();
+
 -- ============================================================================
--- 5. Politicas RLS
+-- 6. Politicas RLS
 --
 -- A chave publishable acompanha o aplicativo desktop, portanto deve ser tratada
 -- como publica. As politicas abaixo concedem ao papel 'anon' apenas o que o app
@@ -113,6 +141,7 @@ ALTER TABLE public.transportadoras ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.config_times ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.historico_envios ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.filiais_dados ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.transportadoras_unidade ENABLE ROW LEVEL SECURITY;
 
 -- Remove as politicas permissivas da versao anterior (FOR ALL).
 DROP POLICY IF EXISTS "Acesso app transportadoras" ON public.transportadoras;
@@ -172,3 +201,19 @@ CREATE POLICY "filiais_update" ON public.filiais_dados
 DROP POLICY IF EXISTS "filiais_delete" ON public.filiais_dados;
 CREATE POLICY "filiais_delete" ON public.filiais_dados
     FOR DELETE TO anon, authenticated USING (true);
+
+
+-- --- transportadoras_unidade: leitura / insercao / atualizacao ---
+-- Sem politica de DELETE, igual as demais tabelas de valor: ninguem de posse
+-- da chave publishable consegue apagar os contatos.
+DROP POLICY IF EXISTS "transp_unidade_select" ON public.transportadoras_unidade;
+CREATE POLICY "transp_unidade_select" ON public.transportadoras_unidade
+    FOR SELECT TO anon, authenticated USING (true);
+
+DROP POLICY IF EXISTS "transp_unidade_insert" ON public.transportadoras_unidade;
+CREATE POLICY "transp_unidade_insert" ON public.transportadoras_unidade
+    FOR INSERT TO anon, authenticated WITH CHECK (true);
+
+DROP POLICY IF EXISTS "transp_unidade_update" ON public.transportadoras_unidade;
+CREATE POLICY "transp_unidade_update" ON public.transportadoras_unidade
+    FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
