@@ -373,6 +373,135 @@ with tempfile.TemporaryDirectory() as tmp:
            {"TESTE_SIMPLES", "TESTE_COM_SET"}.issubset(set(chaves)), True)
 
 
+print("relatorio diario de entregas")
+# O erro caro aqui e contar como entrega do dia o que nao foi entregue - ou
+# contar a entrega na unidade errada. O relatorio vai para a diretoria.
+import os as _os
+import tempfile as _tempfile
+from datetime import date as _date
+
+import pandas as _pd
+
+import relatorio_entregas as _rel
+
+_MAPA = {
+    "07117654000149": "ES - Espírito Santo",
+    "07117654000491": "PE - Pernambuco",
+}
+
+_CABECALHO_DATAFRETE = _pd.DataFrame(columns=[
+    "NF", "CTRC", "Destino", "Dt. emi.", "Dt. ent.", "Remetente", "Situação",
+    "Transportadora", "Dia(s) atraso"])
+_achadas = _rel.detectar_colunas(_CABECALHO_DATAFRETE)
+checar("acha a transportadora na planilha do Datafrete",
+       _achadas.get("transportadora"), "Transportadora")
+checar("acha a situacao", _achadas.get("situacao"), "Situação")
+checar("acha a data de entrega", _achadas.get("entrega"), "Dt. ent.")
+checar("acha o remetente", _achadas.get("remetente"), "Remetente")
+
+_outro = _rel.detectar_colunas(_pd.DataFrame(columns=[
+    "Transportador", "Status da entrega", "Data de entrega", "Filial"]))
+checar("aceita outros nomes de coluna",
+       (_outro.get("transportadora"), _outro.get("situacao"),
+        _outro.get("entrega"), _outro.get("remetente")),
+       ("Transportador", "Status da entrega", "Data de entrega", "Filial"))
+
+# Pegar a data prevista no lugar da realizada mudaria o dia inteiro do
+# relatorio, em silencio.
+_prevista = _rel.detectar_colunas(_pd.DataFrame(columns=[
+    "Transportadora", "Situação", "Data entrega prevista", "Remetente"]))
+checar("nao confunde data prevista com data de entrega",
+       _prevista.get("entrega"), None)
+
+checar("entregue no prazo", _rel.classificar("Entregue - No prazo"), "no_prazo")
+checar("entregue fora do prazo", _rel.classificar("Entregue - Fora do prazo"), "fora")
+# A linha que mais aparece na planilha e esta: atrasada, mas ainda na rua.
+# Contar isso como entrega do dia inflaria o numero mandado para a gestao.
+checar("em transito nao e entrega", _rel.classificar("Trânsito - Fora do prazo"), None)
+checar("entregue sem dizer o prazo usa os dias de atraso",
+       _rel.classificar("Entregue", dias_atraso=2), "fora")
+checar("entregue com zero dia de atraso conta no prazo",
+       _rel.classificar("Entregue", dias_atraso=0), "no_prazo")
+
+checar("acha a unidade pelo CNPJ",
+       _rel.resolver_unidade("FOTUS ENERGIA SOLAR LTDA (07.117.654/0004-91)", _MAPA),
+       "PE - Pernambuco")
+checar("acha a unidade pela sigla", _rel.resolver_unidade("Viana/ES", _MAPA),
+       "ES - Espírito Santo")
+checar("CNPJ de fora nao vira unidade",
+       _rel.resolver_unidade("OUTRA EMPRESA (11.222.333/0001-44)", _MAPA), None)
+
+checar("frota propria recebe selo",
+       _rel.selo_do_transportador("TRANSPORTADOR FOTUS"), "frota própria")
+checar("cliente que retira recebe selo FOB",
+       _rel.selo_do_transportador("CLIENTE RETIRA | FOB"), "FOB")
+checar("transportadora comum nao recebe selo",
+       _rel.selo_do_transportador("M S TRANSPORTES"), None)
+
+
+def _planilha():
+    def linha(cnpj, transp, situacao, dia):
+        return {"Remetente": f"FOTUS ENERGIA SOLAR LTDA ({cnpj})",
+                "Transportadora": transp, "Situação": situacao, "Dt. ent.": dia}
+    return _pd.DataFrame([
+        linha("07.117.654/0001-49", "ALFA", "Entregue - No prazo", "02/12/2026"),
+        linha("07.117.654/0001-49", "ALFA", "Entregue - No prazo", "02/12/2026"),
+        linha("07.117.654/0001-49", "ALFA", "Entregue - Fora do prazo", "02/12/2026"),
+        linha("07.117.654/0001-49", "BETA", "Entregue - No prazo", "02/12/2026"),
+        linha("07.117.654/0001-49", "ZULU", "Entregue - No prazo", "02/12/2026"),
+        linha("07.117.654/0004-91", "GAMA", "Entregue - No prazo", "02/12/2026"),
+        # ruido que nao pode entrar na conta do dia
+        linha("07.117.654/0001-49", "ALFA", "Entregue - No prazo", "01/12/2026"),
+        linha("07.117.654/0001-49", "DELTA", "Trânsito - Fora do prazo", None),
+    ])
+
+
+_rels, _avisos = _rel.apurar(_planilha(), data=_date(2026, 12, 2),
+                             mapa_filiais=_MAPA, cidades={"ES": "Viana/ES"})
+checar("separa uma apuracao por unidade", [r["sigla"] for r in _rels], ["ES", "PE"])
+_es = _rels[0]
+checar("conta so as entregas do dia", _es["entregas"], 5)
+checar("separa no prazo e fora", (_es["no_prazo"], _es["fora"]), (4, 1))
+checar("percentual no prazo", round(_es["pct"], 1), 80.0)
+checar("ordena por volume e depois por nome",
+       [l["nome"] for l in _es["linhas"]], ["ALFA", "BETA", "ZULU"])
+checar("leva a cidade cadastrada para o cabecalho", _es["cidade"], "Viana/ES")
+checar("unidade sem cidade cadastrada fica em branco", _rels[1]["cidade"], "")
+
+_vazio, _avisos_vazio = _rel.apurar(_planilha(), data=_date(2026, 11, 15),
+                                    mapa_filiais=_MAPA)
+checar("dia sem entrega nao inventa relatorio", _vazio, [])
+checar("e diz quais dias a planilha tem",
+       "01/12" in _avisos_vazio[0] and "02/12" in _avisos_vazio[0], True)
+
+_sem, _avisos_sem = _rel.apurar(_pd.DataFrame({"Nota": [1], "Valor": [2]}),
+                                data=_date(2026, 12, 2), mapa_filiais=_MAPA)
+checar("planilha errada nao e apurada", _sem, [])
+checar("e o aviso mostra as colunas que vieram",
+       "Nota" in _avisos_sem[0] and "Valor" in _avisos_sem[0], True)
+
+_tudo, _ = _rel.apurar(_planilha(), data=None, mapa_filiais=_MAPA)
+# Sem data entram as 7 entregues (inclusive a do dia anterior) e fica de fora
+# a que ainda esta em transito.
+checar("sem data apura todas as entregues do arquivo",
+       sum(r["entregas"] for r in _tudo), 7)
+
+checar("nome do arquivo tem unidade e dia", _rel.nome_do_arquivo(_es),
+       "Entregas_ES_2026-12-02.png")
+
+# O desenho so quebra quando roda: um nome gigante, uma unidade so e 0%
+# ja derrubaram versoes anteriores de relatorios parecidos.
+_destino = _os.path.join(_tempfile.mkdtemp(prefix="teste_relatorio_"), "r.png")
+_extremo = dict(_es, linhas=[dict(_es["linhas"][0],
+                                 nome="TRANSPORTES E LOGISTICA DO BRASIL LTDA ME " * 3,
+                                 entregas=1, no_prazo=0, fora=1, pct=0.0)],
+                entregas=1, no_prazo=0, fora=1, pct=0.0)
+_rel.desenhar(_extremo, _destino)
+from PIL import Image as _Image
+checar("desenha o PNG na largura cheia", _Image.open(_destino).size[0], 2240)
+checar("uma unidade so tambem gera imagem", _os.path.getsize(_destino) > 10000, True)
+
+
 print()
 if _falhas:
     print(f"{len(_falhas)} FALHA(S): " + "; ".join(_falhas))

@@ -16,6 +16,7 @@ import time
 from PIL import Image
 from supabase_sync import SupabaseSync
 import importador_transportadoras as imp_transp
+import relatorio_entregas as rel_entregas
 import atualizador
 import caminhos
 import threading
@@ -183,7 +184,18 @@ ARQUIVO_AUDIT_HIST = os.path.join(DIR_DADOS, "db_auditoria_hist.json")
 ARQUIVO_CONFIG = os.path.join(DIR_DADOS, "db_config_times.json")
 PASTA_DADOS = os.path.join(DIR_DADOS, "dados_filiais")
 PASTA_BACKUP = os.path.join(DIR_DADOS, "backups_locais")
+ARQUIVO_UNIDADES = os.path.join(DIR_DADOS, "db_unidades.json")
+PASTA_RELATORIOS = os.path.join(DIR_DADOS, "relatorios_entregas")
 MAX_BACKUPS = 10
+
+# Cidade que aparece no cabecalho do relatorio diario. So as tres ja usadas
+# vem preenchidas; as demais o usuario digita uma vez na propria tela e ficam
+# gravadas. Dado de endereco nao se adivinha.
+CIDADES_PADRAO = {
+    "ES": "Viana/ES",
+    "PE": "Cabo de Santo Agostinho/PE",
+    "MT": "Cuiabá/MT",
+}
 
 # Siglas das filiais com time de CC configuravel
 SIGLAS_TIMES = ["ES", "SP", "GO", "MT", "SC", "PE", "PA", "BA"]
@@ -251,6 +263,18 @@ class AppLogistica(ctk.CTk):
         self.df_preventivo = None
         self.df_xml = None
         self.filial_xml = "Geral"
+        # Relatorio diario de entregas: a planilha do dia, o que foi apurado
+        # dela e as imagens ja gravadas em disco.
+        self.df_entregas = None
+        self.origem_entregas = ""
+        self.relatorios_entregas = []
+        self.imagens_entregas = {}
+        self.texto_data_entregas = date.today().strftime("%d/%m/%Y")
+        self.texto_meta_entregas = "90"
+        self.var_entregas_todas = ctk.BooleanVar(value=False)
+        self.cidades_unidades = self.carregar_json(ARQUIVO_UNIDADES)
+        for sigla, cidade in CIDADES_PADRAO.items():
+            self.cidades_unidades.setdefault(sigla, cidade)
         
         self.var_force_send = ctk.BooleanVar(value=False)
         self.var_dash_view = ctk.StringVar(value="Visão Individual")
@@ -334,6 +358,7 @@ class AppLogistica(ctk.CTk):
         self._secao_menu("OPERAÇÃO", primeira=True)
         self.btn_painel = self.criar_btn_menu("🚀   Painel de Disparo", self.show_painel, master=self.menu_scroll)
         self.btn_xml = self.criar_btn_menu("📄   Cobrança XML CTE", self.show_painel_xml, master=self.menu_scroll)
+        self.btn_entregas = self.criar_btn_menu("📦   Entregas do Dia", self.show_relatorio_entregas, master=self.menu_scroll)
 
         self._secao_menu("ANÁLISE")
         self.btn_dash = self.criar_btn_menu("📊   Relatório Gerencial", self.show_dashboard, master=self.menu_scroll)
@@ -3060,6 +3085,13 @@ class AppLogistica(ctk.CTk):
         ("Dt. emi. (ou Emiss\u00e3o NF)", "Data de emiss\u00e3o da nota fiscal."),
     )
 
+    COLUNAS_ENTREGAS_PLANILHA = (
+        ("Transportadora", "Quem fez a entrega; \u00e9 por ela que o relat\u00f3rio agrupa."),
+        (COLUNA_SITUACAO, "Precisa dizer \"Entregue\" e se foi no prazo ou fora dele."),
+        ("Dt. ent.", "Data em que a entrega aconteceu; \u00e9 o filtro do dia."),
+        ("Remetente", "Nome ou CNPJ da filial, que identifica a unidade."),
+    )
+
     COLUNAS_XML = (
         ("NF", "N\u00famero da nota fiscal pendente."),
         ("Pedido", "N\u00famero do pedido."),
@@ -3103,6 +3135,10 @@ class AppLogistica(ctk.CTk):
         c2 = self.cartao(scroll, 2, "Planilha de cobran\u00e7a de XML (CTE)",
                          "Usada s\u00f3 na tela de Cobran\u00e7a XML CTE.")
         self._lista_colunas(c2, self.COLUNAS_XML)
+
+        c3 = self.cartao(scroll, 3, "Planilha de entregas do dia",
+                         "Usada na tela Entregas do Dia, que monta a imagem do grupo.")
+        self._lista_colunas(c3, self.COLUNAS_ENTREGAS_PLANILHA)
 
     # --- TELA: COBRANÇA XML CTE ---
     def painel_log(self, master, linha):
@@ -3420,6 +3456,322 @@ class AppLogistica(ctk.CTk):
         except Exception as e:
             self.log(f"❌ Falha ao enviar individual para {target}: {str(e)}")
             messagebox.showerror("Erro", str(e))
+
+    # ------------------------------------------------------------------
+    # Relatorio diario de entregas
+    # ------------------------------------------------------------------
+    COLUNAS_ENTREGAS = (("Unidade", 3, "w"), ("Cidade no cabeçalho", 3, "w"),
+                        ("Entregas", 1, "e"), ("No prazo", 1, "e"),
+                        ("Fora do prazo", 2, "e"), ("% no prazo", 2, "e"),
+                        ("Imagem do dia", 3, "e"))
+
+    def show_relatorio_entregas(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="Entregas do Dia")
+
+        self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_rowconfigure(0, weight=1)
+        self.main_frame.grid_rowconfigure(1, weight=0)
+
+        passos = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
+        passos.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
+
+        # --- 1. planilha do dia ---
+        c1 = self.cartao(passos, 1, "Importar as entregas do dia",
+                         "Pode escolher mais de um arquivo. A unidade sai do CNPJ do remetente.")
+        linha1 = ctk.CTkFrame(c1, fg_color="transparent")
+        linha1.pack(fill="x")
+        self.btn_upload_entregas = ctk.CTkButton(
+            linha1, text="📂  Escolher arquivo(s)...", font=FONTE_CORPO,
+            height=38, width=210, fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
+            command=self.acao_importar_entregas)
+        self.btn_upload_entregas.pack(side="left")
+        self.lbl_arquivo_entregas = ctk.CTkLabel(
+            linha1, text="Nenhuma planilha carregada.", font=FONTE_APOIO,
+            text_color=COLOR_TEXTO_SUAVE, anchor="w")
+        self.lbl_arquivo_entregas.pack(side="left", padx=14)
+
+        # --- 2. dia, meta e conferencia ---
+        c2 = self.cartao(passos, 2, "Conferir o dia, a meta e as unidades",
+                         "Entram só as linhas entregues na data escolhida.")
+        filtros = ctk.CTkFrame(c2, fg_color="transparent")
+        filtros.pack(fill="x")
+
+        ctk.CTkLabel(filtros, text="Dia das entregas", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE).pack(side="left", padx=(0, 8))
+        self.entry_data_entregas = ctk.CTkEntry(
+            filtros, width=120, height=34, font=FONTE_CORPO,
+            border_color=COLOR_BORDA, justify="center")
+        self.entry_data_entregas.insert(0, self.texto_data_entregas)
+        self.entry_data_entregas.pack(side="left")
+        self.entry_data_entregas.bind("<Return>", lambda _e: self.atualizar_previa_entregas())
+        self.entry_data_entregas.bind("<FocusOut>", lambda _e: self.atualizar_previa_entregas())
+
+        self.botao_secundario(filtros, "Hoje", lambda: self._definir_dia_entregas(0),
+                              largura=64).pack(side="left", padx=(8, 0))
+        self.botao_secundario(filtros, "Ontem", lambda: self._definir_dia_entregas(1),
+                              largura=72).pack(side="left", padx=6)
+
+        ctk.CTkLabel(filtros, text="Meta no prazo", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE).pack(side="left", padx=(22, 8))
+        self.entry_meta_entregas = ctk.CTkEntry(
+            filtros, width=64, height=34, font=FONTE_CORPO,
+            border_color=COLOR_BORDA, justify="center")
+        self.entry_meta_entregas.insert(0, self.texto_meta_entregas)
+        self.entry_meta_entregas.pack(side="left")
+        self.entry_meta_entregas.bind("<Return>", lambda _e: self.atualizar_previa_entregas())
+        self.entry_meta_entregas.bind("<FocusOut>", lambda _e: self.atualizar_previa_entregas())
+        ctk.CTkLabel(filtros, text="%", font=FONTE_CORPO,
+                     text_color=COLOR_TEXTO_SUAVE).pack(side="left", padx=(4, 0))
+
+        ctk.CTkCheckBox(
+            filtros, text="Sem filtrar por data", variable=self.var_entregas_todas,
+            font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE, checkbox_width=18,
+            checkbox_height=18, fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
+            command=self.atualizar_previa_entregas).pack(side="left", padx=(22, 0))
+
+        self.quadro_previa_entregas = ctk.CTkFrame(c2, fg_color="transparent")
+        self.quadro_previa_entregas.pack(fill="x", pady=(14, 0))
+
+        # --- barra fixa: a acao principal nunca fica abaixo da dobra ---
+        # Com oito unidades a tabela empurraria o botao para fora da tela, e o
+        # usuario teria de rolar para fazer a unica coisa que a tela faz.
+        barra = self.barra(self.main_frame)
+        barra.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+        dentro = ctk.CTkFrame(barra, fg_color="transparent")
+        dentro.pack(fill="x", padx=18, pady=12)
+
+        self.btn_gerar_entregas = ctk.CTkButton(
+            dentro, text="Gerar as imagens do dia", font=("Segoe UI Semibold", 14),
+            height=42, width=260, fg_color=COLOR_SUCCESS, hover_color="#1E8449",
+            state="disabled", command=self.acao_gerar_relatorios_entregas)
+        self.btn_gerar_entregas.pack(side="left")
+        self.botao_secundario(dentro, "📁  Abrir pasta", self.acao_abrir_pasta_entregas,
+                              largura=150).pack(side="left", padx=10)
+        self.lbl_status_entregas = ctk.CTkLabel(
+            dentro, text="", font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+            anchor="w")
+        self.lbl_status_entregas.pack(side="left", fill="x", expand=True)
+
+        if self.df_entregas is not None:
+            self.lbl_arquivo_entregas.configure(
+                text=f"{len(self.df_entregas)} linhas · {self.origem_entregas}",
+                text_color=COLOR_SUCCESS)
+        self.atualizar_previa_entregas(invalidar=False)
+
+    def _definir_dia_entregas(self, dias_atras):
+        dia = date.today() - timedelta(days=dias_atras)
+        self.entry_data_entregas.delete(0, "end")
+        self.entry_data_entregas.insert(0, dia.strftime("%d/%m/%Y"))
+        self.var_entregas_todas.set(False)
+        self.atualizar_previa_entregas()
+
+    def _dia_e_meta(self):
+        """Le a data e a meta digitadas. Devolve (data, meta, erro)."""
+        meta = 90.0
+        texto_meta = self.entry_meta_entregas.get().strip().replace(",", ".")
+        if texto_meta:
+            try:
+                meta = max(0.0, min(float(texto_meta), 100.0))
+            except ValueError:
+                return None, 90.0, f"Meta inválida: \"{texto_meta}\". Use um número de 0 a 100."
+        self.texto_meta_entregas = self.entry_meta_entregas.get().strip()
+
+        if self.var_entregas_todas.get():
+            return None, meta, None
+        texto = self.entry_data_entregas.get().strip()
+        self.texto_data_entregas = texto
+        try:
+            return datetime.strptime(texto, "%d/%m/%Y").date(), meta, None
+        except ValueError:
+            return None, meta, f"Data inválida: \"{texto}\". Use o formato DD/MM/AAAA."
+
+    def _guardar_cidades_digitadas(self):
+        """Passa para a memoria o que estiver nos campos de cidade."""
+        for sigla, entry in getattr(self, "entries_cidade_entregas", {}).items():
+            try:
+                if entry.winfo_exists():
+                    self.cidades_unidades[sigla] = entry.get().strip()
+            except Exception:
+                pass
+
+    def _status_entregas(self, mensagem, cor=None):
+        if hasattr(self, "lbl_status_entregas") and self.lbl_status_entregas.winfo_exists():
+            self.lbl_status_entregas.configure(text=mensagem,
+                                               text_color=cor or COLOR_TEXTO_SUAVE)
+
+    def acao_importar_entregas(self):
+        arquivos = filedialog.askopenfilenames(
+            title="Planilha de entregas do dia",
+            filetypes=[("Planilhas", "*.xlsx *.xls *.csv"), ("Todos", "*.*")])
+        if not arquivos:
+            return
+        try:
+            df = rel_entregas.ler_planilhas(list(arquivos))
+        except Exception as e:
+            self._status_entregas(f"Não consegui ler a planilha: {e}", COLOR_ERROR)
+            messagebox.showerror("Erro", f"Não consegui ler a planilha:\n{e}")
+            return
+
+        self.df_entregas = df
+        self.origem_entregas = (os.path.basename(arquivos[0]) if len(arquivos) == 1
+                                else f"{len(arquivos)} arquivos")
+        self.lbl_arquivo_entregas.configure(
+            text=f"{len(df)} linhas · {self.origem_entregas}", text_color=COLOR_SUCCESS)
+        self.atualizar_previa_entregas()
+
+    def atualizar_previa_entregas(self, invalidar=True):
+        """Reapura e redesenha a conferencia.
+
+        `invalidar` apaga as imagens ja geradas: mudar o dia ou a meta torna
+        o que esta em disco um retrato de outra apuracao.
+        """
+        if not hasattr(self, "quadro_previa_entregas") or \
+                not self.quadro_previa_entregas.winfo_exists():
+            return
+        if invalidar:
+            self.imagens_entregas = {}
+        # A cidade digitada tem de sobreviver ao redesenho. Sem isto, sair do
+        # campo ja reconstroi a tabela e o texto recem-digitado some - e o
+        # clique no botao de gerar e exatamente o que tira o foco do campo.
+        self._guardar_cidades_digitadas()
+        for widget in self.quadro_previa_entregas.winfo_children():
+            widget.destroy()
+        self.entries_cidade_entregas = {}
+
+        if self.df_entregas is None:
+            ctk.CTkLabel(self.quadro_previa_entregas,
+                         text="Importe a planilha do dia para ver o resumo por unidade.",
+                         font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+                         anchor="w").pack(fill="x")
+            self.btn_gerar_entregas.configure(state="disabled")
+            return
+
+        dia, meta, erro = self._dia_e_meta()
+        if erro:
+            self._aviso_previa_entregas(erro)
+            return
+
+        self.relatorios_entregas, avisos = rel_entregas.apurar(
+            self.df_entregas, data=dia, mapa_filiais=MAPA_FILIAIS,
+            cidades=self.cidades_unidades, meta=meta)
+
+        if not self.relatorios_entregas:
+            self._aviso_previa_entregas(" ".join(avisos) or "Nada a apurar nesta data.")
+            return
+
+        quadro = self.moldura_tabela(self.quadro_previa_entregas)
+        self.cabecalho_tabela(quadro, self.COLUNAS_ENTREGAS)
+        for rel in self.relatorios_entregas:
+            self._linha_previa_entregas(quadro, rel, meta)
+
+        total = sum(r["entregas"] for r in self.relatorios_entregas)
+        quando = dia.strftime("%d/%m/%Y") if dia else "todas as datas do arquivo"
+        rodape = f"{total} entregas em {len(self.relatorios_entregas)} unidade(s) · {quando}"
+        if avisos:
+            rodape += " · " + " ".join(avisos)
+        ctk.CTkLabel(self.quadro_previa_entregas, text=rodape, font=FONTE_APOIO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w",
+                     wraplength=1000, justify="left").pack(fill="x", pady=(6, 0))
+        self.btn_gerar_entregas.configure(state="normal")
+
+    def _linha_previa_entregas(self, quadro, rel, meta):
+        linha = self._linha_grade(quadro, self.COLUNAS_ENTREGAS, COLOR_CARD)
+        ctk.CTkLabel(linha, text=rel["unidade"], font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO, anchor="w").grid(
+            row=0, column=0, sticky="ew", padx=14, pady=7)
+
+        entry = ctk.CTkEntry(linha, height=30, font=FONTE_APOIO,
+                             border_color=COLOR_BORDA)
+        entry.insert(0, self.cidades_unidades.get(rel["sigla"], ""))
+        entry.grid(row=0, column=1, sticky="ew", padx=14, pady=7)
+        self.entries_cidade_entregas[rel["sigla"]] = entry
+
+        valores = (rel["entregas"], rel["no_prazo"], rel["fora"],
+                   f"{rel['pct']:.1f}%".replace(".", ","))
+        cores = (COLOR_TEXTO, COLOR_SIDEBAR,
+                 COLOR_ERROR if rel["fora"] else COLOR_TEXTO_SUAVE,
+                 COLOR_SUCCESS if rel["pct"] >= meta else COLOR_ACCENT)
+        for i, (valor, cor) in enumerate(zip(valores, cores)):
+            ctk.CTkLabel(linha, text=str(valor), font=FONTE_ROTULO, text_color=cor,
+                         anchor="e").grid(row=0, column=2 + i, sticky="ew",
+                                          padx=14, pady=7)
+
+        acoes = ctk.CTkFrame(linha, fg_color="transparent")
+        acoes.grid(row=0, column=6, sticky="e", padx=14, pady=5)
+        caminho = self.imagens_entregas.get(rel["sigla"])
+        if caminho:
+            ctk.CTkButton(acoes, text="Copiar imagem", font=FONTE_APOIO, height=30,
+                          width=124, fg_color=COLOR_SIDEBAR,
+                          hover_color=COLOR_BTN_HOVER,
+                          command=lambda c=caminho, r=rel:
+                              self.acao_copiar_imagem_entregas(c, r)).pack(side="left")
+            self.botao_secundario(
+                acoes, "Abrir", lambda c=caminho: self.acao_abrir_imagem_entregas(c),
+                largura=76).pack(side="left", padx=(8, 0))
+        else:
+            ctk.CTkLabel(acoes, text="ainda não gerada", font=FONTE_APOIO,
+                         text_color=COLOR_TEXTO_SUAVE).pack(side="left")
+        ctk.CTkFrame(quadro, height=1, fg_color=COLOR_BORDA).pack(fill="x")
+
+    def _aviso_previa_entregas(self, mensagem):
+        """Mostra no lugar da tabela o motivo de nao haver o que apurar."""
+        self.relatorios_entregas = []
+        ctk.CTkLabel(self.quadro_previa_entregas, text=mensagem, font=FONTE_APOIO,
+                     text_color=COLOR_ERROR, anchor="w", wraplength=1000,
+                     justify="left").pack(fill="x")
+        self.btn_gerar_entregas.configure(state="disabled")
+
+    def acao_gerar_relatorios_entregas(self):
+        if not self.relatorios_entregas:
+            return
+        self._guardar_cidades_digitadas()
+        self.salvar_json(ARQUIVO_UNIDADES, self.cidades_unidades)
+
+        dia = self.relatorios_entregas[0]["data"] or date.today()
+        pasta = os.path.join(PASTA_RELATORIOS, dia.strftime("%Y-%m-%d"))
+        geradas = {}
+        try:
+            for rel in self.relatorios_entregas:
+                rel["cidade"] = self.cidades_unidades.get(rel["sigla"], "")
+                caminho = os.path.join(pasta, rel_entregas.nome_do_arquivo(rel))
+                rel_entregas.desenhar(rel, caminho)
+                geradas[rel["sigla"]] = caminho
+        except Exception as e:
+            self._status_entregas(f"Falha ao gerar a imagem: {e}", COLOR_ERROR)
+            messagebox.showerror("Erro", f"Falha ao gerar a imagem:\n{e}")
+            return
+
+        self.imagens_entregas = geradas
+        self.atualizar_previa_entregas(invalidar=False)
+        self._status_entregas(
+            f"{len(geradas)} imagem(ns) gerada(s) · pasta de {dia.strftime('%d/%m/%Y')}",
+            COLOR_SUCCESS)
+
+    def acao_copiar_imagem_entregas(self, caminho, rel):
+        try:
+            rel_entregas.copiar_para_area_de_transferencia(caminho)
+            self._status_entregas(
+                f"{rel['titulo']} copiada. É só colar no grupo (Ctrl+V).", COLOR_SUCCESS)
+        except Exception as e:
+            self._status_entregas(f"Não consegui copiar a imagem: {e}", COLOR_ERROR)
+            messagebox.showerror("Erro", f"Não consegui copiar a imagem:\n{e}")
+
+    def acao_abrir_imagem_entregas(self, caminho):
+        try:
+            os.startfile(caminho)
+        except Exception as e:
+            messagebox.showerror("Erro", f"Não consegui abrir o arquivo:\n{e}")
+
+    def acao_abrir_pasta_entregas(self):
+        pasta = PASTA_RELATORIOS
+        if self.imagens_entregas:
+            pasta = os.path.dirname(next(iter(self.imagens_entregas.values())))
+        try:
+            os.makedirs(pasta, exist_ok=True)
+            os.startfile(pasta)
+        except Exception as e:
+            messagebox.showerror("Erro", f"Não consegui abrir a pasta:\n{e}")
 
 if __name__ == "__main__":
     # O splash fica de pe ate a janela existir e estar desenhada. Fechando antes,

@@ -28,6 +28,10 @@ db_transportadoras_unidade.json
 db_historico.json
 db_auditoria_hist.json
 db_config_times.json
+db_unidades.json
 dados_filiais/
+# Imagens do relatorio diario: volume e desempenho real por
+# transportadora, uma por unidade. Ficam so na maquina de quem gerou.
+relatorios_entregas/
 E-mails Transportadores por Unidade.xlsx
 *.xlsx

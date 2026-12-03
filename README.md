@@ -2,7 +2,8 @@
 
 Aplicativo de cobrança de entregas atrasadas. Importa a planilha de cargas,
 identifica o que está fora do prazo e dispara a cobrança para o transportador,
-com o time da filial em cópia.
+com o time da filial em cópia. No fim do dia, monta também o relatório de
+entregas de cada unidade como imagem pronta para o grupo de gestão.
 
 Os contatos, o histórico de disparos e os dados das filiais ficam no Supabase,
 não na sua máquina. Qualquer pessoa do time abre o app e vê a mesma informação
@@ -55,6 +56,20 @@ o histórico aparecem automaticamente.
 O app registra cada envio e não repete a mesma transportadora no mesmo dia,
 mesmo que outra pessoa já tenha disparado de outra máquina.
 
+### 3.1. Fechar o dia: o relatório de entregas
+
+**Entregas do Dia** monta a imagem que vai para o grupo de gestão — uma por
+unidade, com o total do dia, o percentual no prazo e cada transportadora.
+
+1. Importe a planilha de entregas (pode escolher vários arquivos de uma vez).
+2. Confira o dia e a meta. Entram só as linhas **entregues** naquela data; o
+   que ainda está em trânsito fica de fora, mesmo atrasado.
+3. **Gerar as imagens do dia** e, em cada linha, **Copiar imagem** — é só colar
+   no grupo com Ctrl+V. As imagens também ficam gravadas numa pasta por dia.
+
+A cidade que aparece no cabeçalho é editável na própria tabela e fica gravada
+para os próximos dias. Vêm preenchidas as de ES, PE e MT.
+
 ### 4. Cadastrar um contato que falta
 
 **Gestão Contatos** → busque a transportadora → escolha em **"Contato de:"**:
@@ -97,8 +112,9 @@ python app_logistica.py
 python teste_importador.py
 ```
 
-Cobre o casamento de nomes de transportadora, o mapa de filiais e o
-atualizador. Rode antes de publicar.
+Cobre o casamento de nomes de transportadora, o mapa de filiais, o
+atualizador, a leitura do `.env` pelo publicador e a apuração do relatório
+diário de entregas (inclusive o desenho da imagem). Rode antes de publicar.
 
 Os testes conferem o **texto** do script de troca; eles não trocam executável
 nenhum. A troca de verdade só aparece rodando os dois binários numa pasta
