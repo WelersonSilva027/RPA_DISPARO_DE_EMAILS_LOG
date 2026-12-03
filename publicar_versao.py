@@ -1,12 +1,26 @@
 """
 Publica uma nova versao do executavel para o time.
 
-Envia o .exe para o bucket app-releases do Supabase Storage e registra a linha
-correspondente em app_versoes. A partir dai, todo app aberto nas maquinas do
-time detecta a versao nova, baixa, confere o SHA-256 e se substitui sozinho.
+Publica o pacote como Release do GitHub e registra a linha correspondente em
+app_versoes, no Supabase. A partir dai, todo app aberto nas maquinas do time
+detecta a versao nova, baixa, confere o SHA-256 e se substitui sozinho.
+
+Por que a Release, e nao o Storage do Supabase: o repositorio e publico, entao
+o asset tem link direto, sem login e sem teto de 50 MB por arquivo. E o
+endereco do download nao revela o projeto Supabase, que fica acessivel so a
+quem recebe a URL e a chave por canal interno.
+
+O time baixa sempre pelo mesmo endereco, que nunca muda:
+    .../releases/latest/download/RPA_DISPARO_DE_EMAILS_LOG.zip
+
+Ja a linha gravada em app_versoes aponta para a URL COM A TAG da versao. Essa
+separacao e o que mantem o SHA-256 confiavel: se apontasse para "latest", a
+publicacao seguinte trocaria o arquivo sob um hash ja registrado e toda
+atualizacao em andamento seria recusada por divergencia.
 
 Uso:
     set SUPABASE_SERVICE_KEY=<service_role key>
+    set GITHUB_TOKEN=<token com permissao de escrita em Releases>
     python publicar_versao.py --notas "Correcao X e melhoria Y"
 
 Por que a service_role key, e nao a do app: a chave que acompanha o executavel
@@ -24,6 +38,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -32,7 +47,8 @@ import requests
 import atualizador
 
 ARQUIVO_CFG = "db_supabase_config.json"
-BUCKET = "app-releases"
+API_GITHUB = "https://api.github.com"
+ENVIO_GITHUB = "https://uploads.github.com"
 # Nome fixo, sempre apontando para a versao corrente. E o link que o time
 # usa para instalar pela primeira vez e que fica publicado no README: se
 # fosse versionado, quebraria a cada release.
@@ -74,36 +90,74 @@ def compactar(pasta):
     return shutil.make_archive(destino, "zip", raiz, nome)
 
 
-def enviar_e_conferir(url_projeto, cabecalho, caminho_local, nome_remoto, sha_esperado):
-    """Sobe o arquivo e baixa de volta para conferir que chegou inteiro.
+def repositorio_do_git():
+    """Descobre owner/repo pelo remote, para nao fixar o endereco no codigo."""
+    saida = subprocess.run(["git", "remote", "get-url", "origin"],
+                           capture_output=True, text=True).stdout.strip()
+    if not saida:
+        raise SystemExit("Nao consegui ler o remote 'origin' deste repositorio.")
+    caminho = saida.replace("git@github.com:", "").replace("https://github.com/", "")
+    return caminho.removesuffix(".git").strip("/")
 
-    Conferir depois do upload nao e zelo excessivo: um binario truncado no
-    Storage vira um app que nao abre na maquina de todo mundo, e so se
-    descobre quando alguem reclama.
+
+def publicar_release(repo, token, versao, notas, pacote, nome_asset, sha):
+    """Cria (ou reusa) a Release da versao e sobe o pacote como asset.
+
+    Devolve a URL com a tag, que e imutavel: e ela que vai para app_versoes,
+    junto com o hash desta versao.
     """
-    url = f"{url_projeto}/storage/v1/object/public/{BUCKET}/{nome_remoto}"
-    with open(caminho_local, "rb") as f:
-        resp = requests.post(
-            f"{url_projeto}/storage/v1/object/{BUCKET}/{nome_remoto}",
-            headers={**cabecalho,
-                     "Content-Type": "application/octet-stream",
-                     "x-upsert": "true"},
-            data=f,
-            timeout=(10, 600),
-        )
-    if resp.status_code >= 300:
-        raise SystemExit(
-            f"Falha no upload de {nome_remoto} ({resp.status_code}): {resp.text[:300]}")
+    cab = {"Authorization": f"Bearer {token}",
+           "Accept": "application/vnd.github+json",
+           "X-GitHub-Api-Version": "2022-11-28"}
+    tag = f"v{versao}"
 
-    baixado = requests.get(url, timeout=(10, 300))
-    if baixado.status_code >= 300:
-        raise SystemExit(
-            f"{nome_remoto} foi enviado mas nao esta acessivel ({baixado.status_code}).")
-    if hashlib.sha256(baixado.content).hexdigest() != sha_esperado:
-        raise SystemExit(
-            f"""O arquivo {nome_remoto} no Storage nao confere com o local.
-Versao NAO registrada, para que ninguem baixe um binario corrompido."""
+    r = requests.get(f"{API_GITHUB}/repos/{repo}/releases/tags/{tag}",
+                     headers=cab, timeout=30)
+    if r.status_code == 200:
+        release = r.json()
+        print(f"  release {tag} ja existia; reaproveitando.")
+    else:
+        r = requests.post(
+            f"{API_GITHUB}/repos/{repo}/releases", headers=cab, timeout=60,
+            json={"tag_name": tag, "name": f"Versao {versao}",
+                  "body": notas or f"Versao {versao}.", "draft": False,
+                  "prerelease": False},
         )
+        if r.status_code >= 300:
+            raise SystemExit(f"Falha ao criar a release ({r.status_code}): {r.text[:300]}")
+        release = r.json()
+        print(f"  release {tag} criada.")
+
+    # Um asset com o mesmo nome bloqueia o upload; remove antes de reenviar.
+    for asset in release.get("assets", []):
+        if asset.get("name") == nome_asset:
+            requests.delete(f"{API_GITHUB}/repos/{repo}/releases/assets/{asset['id']}",
+                            headers=cab, timeout=30)
+            print("  asset anterior removido.")
+
+    with open(pacote, "rb") as f:
+        r = requests.post(
+            f"{ENVIO_GITHUB}/repos/{repo}/releases/{release['id']}/assets",
+            headers={**cab, "Content-Type": "application/zip"},
+            params={"name": nome_asset}, data=f, timeout=(10, 900),
+        )
+    if r.status_code >= 300:
+        raise SystemExit(f"Falha ao enviar o pacote ({r.status_code}): {r.text[:300]}")
+
+    url = f"https://github.com/{repo}/releases/download/{tag}/{nome_asset}"
+
+    # Mesma conferencia de sempre: baixa de volta e compara. Um asset truncado
+    # vira um app que nao abre na maquina de todo mundo.
+    print("Conferindo o que ficou publicado...")
+    baixado = requests.get(url, timeout=(10, 900), allow_redirects=True)
+    if baixado.status_code >= 300:
+        raise SystemExit(f"Pacote enviado mas nao esta acessivel ({baixado.status_code}).")
+    if hashlib.sha256(baixado.content).hexdigest() != sha:
+        raise SystemExit(
+            """O pacote na Release nao confere com o local.
+Versao NAO registrada, para que ninguem baixe um arquivo corrompido."""
+        )
+    print("  conferido: o pacote publicado e identico ao local.")
     return url
 
 
@@ -133,20 +187,25 @@ Rode gerar_executavel.bat antes (o build agora gera uma pasta, nao um .exe)."""
     tamanho = os.path.getsize(pacote)
     print("Calculando SHA-256...")
     sha = atualizador.sha256_arquivo(pacote)
-    nome_remoto = f"RPA_DISPARO_DE_EMAILS_LOG_v{versao}.zip"
-    # url_download fica versionada de proposito: ela e gravada junto com o
-    # SHA-256 desta versao. Se apontasse para o nome fixo, uma publicacao
-    # posterior trocaria o arquivo sob um hash ja registrado e toda
-    # atualizacao em andamento passaria a ser recusada.
-    url_download = f"{url_projeto}/storage/v1/object/public/{BUCKET}/{nome_remoto}"
-    url_estavel = f"{url_projeto}/storage/v1/object/public/{BUCKET}/{NOME_ESTAVEL}"
+    repo = repositorio_do_git()
+    tag = f"v{versao}"
+
+    # url_download leva a TAG de proposito: ela e gravada junto com o
+    # SHA-256 desta versao. Se apontasse para "latest", a publicacao
+    # seguinte trocaria o arquivo sob um hash ja registrado e toda
+    # atualizacao em andamento seria recusada por divergencia.
+    url_download = f"https://github.com/{repo}/releases/download/{tag}/{NOME_ESTAVEL}"
+    # Este e o endereco que o time guarda: segue sempre a versao corrente.
+    url_estavel = f"https://github.com/{repo}/releases/latest/download/{NOME_ESTAVEL}"
 
     print()
     print("  versao   :", versao)
     print("  pacote   :", os.path.basename(pacote), f"({tamanho / 1048576:.1f} MB)")
     print("  conteudo :", args.pasta)
     print("  sha256   :", sha)
-    print("  destino  :", nome_remoto)
+    print("  repo     :", repo)
+    print("  release  :", tag)
+    print("  asset    :", NOME_ESTAVEL)
     print("  url      :", url_download)
     print("  link fixo:", url_estavel)
     print("  obrigat. :", args.obrigatoria)
@@ -156,6 +215,14 @@ Rode gerar_executavel.bat antes (o build agora gera uma pasta, nao um .exe)."""
     if args.dry_run:
         print("--dry-run: nada foi enviado.")
         return
+
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not token:
+        raise SystemExit(
+            """Defina GITHUB_TOKEN com um token que possa escrever Releases neste
+repositorio (escopo "repo", ou fine-grained com Contents: read and write).
+Ele fica so com quem faz o build, nunca dentro do aplicativo."""
+        )
 
     chave = os.environ.get("SUPABASE_SERVICE_KEY", "").strip()
     if not chave:
@@ -167,9 +234,9 @@ Rode gerar_executavel.bat antes (o build agora gera uma pasta, nao um .exe)."""
 
     cabecalho = {"apikey": chave, "Authorization": f"Bearer {chave}"}
 
-    print("Enviando o executavel para o Storage...")
-    enviar_e_conferir(url_projeto, cabecalho, pacote, nome_remoto, sha)
-    print("  enviado e conferido.")
+    print("Publicando a Release no GitHub...")
+    url_download = publicar_release(repo, token, versao, args.notas,
+                                    pacote, NOME_ESTAVEL, sha)
 
     print("Registrando a versao...")
     linha = {
@@ -192,11 +259,10 @@ Rode gerar_executavel.bat antes (o build agora gera uma pasta, nao um .exe)."""
     if resp.status_code >= 300:
         raise SystemExit(f"Falha ao registrar a versao ({resp.status_code}): {resp.text[:300]}")
 
-    # O link fixo e atualizado por ultimo, de proposito. Se ele falhar, a versao
-    # ja esta registrada e a atualizacao automatica funciona; o link apenas
-    # continua servindo a versao anterior, que se atualiza sozinha na abertura.
-    print("Atualizando o link fixo de download...")
-    enviar_e_conferir(url_projeto, cabecalho, pacote, NOME_ESTAVEL, sha)
+    # Nao ha segundo upload: o proprio GitHub resolve "latest" para a
+    # Release mais recente, entao o endereco do time nunca muda.
+    print()
+    print("Link de download do time (sempre a versao corrente):")
     print("  ", url_estavel)
 
     print()

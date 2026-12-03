@@ -135,26 +135,32 @@ processo sem console.
    pasta gerada para `dist/`.
 
 3. Publique:
-   ```bash
+   ```bat
    set SUPABASE_SERVICE_KEY=<service_role key>
+   set GITHUB_TOKEN=<token com Contents: read and write neste repositório>
    python publicar_versao.py --notas "O que mudou nesta versao"
    ```
 
-O script compacta a pasta do build, calcula o SHA-256 do ZIP, envia para o
-bucket `app-releases`, **baixa de volta para conferir** que o arquivo publicado
-é idêntico ao local e só então registra a versão. Se a conferência falhar, nada é registrado — ninguém baixa
-um binário corrompido.
+O script compacta a pasta do build, calcula o SHA-256 do ZIP, cria a Release
+`v<versão>` e sobe o pacote como asset. Depois **baixa o asset de volta e
+compara o hash**: se não bater, a versão não é registrada e ninguém recebe um
+arquivo corrompido. Só então grava a linha em `app_versoes`, no Supabase, que
+é o que faz os apps instalados detectarem a atualização.
 
-Por último ele publica o ZIP como asset da Release no GitHub, que é o
-endereço da seção "Baixar". O link `releases/latest/download/...` sempre
-aponta para a versão mais recente, então não há nada a editar no README a cada
-publicação. O link do README nunca muda;
-não há nada a editar aqui a cada release.
+São dois endereços, de propósito:
 
-A linha gravada em `app_versoes` aponta para o arquivo **versionado**, não para
-o fixo. Essa separação é o que mantém o hash confiável: se ela apontasse para o
-nome fixo, a publicação seguinte trocaria o arquivo por baixo de um SHA-256 já
-registrado e toda atualização em andamento seria recusada.
+| Endereço | Para quem | Muda a cada versão? |
+|---|---|---|
+| `releases/latest/download/RPA_DISPARO_DE_EMAILS_LOG.zip` | o time, no primeiro download | não |
+| `releases/download/v<versão>/RPA_DISPARO_DE_EMAILS_LOG.zip` | gravado em `app_versoes` | sim |
+
+A linha de `app_versoes` leva a **tag**, nunca o `latest`. Ela é gravada junto
+com o SHA-256 daquela versão: se apontasse para o `latest`, a publicação
+seguinte trocaria o arquivo por baixo de um hash já registrado e toda
+atualização em andamento seria recusada por divergência.
+
+Nada no README precisa ser editado a cada publicação — o `latest` do GitHub
+resolve sozinho para a Release mais recente.
 
 Use `--dry-run` para revisar sem enviar, e `--obrigatoria` para uma correção
 crítica que não deve ser adiada.
