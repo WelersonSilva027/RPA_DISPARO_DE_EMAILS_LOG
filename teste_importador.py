@@ -48,7 +48,7 @@ checar("generico puro nao casa com qualquer um",
 
 print("extracao de e-mails")
 checar("quebra de linha colada no endereco",
-       imp.extrair_emails("\fulano@exemplo.com.br")[0], ["fulano@exemplo.com.br"])
+       imp.extrair_emails("\nfulano@exemplo.com.br")[0], ["fulano@exemplo.com.br"])
 checar("varios enderecos na mesma celula",
        imp.extrair_emails("a@x.com; b@y.com, c@z.com")[0], ["a@x.com", "b@y.com", "c@z.com"])
 checar("texto sem arroba e ignorado",
@@ -62,16 +62,16 @@ checar("FOTUS MT -> MT", imp.sigla_da_aba("FOTUS MT"), "MT")
 
 print("resolucao por unidade (o ponto central)")
 dados = {
-    "PA": {"Braspress Transportes": ["contato@transportadora-exemplo.com"]},
-    "SP": {"Braspress Transportes": ["contato@transportadora-exemplo.com"]},
+    "PA": {"Braspress Transportes": ["contato.pa@transportadora-exemplo.com"]},
+    "SP": {"Braspress Transportes": ["contato.sp@transportadora-exemplo.com"]},
 }
 indice = imp.construir_indice(dados)
 checar("mesma transportadora, contato do PA",
        imp.resolver("BRASPRESS TRANSPORTES URGENTES LTDA", "PA", indice)[0],
-       ["contato@transportadora-exemplo.com"])
+       ["contato.pa@transportadora-exemplo.com"])
 checar("mesma transportadora, contato de SP",
        imp.resolver("BRASPRESS TRANSPORTES URGENTES LTDA", "SP", indice)[0],
-       ["contato@transportadora-exemplo.com"])
+       ["contato.sp@transportadora-exemplo.com"])
 checar("unidade sem cadastro devolve vazio",
        imp.resolver("BRASPRESS TRANSPORTES URGENTES LTDA", "ES", indice)[0], [])
 checar("transportadora desconhecida devolve vazio",
@@ -85,7 +85,7 @@ checar("nome que empata entre dois cadastros nao escolhe",
 
 print("plano de importacao preserva o que ja existe")
 plano = imp.planejar_importacao(
-    {"SP": {"Braspress Transportes": ["contato@transportadora-exemplo.com"]}},
+    {"SP": {"Braspress Transportes": ["x@transportadora-exemplo.com"]}},
     ["BRASPRESS TRANSPORTES URGENTES LTDA", "EMPRESA SEM PLANILHA"],
 )
 checar("casa a conhecida", plano["automaticos"],

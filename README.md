@@ -14,7 +14,7 @@ atualizada, e nada se perde ao trocar de computador.
 
 ### 1. Baixar e instalar
 
-**[Baixar o aplicativo](https://SEU-PROJETO.supabase.co/storage/v1/object/public/app-releases/RPA_DISPARO_DE_EMAILS_LOG.zip)**
+**[Baixar o aplicativo](https://github.com/WelersonSilva027/RPA_DISPARO_DE_EMAILS_LOG/releases/latest/download/RPA_DISPARO_DE_EMAILS_LOG.zip)**
 
 O link serve sempre a versão mais recente, então vale guardá-lo.
 
@@ -145,8 +145,10 @@ bucket `app-releases`, **baixa de volta para conferir** que o arquivo publicado
 é idêntico ao local e só então registra a versão. Se a conferência falhar, nada é registrado — ninguém baixa
 um binário corrompido.
 
-Por último ele atualiza o arquivo de nome fixo (`RPA_DISPARO_DE_EMAILS_LOG.zip`,
-o link da seção "Baixar"), que também é conferido. O link do README nunca muda;
+Por último ele publica o ZIP como asset da Release no GitHub, que é o
+endereço da seção "Baixar". O link `releases/latest/download/...` sempre
+aponta para a versão mais recente, então não há nada a editar no README a cada
+publicação. O link do README nunca muda;
 não há nada a editar aqui a cada release.
 
 A linha gravada em `app_versoes` aponta para o arquivo **versionado**, não para
@@ -167,6 +169,29 @@ da 35.3 em diante a atualização automática funciona sozinha.
 
 Os dados não se perdem nessa transição: na primeira abertura a 35.3 procura os
 JSONs ao lado do executável antigo e os copia para `%LOCALAPPDATA%\FOTUS`.
+
+### O repositório é público: o que nunca pode entrar
+
+Este repositório tem o código, não os dados. Ficam de fora, pelo `.gitignore`:
+
+- `db_transportadoras*.json`, `db_historico.json`, `db_auditoria_hist.json` e
+  `db_config_times.json` — contatos de transportadoras, e-mails do time e
+  histórico real de entregas;
+- `dados_filiais/` e qualquer `.xlsx` — relatórios de tracking das filiais;
+- `.env` e `db_supabase_config.json` — a URL do projeto Supabase e as chaves.
+
+**A URL do Supabase e a chave do aplicativo não aparecem em lugar nenhum do
+repositório, de propósito.** Mesmo a chave publishable, que é feita para ser
+pública, dá acesso de escrita às tabelas através das políticas de RLS: junto
+com a URL, qualquer pessoa poderia gravar na base. As duas são entregues ao
+time por canal interno e digitadas uma vez na tela "Supabase" do app.
+
+Antes de publicar qualquer commit, vale conferir:
+
+```bash
+git grep -niE "[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}" -- "*.py" "*.md"
+git grep -niE "supabase\.co|sb_publishable_|sb_secret_"
+```
 
 ### Por que a chave de publicação é outra
 

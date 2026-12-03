@@ -122,7 +122,7 @@ def extrair_emails(valor):
     """Separa e valida os e-mails de uma celula.
 
     As celulas trazem sujeira real: quebra de linha colada no endereco
-    ("\fulano@exemplo.com.br"), espaco a esquerda e varios enderecos no mesmo
+    ("\nfulano@exemplo.com.br"), espaco a esquerda e varios enderecos no mesmo
     campo separados por ; ou virgula. O que nao passar no formato e descartado
     e devolvido a parte, para constar no relatorio de importacao.
     """

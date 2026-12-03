@@ -19,3 +19,15 @@ backups_locais/
 
 # Relatorio gerado pela importacao de contatos
 relatorio_importacao_contatos.txt
+
+# Dados operacionais. NAO versionar: sao contatos de transportadoras, e-mails
+# do time e historico real de entregas. O repositorio e publico; estes
+# arquivos vivem no Supabase e no %LOCALAPPDATA% de cada maquina.
+db_transportadoras.json
+db_transportadoras_unidade.json
+db_historico.json
+db_auditoria_hist.json
+db_config_times.json
+dados_filiais/
+E-mails Transportadores por Unidade.xlsx
+*.xlsx

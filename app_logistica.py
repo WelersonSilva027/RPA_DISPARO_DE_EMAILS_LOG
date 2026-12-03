@@ -2857,8 +2857,10 @@ class AppLogistica(ctk.CTk):
         frame_cfg.pack(pady=5, padx=10, ipadx=14, ipady=8)
         
         ctk.CTkLabel(frame_cfg, text="E-mail EDI (Envio XML):", font=("Segoe UI", 11, "bold")).pack(pady=(4, 2))
-        self.entry_email_edi = ctk.CTkEntry(frame_cfg, placeholder_text="E-mail EDI", width=380, justify="center", height=32)
-        self.entry_email_edi.insert(0, "edi@exemplo.com.br")
+        # Sem destinatario fixo: havia aqui o endereco de um cliente real,
+        # pre-preenchido para todo mundo. Alem de expor o contato no
+        # repositorio, bastava um descuido para a cobranca sair para ele.
+        self.entry_email_edi = ctk.CTkEntry(frame_cfg, placeholder_text="E-mail EDI do destinatario", width=380, justify="center", height=32)
         self.entry_email_edi.pack(pady=4, padx=12)
         
         ctk.CTkLabel(frame_cfg, text="E-mails CC (Cópia):", font=("Segoe UI", 11, "bold")).pack(pady=(4, 2))
