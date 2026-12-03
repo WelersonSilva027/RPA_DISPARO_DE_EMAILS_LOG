@@ -3462,7 +3462,10 @@ class AppLogistica(ctk.CTk):
     # Relatorio diario de entregas
     # ------------------------------------------------------------------
     COLUNAS_ENTREGAS = (("Unidade", 3, "w"), ("Cidade no cabeçalho", 3, "w"),
-                        ("Entregas", 1, "e"), ("No prazo", 1, "e"),
+                        ("DACTEs no mês", 2, "e"),
+                        # Peso 2 nos dois: com a coluna de DACTEs a mais, o
+                        # peso 1 cortava o "N" de "No prazo" no cabecalho.
+                        ("Entregas", 2, "e"), ("No prazo", 2, "e"),
                         ("Fora do prazo", 2, "e"), ("% no prazo", 2, "e"),
                         ("Imagem do dia", 3, "e"))
 
@@ -3688,9 +3691,13 @@ class AppLogistica(ctk.CTk):
         entry.grid(row=0, column=1, sticky="ew", padx=14, pady=7)
         self.entries_cidade_entregas[rel["sigla"]] = entry
 
-        valores = (rel["entregas"], rel["no_prazo"], rel["fora"],
+        # Travessao quando nao deu para apurar: um zero pareceria um mes sem
+        # nenhuma emissao, que e coisa muito diferente.
+        dactes = rel.get("dactes_mes")
+        valores = ("—" if dactes is None else f"{dactes:,}".replace(",", "."),
+                   rel["entregas"], rel["no_prazo"], rel["fora"],
                    f"{rel['pct']:.1f}%".replace(".", ","))
-        cores = (COLOR_TEXTO, COLOR_SIDEBAR,
+        cores = (COLOR_TEXTO_SUAVE, COLOR_TEXTO, COLOR_SIDEBAR,
                  COLOR_ERROR if rel["fora"] else COLOR_TEXTO_SUAVE,
                  COLOR_SUCCESS if rel["pct"] >= meta else COLOR_ACCENT)
         for i, (valor, cor) in enumerate(zip(valores, cores)):
@@ -3699,7 +3706,7 @@ class AppLogistica(ctk.CTk):
                                           padx=14, pady=7)
 
         acoes = ctk.CTkFrame(linha, fg_color="transparent")
-        acoes.grid(row=0, column=6, sticky="e", padx=14, pady=5)
+        acoes.grid(row=0, column=7, sticky="e", padx=14, pady=5)
         caminho = self.imagens_entregas.get(rel["sigla"])
         if caminho:
             ctk.CTkButton(acoes, text="Copiar imagem", font=FONTE_APOIO, height=30,

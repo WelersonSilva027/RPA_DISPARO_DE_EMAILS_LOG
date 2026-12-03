@@ -49,7 +49,17 @@ ALIASES = {
         "dias atraso", "dia(s) atraso", "dias em atraso", "atraso",
         "dias de atraso",
     ),
+    "ctrc": (
+        "ctrc", "numero ctrc", "numero do ctrc", "nr ctrc", "num ctrc",
+        "n ctrc", "dacte", "numero dacte", "cte", "numero cte", "nr cte",
+        "conhecimento",
+    ),
 }
+
+# A data de emissao nao entra em ALIASES: nome nenhum a distingue da emissao
+# da nota fiscal. Quem decide e a posicao, em coluna_emissao_ctrc.
+EMISSAO_ALIASES = ("dt emi", "data emi", "emissao", "dt emissao",
+                   "data emissao", "data de emissao")
 
 # Selos que o modelo aprovado mostra ao lado do nome. Servem para o leitor do
 # grupo nao cobrar prazo de quem nao e transportadora contratada.
@@ -75,7 +85,41 @@ def _simples(texto):
 # real faria o relatorio contar o dia errado sem avisar ninguem.
 PROIBIDOS = {
     "entrega": ("prev", "sla", "estim", "ajust", "promet", "limite"),
+    # Queremos o numero do CTRC, nao a data dele nem a chave de acesso.
+    "ctrc": ("data", "dt ", "emi", "chave", "serie", "valor", "status"),
 }
+
+
+def coluna_emissao_ctrc(df, col_ctrc):
+    """Acha a data de emissao do CTRC - nao a da nota fiscal.
+
+    A exportacao do Datafrete traz DUAS colunas chamadas "Dt. emi.": a
+    primeira vem logo depois do numero da NF e e a emissao da nota; a segunda
+    vem logo depois do numero do CTRC e e a emissao do conhecimento (o pandas
+    renomeia a repetida para "Dt. emi..1"). Pelo nome sao indistinguiveis,
+    entao quem decide e a posicao: vale a primeira coluna de emissao que
+    aparece DEPOIS da coluna de CTRC. Em 5.122 linhas conferidas o CTRC nunca
+    foi emitido antes da nota, e usar a da NF jogaria o DACTE no mes anterior.
+
+    Sem coluna de CTRC nao ha como escolher, e devolver nada e melhor do que
+    devolver a data errada: o comparativo do mes simplesmente nao sai.
+    """
+    colunas = list(df.columns)
+    candidatas = [(i, c) for i, c in enumerate(colunas)
+                  if any(_simples(c).startswith(a) for a in EMISSAO_ALIASES)]
+    if not candidatas:
+        return None
+
+    # Nome explicito ganha de qualquer posicao: "Dt. emissao CTRC" e claro.
+    for _, c in candidatas:
+        if any(m in _simples(c) for m in ("ctrc", "cte", "dacte", "conhecimento")):
+            return c
+
+    if col_ctrc is None or col_ctrc not in colunas:
+        return None
+    pos = colunas.index(col_ctrc)
+    depois = [c for i, c in candidatas if i > pos]
+    return depois[0] if depois else None
 
 
 def detectar_colunas(df):
@@ -97,6 +141,10 @@ def detectar_colunas(df):
                 if any(chave.startswith(nome) for nome in nomes):
                     achadas[papel] = original
                     break
+
+    emissao = coluna_emissao_ctrc(df, achadas.get("ctrc"))
+    if emissao is not None:
+        achadas["emissao"] = emissao
     return achadas
 
 
@@ -184,6 +232,52 @@ def ler_planilhas(caminhos):
     return pd.concat(partes, ignore_index=True)
 
 
+MESES = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho",
+         "agosto", "setembro", "outubro", "novembro", "dezembro")
+
+
+def dactes_do_mes(dados, colunas, data, avisos):
+    """Conta DACTEs unicos emitidos no mes, por unidade.
+
+    Conta sobre a planilha INTEIRA, nao sobre as entregas do dia: o numero
+    existe para comparar o que foi emitido no mes com o que foi entregue hoje,
+    entao inclui o que ainda esta em transito e o que ja foi entregue antes.
+
+    A contagem e de CTRCs distintos, nao de linhas: um conhecimento pode vir
+    repetido quando carrega mais de uma nota.
+
+    Sem data de referencia, o mes e o da emissao mais recente do arquivo.
+    """
+    col_emissao, col_ctrc = colunas.get("emissao"), colunas.get("ctrc")
+    if not col_emissao or not col_ctrc:
+        faltando = []
+        if not col_ctrc:
+            faltando.append("número do CTRC")
+        if not col_emissao:
+            faltando.append("data de emissão do CTRC")
+        nomes = ", ".join(str(c) for c in dados.columns if not str(c).startswith("__"))
+        avisos.append("Não encontrei a coluna de " + " e de ".join(faltando)
+                      + ": a imagem sai sem o total de DACTEs do mês. "
+                      "A planilha tem: " + nomes)
+        return {}, ""
+
+    emissao = para_data(dados[col_emissao])
+    if emissao.notna().sum() == 0:
+        avisos.append("A coluna \"" + str(col_emissao) + "\" não tem datas "
+                      "legíveis: a imagem sai sem o total de DACTEs do mês.")
+        return {}, ""
+
+    ref = data or emissao.max().date()
+    # Comparacao com NaT devolve False, entao linhas sem emissao ficam de fora.
+    no_mes = dados[(emissao.dt.year == ref.year) & (emissao.dt.month == ref.month)]
+
+    contagem = {}
+    for unidade, bloco in no_mes.groupby("__unidade__", sort=False):
+        numeros = bloco[col_ctrc].dropna().astype(str).str.strip()
+        contagem[unidade] = int(numeros[numeros != ""].nunique())
+    return contagem, MESES[ref.month - 1] + "/" + str(ref.year)
+
+
 def apurar(df, data=None, mapa_filiais=None, cidades=None, meta=90.0,
            unidade_padrao=None):
     """Apura a planilha e devolve (relatorios, avisos).
@@ -215,6 +309,19 @@ def apurar(df, data=None, mapa_filiais=None, cidades=None, meta=90.0,
         classificar(s, dados[col_atraso].iloc[i] if col_atraso else None)
         for i, s in enumerate(dados[colunas["situacao"]])
     ]
+    # A unidade e resolvida na planilha inteira, e nao so nas entregas do dia,
+    # porque a contagem de DACTEs do mes precisa dela em todas as linhas.
+    col_rem = colunas.get("remetente")
+    if col_rem:
+        dados["__unidade__"] = [
+            resolver_unidade(v, mapa_filiais) or unidade_padrao or "Sem unidade"
+            for v in dados[col_rem]
+        ]
+    else:
+        dados["__unidade__"] = unidade_padrao or "Sem unidade"
+        avisos.append("A planilha nao identifica a filial: "
+                      "escolha a unidade antes de gerar.")
+
     entregues = dados[dados["__classe__"].notna()].copy()
     if entregues.empty:
         avisos.append("Nenhuma linha da planilha esta como entregue.")
@@ -239,16 +346,7 @@ def apurar(df, data=None, mapa_filiais=None, cidades=None, meta=90.0,
             avisos.append("A planilha nao tem coluna de data de entrega: "
                           "apurei todas as linhas entregues do arquivo.")
 
-    col_rem = colunas.get("remetente")
-    if col_rem:
-        entregues["__unidade__"] = [
-            resolver_unidade(v, mapa_filiais) or unidade_padrao or "Sem unidade"
-            for v in entregues[col_rem]
-        ]
-    else:
-        entregues["__unidade__"] = unidade_padrao or "Sem unidade"
-        avisos.append("A planilha nao identifica a filial: "
-                      "escolha a unidade antes de gerar.")
+    dactes, mes_dactes = dactes_do_mes(dados, colunas, data, avisos)
 
     relatorios = []
     for unidade, bloco in entregues.groupby("__unidade__", sort=True):
@@ -280,6 +378,10 @@ def apurar(df, data=None, mapa_filiais=None, cidades=None, meta=90.0,
             "fora": fora,
             "pct": (total - fora) * 100.0 / total if total else 0.0,
             "meta": meta,
+            # None quando nao deu para apurar: a imagem sai sem o cartao, em
+            # vez de mostrar um zero que pareceria um mes sem emissao.
+            "dactes_mes": dactes.get(unidade, 0) if mes_dactes else None,
+            "mes_dactes": mes_dactes,
             "linhas": linhas,
         })
 
@@ -478,6 +580,11 @@ def _pct(valor, casas=1):
     return ("{:." + str(casas) + "f}").format(valor).replace(".", ",") + "%"
 
 
+def _num(valor):
+    """Milhar separado por ponto, como se escreve em portugues."""
+    return "{:,}".format(int(valor)).replace(",", ".")
+
+
 def _data_por_extenso(data):
     if not data:
         return ""
@@ -539,17 +646,25 @@ def _banda(img, d, rel):
          _fonte("regular", 13), CLARO, "mm")
 
     transportadoras = len(rel["linhas"])
-    cartoes = (
-        ("Entregas", str(rel["entregas"]), BRANCO,
+    cartoes = []
+    # O volume do mes vem primeiro: e o pano de fundo contra o qual se le o
+    # dia. Os tres numeros do dia ficam juntos logo em seguida.
+    if rel.get("dactes_mes") is not None:
+        cartoes.append(("DACTEs emitidos", _num(rel["dactes_mes"]), BRANCO,
+                        rel.get("mes_dactes", "")))
+    cartoes += [
+        ("Entregas", _num(rel["entregas"]), BRANCO,
          "{} transportadora{}".format(transportadoras,
                                       "s" if transportadoras != 1 else "")),
-        ("No prazo", str(rel["no_prazo"]), BRANCO, _pct(rel["pct"])),
-        ("Fora do prazo", str(rel["fora"]),
+        ("No prazo", _num(rel["no_prazo"]), BRANCO, _pct(rel["pct"])),
+        ("Fora do prazo", _num(rel["fora"]),
          LARANJA_FAIXA if rel["fora"] else BRANCO,
          _pct(100.0 - rel["pct"]) if rel["entregas"] else "0,0%"),
-    )
-    larg, gap = 262, 10
-    x = LARGURA - MARGEM - larg * 3 - gap * 2
+    ]
+    # Com quatro cartoes a faixa precisa de cartoes mais estreitos, senao eles
+    # encostam no medidor. A borda externa do arco fica em x=244.
+    larg, gap = (196 if len(cartoes) == 4 else 262), 10
+    x = LARGURA - MARGEM - larg * len(cartoes) - gap * (len(cartoes) - 1)
     for rotulo, valor, cor_valor, apoio in cartoes:
         _retangulo(img, (_e(x), _e(topo + 38), _e(x + larg), _e(topo + 136)),
                    _e(12), AZUL_CARTAO)

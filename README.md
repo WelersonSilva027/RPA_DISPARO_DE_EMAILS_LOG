@@ -60,6 +60,8 @@ mesmo que outra pessoa já tenha disparado de outra máquina.
 
 **Entregas do Dia** monta a imagem que vai para o grupo de gestão — uma por
 unidade, com o total do dia, o percentual no prazo e cada transportadora.
+A imagem traz também os **DACTEs emitidos no mês**, para comparar o volume
+emitido com o que foi entregue no dia.
 
 1. Importe a planilha de entregas (pode escolher vários arquivos de uma vez).
 2. Confira o dia e a meta. Entram só as linhas **entregues** naquela data; o
@@ -69,6 +71,13 @@ unidade, com o total do dia, o percentual no prazo e cada transportadora.
 
 A cidade que aparece no cabeçalho é editável na própria tabela e fica gravada
 para os próximos dias. Vêm preenchidas as de ES, PE e MT.
+
+A contagem de DACTEs é de **CTRCs distintos emitidos no mês da data escolhida**,
+apurada sobre a planilha inteira — inclui o que ainda está em trânsito, porque
+o que se compara é emissão contra entrega. A exportação do Datafrete traz duas
+colunas `Dt. emi.`: a da nota fiscal e a do CTRC. Só a posição as distingue (a
+do CTRC vem logo depois da coluna `CTRC`), e é essa que vale. Sem as colunas
+`CTRC` e a emissão dela, a imagem sai sem esse número e a tela avisa o motivo.
 
 ### 4. Cadastrar um contato que falta
 

@@ -476,6 +476,32 @@ _prevista = _rel.detectar_colunas(_pd.DataFrame(columns=[
 checar("nao confunde data prevista com data de entrega",
        _prevista.get("entrega"), None)
 
+# A exportacao traz DUAS colunas "Dt. emi.": a da NF, logo depois do numero
+# dela, e a do CTRC, logo depois do CTRC (o pandas renomeia para "Dt. emi..1").
+# Pelo nome sao iguais; pegar a da NF jogaria o DACTE no mes anterior.
+_REAL = _pd.DataFrame(columns=[
+    "Pedido", "Série", "NF", "Dt. emi.", "Remetente", "Destinatário",
+    "Transportadora", "Destino", "CTRC", "Dt. emi..1", "Dt. início",
+    "Prev. entrega", "Dt. ent.", "Dia(s) atraso", "Situação"])
+_real = _rel.detectar_colunas(_REAL)
+checar("acha o numero do CTRC", _real.get("ctrc"), "CTRC")
+checar("acha a emissao do CTRC, e nao a da nota fiscal",
+       _real.get("emissao"), "Dt. emi..1")
+checar("nao confunde emissao do CTRC com data de entrega",
+       _real.get("entrega"), "Dt. ent.")
+
+checar("nome explicito de emissao do CTRC ganha da posicao",
+       _rel.coluna_emissao_ctrc(_pd.DataFrame(columns=[
+           "Dt. emissão CTRC", "NF", "Dt. emi.", "CTRC"]), "CTRC"),
+       "Dt. emissão CTRC")
+# Sem CTRC nao da para saber qual emissao e qual: melhor nao arriscar.
+checar("sem coluna de CTRC nao escolhe data de emissao",
+       _rel.coluna_emissao_ctrc(_pd.DataFrame(columns=["NF", "Dt. emi."]), None),
+       None)
+checar("emissao antes do CTRC e da nota, nao serve",
+       _rel.coluna_emissao_ctrc(_pd.DataFrame(columns=["Dt. emi.", "CTRC"]), "CTRC"),
+       None)
+
 checar("entregue no prazo", _rel.classificar("Entregue - No prazo"), "no_prazo")
 checar("entregue fora do prazo", _rel.classificar("Entregue - Fora do prazo"), "fora")
 # A linha que mais aparece na planilha e esta: atrasada, mas ainda na rua.
@@ -503,19 +529,34 @@ checar("transportadora comum nao recebe selo",
 
 
 def _planilha():
-    def linha(cnpj, transp, situacao, dia):
-        return {"Remetente": f"FOTUS ENERGIA SOLAR LTDA ({cnpj})",
-                "Transportadora": transp, "Situação": situacao, "Dt. ent.": dia}
+    # A ordem das chaves vira a ordem das colunas, e ela importa: a emissao da
+    # NF vem antes do CTRC e a do CTRC logo depois dele, como na exportacao.
+    def linha(cnpj, transp, situacao, dia, ctrc, emi_ctrc, emi_nf):
+        return {"NF": 1, "Dt. emi.": emi_nf,
+                "Remetente": f"FOTUS ENERGIA SOLAR LTDA ({cnpj})",
+                "Transportadora": transp, "CTRC": ctrc, "Dt. emi..1": emi_ctrc,
+                "Situação": situacao, "Dt. ent.": dia}
     return _pd.DataFrame([
-        linha("07.117.654/0001-49", "ALFA", "Entregue - No prazo", "02/12/2026"),
-        linha("07.117.654/0001-49", "ALFA", "Entregue - No prazo", "02/12/2026"),
-        linha("07.117.654/0001-49", "ALFA", "Entregue - Fora do prazo", "02/12/2026"),
-        linha("07.117.654/0001-49", "BETA", "Entregue - No prazo", "02/12/2026"),
-        linha("07.117.654/0001-49", "ZULU", "Entregue - No prazo", "02/12/2026"),
-        linha("07.117.654/0004-91", "GAMA", "Entregue - No prazo", "02/12/2026"),
+        linha("07.117.654/0001-49", "ALFA", "Entregue - No prazo", "02/12/2026",
+              "1001", "01/12/2026", "29/11/2026"),
+        # mesmo CTRC, segunda nota: nao pode contar dois DACTEs
+        linha("07.117.654/0001-49", "ALFA", "Entregue - No prazo", "02/12/2026",
+              "1001", "01/12/2026", "29/11/2026"),
+        linha("07.117.654/0001-49", "ALFA", "Entregue - Fora do prazo", "02/12/2026",
+              "1002", "02/12/2026", "30/11/2026"),
+        # CTRC do mes anterior: fica de fora do comparativo
+        linha("07.117.654/0001-49", "BETA", "Entregue - No prazo", "02/12/2026",
+              "1003", "30/11/2026", "27/11/2026"),
+        linha("07.117.654/0001-49", "ZULU", "Entregue - No prazo", "02/12/2026",
+              "1004", "03/12/2026", "01/12/2026"),
+        linha("07.117.654/0004-91", "GAMA", "Entregue - No prazo", "02/12/2026",
+              "2001", "02/12/2026", "01/12/2026"),
         # ruido que nao pode entrar na conta do dia
-        linha("07.117.654/0001-49", "ALFA", "Entregue - No prazo", "01/12/2026"),
-        linha("07.117.654/0001-49", "DELTA", "Trânsito - Fora do prazo", None),
+        linha("07.117.654/0001-49", "ALFA", "Entregue - No prazo", "01/12/2026",
+              "1005", "01/12/2026", "28/11/2026"),
+        # ainda na rua: nao e entrega, mas o DACTE foi emitido no mes
+        linha("07.117.654/0001-49", "DELTA", "Trânsito - Fora do prazo", None,
+              "1006", "05/12/2026", "02/12/2026"),
     ])
 
 
@@ -530,6 +571,22 @@ checar("ordena por volume e depois por nome",
        [l["nome"] for l in _es["linhas"]], ["ALFA", "BETA", "ZULU"])
 checar("leva a cidade cadastrada para o cabecalho", _es["cidade"], "Viana/ES")
 checar("unidade sem cidade cadastrada fica em branco", _rels[1]["cidade"], "")
+
+# O comparativo do mes: 1001 (repetido em duas notas, conta uma vez), 1002,
+# 1004, 1005 (entregue noutro dia) e 1006 (ainda na rua). Fica de fora o 1003,
+# emitido em novembro. Se o codigo lesse a emissao da NF, daria 2.
+checar("conta DACTEs unicos emitidos no mes", _es["dactes_mes"], 5)
+checar("diz de que mes e o comparativo", _es["mes_dactes"], "dezembro/2026")
+checar("cada unidade tem o seu proprio total de DACTEs",
+       _rels[1]["dactes_mes"], 1)
+
+_sem_ctrc = _planilha().drop(columns=["CTRC", "Dt. emi..1"])
+_rels_sc, _avisos_sc = _rel.apurar(_sem_ctrc, data=_date(2026, 12, 2),
+                                   mapa_filiais=_MAPA)
+checar("sem as colunas do CTRC a imagem sai sem o comparativo",
+       _rels_sc[0]["dactes_mes"], None)
+checar("e o aviso explica o que faltou",
+       any("DACTEs do mês" in a for a in _avisos_sc), True)
 
 _vazio, _avisos_vazio = _rel.apurar(_planilha(), data=_date(2026, 11, 15),
                                     mapa_filiais=_MAPA)
@@ -563,6 +620,14 @@ _rel.desenhar(_extremo, _destino)
 from PIL import Image as _Image
 checar("desenha o PNG na largura cheia", _Image.open(_destino).size[0], 2240)
 checar("uma unidade so tambem gera imagem", _os.path.getsize(_destino) > 10000, True)
+
+# A banda muda de tres para quatro cartoes conforme o comparativo exista ou
+# nao, e os dois caminhos precisam desenhar.
+_quatro = dict(_es, dactes_mes=12345, mes_dactes="setembro/2026")
+_rel.desenhar(_quatro, _destino)
+checar("desenha com o cartao de DACTEs", _os.path.getsize(_destino) > 10000, True)
+_rel.desenhar(dict(_es, dactes_mes=None), _destino)
+checar("desenha sem o cartao de DACTEs", _os.path.getsize(_destino) > 10000, True)
 
 
 print()
