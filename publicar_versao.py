@@ -19,9 +19,16 @@ publicacao seguinte trocaria o arquivo sob um hash ja registrado e toda
 atualizacao em andamento seria recusada por divergencia.
 
 Uso:
-    set SUPABASE_SERVICE_KEY=<service_role key>
-    set GITHUB_TOKEN=<token com permissao de escrita em Releases>
     python publicar_versao.py --notas "Correcao X e melhoria Y"
+
+As duas credenciais saem do .env da pasta do projeto (que o .gitignore
+mantem fora do repositorio):
+
+    SUPABASE_SERVICE_KEY=<service_role key>
+    GITHUB_TOKEN=<token com permissao de escrita em Releases>
+
+Quem preferir pode exporta-las no terminal; o que ja estiver no ambiente
+tem prioridade sobre o arquivo.
 
 Por que a service_role key, e nao a do app: a chave que acompanha o executavel
 tem permissao apenas de LEITURA em app_versoes e no bucket. Se ela pudesse
@@ -63,6 +70,50 @@ def ler_versao_do_fonte(caminho="app_logistica.py"):
     if not m:
         raise SystemExit("VERSAO_APP nao encontrada em app_logistica.py")
     return m.group(1)
+
+
+def carregar_env(nome=".env"):
+    """Preenche com o .env o que ainda nao estiver no ambiente.
+
+    O que ja foi exportado no terminal manda: assim da para trocar uma
+    credencial numa publicacao especifica sem editar o arquivo. Entre dois
+    arquivos, o .env ao lado do script vence o do diretorio atual: ele e o
+    que pertence a este repositorio.
+
+    Aceita linhas "set X=..." e "export X=...". E assim que elas saem de um
+    passo a passo de terminal colado dentro do arquivo, e sem essa limpeza a
+    variavel passaria a se chamar "set X" e nunca seria encontrada.
+
+    Devolve (arquivos lidos, nomes das chaves). Nunca os valores: eles so
+    existem para ir no cabecalho da requisicao.
+    """
+    pastas = [os.path.abspath("."), os.path.dirname(os.path.abspath(__file__))]
+    caminhos = []
+    for pasta in pastas:
+        caminho = os.path.join(pasta, nome)
+        if os.path.isfile(caminho) and caminho not in caminhos:
+            caminhos.append(caminho)
+
+    valores = {}
+    for caminho in caminhos:
+        with open(caminho, encoding="utf-8") as f:
+            for linha in f:
+                linha = linha.strip()
+                if not linha or linha.startswith("#"):
+                    continue
+                for prefixo in ("set ", "export "):
+                    if linha.lower().startswith(prefixo):
+                        linha = linha[len(prefixo):].lstrip()
+                        break
+                chave, igual, valor = linha.partition("=")
+                chave = chave.strip()
+                if not igual or not chave:
+                    continue
+                valores[chave] = valor.strip().strip('"').strip("'")
+
+    for chave, valor in valores.items():
+        os.environ.setdefault(chave, valor)
+    return caminhos, sorted(valores)
 
 
 def ler_url_projeto():
@@ -170,6 +221,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="confere tudo sem enviar")
     args = ap.parse_args()
 
+    arquivos_env, chaves_env = carregar_env()
     versao = ler_versao_do_fonte()
     url_projeto = ler_url_projeto()
 
@@ -210,6 +262,9 @@ Rode gerar_executavel.bat antes (o build agora gera uma pasta, nao um .exe)."""
     print("  link fixo:", url_estavel)
     print("  obrigat. :", args.obrigatoria)
     print("  notas    :", args.notas or "(sem notas)")
+    if arquivos_env:
+        # So os nomes das chaves: o valor nunca vai para a tela nem para o log.
+        print("  .env     :", arquivos_env[0], "->", ", ".join(chaves_env))
     print()
 
     if args.dry_run:
@@ -219,15 +274,16 @@ Rode gerar_executavel.bat antes (o build agora gera uma pasta, nao um .exe)."""
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if not token:
         raise SystemExit(
-            """Defina GITHUB_TOKEN com um token que possa escrever Releases neste
-repositorio (escopo "repo", ou fine-grained com Contents: read and write).
+            """Defina GITHUB_TOKEN no .env da pasta do projeto (ou no ambiente)
+com um token que possa escrever Releases neste repositorio: fine-grained
+com Contents: read and write, ou classico com o escopo "repo".
 Ele fica so com quem faz o build, nunca dentro do aplicativo."""
         )
 
     chave = os.environ.get("SUPABASE_SERVICE_KEY", "").strip()
     if not chave:
         raise SystemExit(
-            "Defina SUPABASE_SERVICE_KEY com a service_role key.\n"
+            "Defina SUPABASE_SERVICE_KEY no .env (ou no ambiente), com a service_role key.\n"
             "Ela fica em Supabase > Project Settings > API > service_role.\n"
             "NAO use a chave do aplicativo: ela so tem permissao de leitura."
         )

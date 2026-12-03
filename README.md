@@ -136,10 +136,25 @@ processo sem console.
 
 3. Publique:
    ```bat
-   set SUPABASE_SERVICE_KEY=<service_role key>
-   set GITHUB_TOKEN=<token com Contents: read and write neste repositório>
    python publicar_versao.py --notas "O que mudou nesta versao"
    ```
+
+   As duas credenciais saem do `.env` da pasta do projeto, que o `.gitignore`
+   mantém fora do repositório:
+
+   ```
+   SUPABASE_SERVICE_KEY=<service_role key>
+   GITHUB_TOKEN=<token com Contents: read and write neste repositório>
+   ```
+
+   O token do GitHub se gera em **Settings → Developer settings → Personal
+   access tokens → Fine-grained tokens**, com acesso só a este repositório e
+   a permissão **Contents: read and write**. O clássico também serve, com o
+   escopo `repo`.
+
+   Quem preferir pode exportar as duas no terminal (`set NOME=valor`); o que
+   já estiver no ambiente tem prioridade sobre o arquivo. O publicador
+   imprime quais chaves leu do `.env` — só os nomes, nunca os valores.
 
 O script compacta a pasta do build, calcula o SHA-256 do ZIP, cria a Release
 `v<versão>` e sobe o pacote como asset. Depois **baixa o asset de volta e

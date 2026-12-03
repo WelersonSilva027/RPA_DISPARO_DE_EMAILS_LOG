@@ -318,6 +318,61 @@ with tempfile.TemporaryDirectory() as tmp:
     checar("nada escapou", os.path.exists(os.path.join(tmp, "fuga.txt")), False)
 
 
+print("leitura do .env pelo publicador")
+# O publicador roda na maquina de quem faz o build e precisa de duas
+# credenciais. Elas vivem no .env, que nao e versionado; estes testes usam um
+# arquivo ficticio, com nomes proprios, para nao depender do .env real.
+import publicar_versao
+
+with tempfile.TemporaryDirectory() as tmp:
+    with open(os.path.join(tmp, ".env"), "w", encoding="utf-8") as f:
+        f.write(
+            "# comentario\n"
+            "\n"
+            "TESTE_SIMPLES=valor-simples\n"
+            # "set X=..." e "export X=..." sao como a linha sai de um passo a
+            # passo de terminal colado no arquivo. Sem limpar o prefixo, a
+            # variavel passaria a se chamar "set X" e nunca seria encontrada.
+            "set TESTE_COM_SET=valor-do-set\n"
+            "export TESTE_COM_EXPORT=valor-do-export\n"
+            '  TESTE_ASPAS = "com aspas"  \n'
+            "TESTE_REPETIDA=primeiro\n"
+            "set TESTE_REPETIDA=segundo\n"
+            "TESTE_NO_AMBIENTE=do-arquivo\n"
+            "TESTE_SEM_IGUAL\n"
+        )
+
+    for chave in ("TESTE_SIMPLES", "TESTE_COM_SET", "TESTE_COM_EXPORT",
+                  "TESTE_ASPAS", "TESTE_REPETIDA", "TESTE_SEM_IGUAL"):
+        os.environ.pop(chave, None)
+    os.environ["TESTE_NO_AMBIENTE"] = "do-terminal"
+
+    anterior = os.getcwd()
+    os.chdir(tmp)
+    try:
+        arquivos, chaves = publicar_versao.carregar_env()
+    finally:
+        os.chdir(anterior)
+
+    checar("le uma linha normal", os.environ.get("TESTE_SIMPLES"), "valor-simples")
+    checar("tira o prefixo set", os.environ.get("TESTE_COM_SET"), "valor-do-set")
+    checar("tira o prefixo export", os.environ.get("TESTE_COM_EXPORT"),
+           "valor-do-export")
+    checar("tira aspas e espacos", os.environ.get("TESTE_ASPAS"), "com aspas")
+    checar("a ultima repeticao vence", os.environ.get("TESTE_REPETIDA"), "segundo")
+    # Quem exportou no terminal quer sobrescrever o arquivo naquela publicacao.
+    checar("o ambiente tem prioridade sobre o arquivo",
+           os.environ.get("TESTE_NO_AMBIENTE"), "do-terminal")
+    checar("linha sem = e ignorada", "TESTE_SEM_IGUAL" in os.environ, False)
+    checar("nao inventa a chave 'set X'", "set TESTE_COM_SET" in chaves, False)
+    checar("le o .env do diretorio atual",
+           os.path.join(tmp, ".env") in arquivos, True)
+    # O resumo impresso na publicacao mostra estes nomes; os valores sao
+    # segredo e nunca saem da funcao.
+    checar("devolve os nomes das chaves",
+           {"TESTE_SIMPLES", "TESTE_COM_SET"}.issubset(set(chaves)), True)
+
+
 print()
 if _falhas:
     print(f"{len(_falhas)} FALHA(S): " + "; ".join(_falhas))
