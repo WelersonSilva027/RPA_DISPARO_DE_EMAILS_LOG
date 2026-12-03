@@ -353,17 +353,26 @@ class AppLogistica(ctk.CTk):
         self.content_area.grid_columnconfigure(0, weight=1)
         self.content_area.grid_rowconfigure(1, weight=1)
 
-        self.topbar = ctk.CTkFrame(self.content_area, height=68, fg_color="white", corner_radius=0)
+        self.topbar = ctk.CTkFrame(self.content_area, height=64, fg_color=COLOR_CARD,
+                                   corner_radius=0)
         self.topbar.grid(row=0, column=0, sticky="ew")
-        
-        self.lbl_page_title = ctk.CTkLabel(self.topbar, text="Visão Geral", font=("Segoe UI", 22, "bold"), text_color=COLOR_SIDEBAR)
-        self.lbl_page_title.pack(side="left", padx=30, pady=18)
+        self.topbar.pack_propagate(False)
+        # Fio no lugar da sombra: separa a barra do fundo sem pesar.
+        ctk.CTkFrame(self.content_area, height=1, fg_color=COLOR_BORDA,
+                     corner_radius=0).grid(row=0, column=0, sticky="sew")
+
+        self.lbl_page_title = ctk.CTkLabel(self.topbar, text="Visão Geral",
+                                           font=FONTE_TITULO, text_color=COLOR_TEXTO)
+        self.lbl_page_title.pack(side="left", padx=28, pady=16)
 
         frame_ctx = ctk.CTkFrame(self.topbar, fg_color="transparent")
-        frame_ctx.pack(side="right", padx=30)
-        ctk.CTkLabel(frame_ctx, text="Contexto:", font=("Arial", 12), text_color="gray").pack(side="left", padx=8)
-        self.opt_filial = ctk.CTkOptionMenu(frame_ctx, values=["Nenhuma"] + self.listar_filiais_salvas(), 
-                                            width=210, height=34, fg_color=COLOR_SIDEBAR, command=self.trocar_contexto)
+        frame_ctx.pack(side="right", padx=28)
+        ctk.CTkLabel(frame_ctx, text="Filial em foco", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE).pack(side="left", padx=(0, 10))
+        self.opt_filial = ctk.CTkOptionMenu(
+            frame_ctx, values=["Nenhuma"] + self.listar_filiais_salvas(),
+            width=210, height=34, font=FONTE_CORPO, fg_color=COLOR_SIDEBAR,
+            button_color=COLOR_BTN_HOVER, command=self.trocar_contexto)
         self.opt_filial.pack(side="left")
 
         self.main_frame = ctk.CTkFrame(self.content_area, fg_color="transparent")
@@ -410,6 +419,12 @@ class AppLogistica(ctk.CTk):
     def limpar_main_frame(self):
         for widget in self.main_frame.winfo_children():
             widget.destroy()
+        # O peso das linhas/colunas sobrevive aos filhos destruidos. Sem zerar,
+        # a tela seguinte herda a grade da anterior e, por exemplo, estica um
+        # cabecalho que deveria ter altura fixa.
+        for i in range(8):
+            self.main_frame.grid_rowconfigure(i, weight=0, minsize=0, uniform="")
+            self.main_frame.grid_columnconfigure(i, weight=0, minsize=0, uniform="")
 
     def carregar_json(self, f, is_list=False):
         if os.path.exists(f):
@@ -588,26 +603,34 @@ class AppLogistica(ctk.CTk):
         top = Toplevel(self)
         top.title("Configuração & Sincronização Supabase")
         top.minsize(540, 470)
-        top.configure(bg="#F0F2F5")
+        top.configure(bg=COLOR_BG_MAIN)
         self._centralizar_modal(top, 580, 490)
         top.transient(self)
         top.grab_set()
 
-        card = ctk.CTkFrame(top, fg_color="white", corner_radius=12)
+        card = ctk.CTkFrame(top, fg_color=COLOR_CARD, corner_radius=12,
+                            border_width=1, border_color=COLOR_BORDA)
         card.pack(fill="both", expand=True, padx=20, pady=20)
 
-        ctk.CTkLabel(card, text="Conexão em Tempo Real (Supabase)", font=("Segoe UI", 18, "bold"), text_color=COLOR_SIDEBAR).pack(pady=(18, 5))
+        ctk.CTkLabel(card, text="Conexão com o Supabase", font=FONTE_TITULO,
+                     text_color=COLOR_TEXTO).pack(pady=(20, 4))
         status_txt = "Conectado" if self.supabase.online else ("Não configurado" if not self.supabase.is_configured() else f"Offline ({self.supabase.last_error[:60]})")
-        lbl_status = ctk.CTkLabel(card, text=f"Status atual: {status_txt}", text_color="gray", font=("Segoe UI", 12), wraplength=490)
+        lbl_status = ctk.CTkLabel(card, text=f"Status atual: {status_txt}",
+                                  text_color=COLOR_TEXTO_SUAVE, font=FONTE_APOIO,
+                                  wraplength=490)
         lbl_status.pack(pady=(0, 14), padx=20)
 
-        ctk.CTkLabel(card, text="SUPABASE_URL:", anchor="w", font=("Segoe UI", 12, "bold")).pack(fill="x", padx=25)
-        ent_url = ctk.CTkEntry(card, placeholder_text="https://seu-projeto.supabase.co", height=34)
+        ctk.CTkLabel(card, text="SUPABASE_URL", anchor="w", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE).pack(fill="x", padx=25)
+        ent_url = ctk.CTkEntry(card, placeholder_text="https://seu-projeto.supabase.co",
+                               height=34, font=FONTE_CORPO, border_color=COLOR_BORDA)
         ent_url.insert(0, self.supabase.url)
         ent_url.pack(fill="x", padx=25, pady=(4, 10))
 
-        ctk.CTkLabel(card, text="SUPABASE_KEY (anon / publishable):", anchor="w", font=("Segoe UI", 12, "bold")).pack(fill="x", padx=25)
-        ent_key = ctk.CTkEntry(card, placeholder_text="eyJ...", show="*", height=34)
+        ctk.CTkLabel(card, text="SUPABASE_KEY (anon / publishable)", anchor="w",
+                     font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE).pack(fill="x", padx=25)
+        ent_key = ctk.CTkEntry(card, placeholder_text="sb_publishable_...", show="*",
+                               height=34, font=FONTE_CORPO, border_color=COLOR_BORDA)
         ent_key.insert(0, self.supabase.key)
         ent_key.pack(fill="x", padx=25, pady=(4, 16))
 
@@ -661,11 +684,19 @@ class AppLogistica(ctk.CTk):
 
         btn_row = ctk.CTkFrame(card, fg_color="transparent")
         btn_row.pack(fill="x", padx=25, pady=4)
-        ctk.CTkButton(btn_row, text="Testar e Salvar", height=36, fg_color=COLOR_SIDEBAR, command=acao_salvar_testar).pack(side="left", expand=True, fill="x", padx=(0, 5))
-        ctk.CTkButton(btn_row, text="🔄 Sincronizar Agora", height=36, fg_color=COLOR_INFO, command=acao_sincronizar).pack(side="left", expand=True, fill="x", padx=(5, 0))
+        ctk.CTkButton(btn_row, text="Testar e salvar", font=FONTE_CORPO, height=36,
+                      fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
+                      command=acao_salvar_testar).pack(side="left", expand=True,
+                                                       fill="x", padx=(0, 5))
+        self.botao_secundario(btn_row, "Sincronizar agora", acao_sincronizar).pack(
+            side="left", expand=True, fill="x", padx=(5, 0))
 
-        ctk.CTkButton(card, text="⬆️ Enviar Dados Locais p/ Supabase", height=38, fg_color=COLOR_SUCCESS, command=acao_migrar_local).pack(fill="x", padx=25, pady=(10, 8))
-        ctk.CTkLabel(card, text="Dica: execute 'supabase_schema.sql' no SQL Editor do Supabase antes do primeiro uso.", text_color="gray", font=("Segoe UI", 10), wraplength=490).pack(pady=(4, 14), padx=20)
+        self.botao_secundario(card, "Enviar os dados locais para o Supabase",
+                              acao_migrar_local).pack(fill="x", padx=25, pady=(10, 8))
+        ctk.CTkLabel(card,
+                     text="Antes do primeiro uso, rode 'supabase_schema.sql' no SQL Editor do Supabase.",
+                     text_color=COLOR_TEXTO_SUAVE, font=FONTE_APOIO,
+                     wraplength=490).pack(pady=(4, 16), padx=20)
 
     def extrair_uf_segura(self, texto):
         t = str(texto).upper().strip()
@@ -821,11 +852,13 @@ class AppLogistica(ctk.CTk):
         janela.geometry("420x150")
         janela.transient(self)
         janela.grab_set()
-        ctk.CTkLabel(janela, text=f"Baixando a versao {info.get('versao')}...", font=("Segoe UI", 13)).pack(pady=(22, 10))
-        barra = ctk.CTkProgressBar(janela, width=340)
+        ctk.CTkLabel(janela, text=f"Baixando a versão {info.get('versao')}...",
+                     font=FONTE_SECAO, text_color=COLOR_TEXTO).pack(pady=(22, 10))
+        barra = ctk.CTkProgressBar(janela, width=340, progress_color=COLOR_SIDEBAR)
         barra.set(0)
         barra.pack(pady=4)
-        lbl = ctk.CTkLabel(janela, text="iniciando...", font=("Arial", 11), text_color="gray")
+        lbl = ctk.CTkLabel(janela, text="iniciando...", font=FONTE_APOIO,
+                           text_color=COLOR_TEXTO_SUAVE)
         lbl.pack(pady=6)
 
         estado = {}
@@ -1095,7 +1128,10 @@ class AppLogistica(ctk.CTk):
             cond1 = df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)
             cond2 = df['Situação'].astype(str).str.contains("Trânsito", case=False, na=False)
             pendentes = df[cond1 & cond2]['Transportadora'].unique()
-            self.opt_transp_individual.configure(values=sorted(list(pendentes)))
+            lista_pendentes = sorted(list(pendentes))
+            self.opt_transp_individual.configure(values=lista_pendentes)
+            if lista_pendentes:
+                self.opt_transp_individual.set(lista_pendentes[0])
 
             self.log(f"Dados de {self.filial_atual} salvos.")
             self.btn_disparar.configure(state="normal")
@@ -1210,8 +1246,9 @@ class AppLogistica(ctk.CTk):
             top_values = top_series.values
             top_transp_data = top_series.to_dict()
 
-        fig2 = Figure(figsize=(8, 5), dpi=100)
+        fig2 = Figure(figsize=(8, 5), dpi=100, facecolor=COLOR_CARD)
         ax2 = fig2.add_subplot(111)
+        ax2.set_facecolor(COLOR_CARD)
         y_pos = np.arange(len(top_values))
         ax2.barh(y_pos, top_values, color=COLOR_SIDEBAR)
         ax2.set_yticks(y_pos)
@@ -1541,6 +1578,98 @@ class AppLogistica(ctk.CTk):
         corpo.pack(fill="x", padx=20, pady=(10, 14))
         return corpo
 
+    def aviso_vazio(self, master, titulo, dica=None):
+        """Estado vazio: diz o que falta e o que fazer, em vez de so "Sem dados"."""
+        quadro = ctk.CTkFrame(master, fg_color="transparent")
+        quadro.pack(fill="both", expand=True)
+        caixa = ctk.CTkFrame(quadro, fg_color=COLOR_CARD, corner_radius=12,
+                             border_width=1, border_color=COLOR_BORDA)
+        caixa.place(relx=0.5, rely=0.4, anchor="center")
+        ctk.CTkLabel(caixa, text=titulo, font=FONTE_SECAO,
+                     text_color=COLOR_TEXTO).pack(padx=46, pady=(26, 2))
+        ctk.CTkLabel(caixa, text=dica or "", font=FONTE_APOIO,
+                     text_color=COLOR_TEXTO_SUAVE).pack(padx=46, pady=(0, 26))
+        return quadro
+
+    def barra(self, master):
+        """Faixa branca de filtros e acoes no topo da tela. O caller posiciona."""
+        return ctk.CTkFrame(master, fg_color=COLOR_CARD, corner_radius=12,
+                            border_width=1, border_color=COLOR_BORDA)
+
+    def botao_secundario(self, master, texto, comando, largura=100, cor=None):
+        """Acao de apoio: contorno, nunca preenchida.
+
+        Exportar, imprimir e abrir detalhe disputavam atencao com o disparo
+        quando todos eram botoes solidos de cores diferentes.
+        """
+        cor = cor or COLOR_SIDEBAR
+        return ctk.CTkButton(master, text=texto, font=FONTE_CORPO, height=34,
+                             width=largura, fg_color="transparent",
+                             border_width=1, border_color=COLOR_BORDA,
+                             text_color=cor, hover_color=COLOR_SUPERFICIE,
+                             command=comando)
+
+    def _linha_grade(self, master, colunas, fundo):
+        linha = ctk.CTkFrame(master, fg_color=fundo, corner_radius=0)
+        linha.pack(fill="x")
+        for i, (_titulo, peso, _ancora) in enumerate(colunas):
+            linha.grid_columnconfigure(i, weight=peso, uniform="grade")
+        return linha
+
+    def cabecalho_tabela(self, master, colunas):
+        """colunas = [(titulo, peso, ancora), ...]. Mesma grade das linhas."""
+        linha = self._linha_grade(master, colunas, COLOR_SUPERFICIE)
+        for i, (titulo, _peso, ancora) in enumerate(colunas):
+            ctk.CTkLabel(linha, text=titulo, font=FONTE_ROTULO,
+                         text_color=COLOR_TEXTO_SUAVE, anchor=ancora).grid(
+                row=0, column=i, sticky="ew", padx=14, pady=9)
+        ctk.CTkFrame(master, height=1, fg_color=COLOR_BORDA).pack(fill="x")
+        return linha
+
+    def linha_tabela(self, master, colunas, valores, cores=None, destaque=(),
+                     quebra=None):
+        """Linha de tabela separada por um fio, em vez de blocos coloridos."""
+        linha = self._linha_grade(master, colunas, COLOR_CARD)
+        for i, (_titulo, _peso, ancora) in enumerate(colunas):
+            ctk.CTkLabel(linha, text=str(valores[i]), anchor=ancora,
+                         font=FONTE_ROTULO if i in destaque else FONTE_CORPO,
+                         text_color=(cores or {}).get(i, COLOR_TEXTO),
+                         wraplength=quebra or 0).grid(
+                row=0, column=i, sticky="ew", padx=14, pady=8)
+        ctk.CTkFrame(master, height=1, fg_color=COLOR_BORDA).pack(fill="x")
+        return linha
+
+    def moldura_tabela(self, master):
+        """Cartao branco que embrulha uma tabela, para o fio nao ficar solto."""
+        quadro = ctk.CTkFrame(master, fg_color=COLOR_CARD, corner_radius=12,
+                              border_width=1, border_color=COLOR_BORDA)
+        quadro.pack(fill="x", pady=(0, 10))
+        return quadro
+
+    def estilo_eixo(self, ax, titulo="", n_barras=None):
+        """Mesma pele em todos os graficos: sem moldura, grade discreta."""
+        if titulo:
+            ax.set_title(titulo, fontsize=10, fontweight="bold",
+                         color=COLOR_TEXTO, pad=12)
+        for lado in ("top", "right"):
+            ax.spines[lado].set_visible(False)
+        for lado in ("left", "bottom"):
+            ax.spines[lado].set_color(COLOR_BORDA)
+        ax.tick_params(colors=COLOR_TEXTO_SUAVE, labelsize=8, length=0)
+        ax.grid(axis="y", color=COLOR_BORDA, linewidth=0.8)
+        ax.set_axisbelow(True)
+        # Com uma ou duas categorias o matplotlib estica a barra ate ela virar
+        # um bloco de cor atravessando o grafico. Limitar o eixo devolve a
+        # proporcao de sempre.
+        if n_barras and n_barras < 4:
+            ax.set_xlim(-0.8, n_barras - 0.2)
+        return ax
+
+    def cartao_grafico(self, master):
+        """Cartao branco de grafico, com a mesma borda dos demais cartoes."""
+        return ctk.CTkFrame(master, fg_color=COLOR_CARD, corner_radius=12,
+                            border_width=1, border_color=COLOR_BORDA)
+
     def show_painel(self):
         self.limpar_main_frame()
         self.lbl_page_title.configure(text="Painel de Controle e Disparo")
@@ -1623,18 +1752,7 @@ class AppLogistica(ctk.CTk):
             state="disabled", command=self.acao_disparar_individual)
         self.btn_disparar_individual.pack(side="left", padx=10)
 
-        # --- log ---
-        log_frame = ctk.CTkFrame(self.main_frame, fg_color=COLOR_CARD, corner_radius=12,
-                                 border_width=1, border_color=COLOR_BORDA)
-        log_frame.grid(row=1, column=0, sticky="ew", pady=(4, 0))
-        ctk.CTkLabel(log_frame, text="Log de operações", font=FONTE_ROTULO,
-                     text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(
-            fill="x", padx=18, pady=(10, 3))
-        self.txt_log_operacoes = ctk.CTkTextbox(
-            log_frame, height=96, fg_color=COLOR_SUPERFICIE, text_color=COLOR_TEXTO,
-            font=FONTE_MONO, border_width=0)
-        self.txt_log_operacoes.pack(fill="x", padx=18, pady=(0, 12))
-        self.txt_log_operacoes.configure(state="disabled")
+        self.txt_log_operacoes = self.painel_log(self.main_frame, 1)
 
         # Persistencia
         if self.df_atual is not None:
@@ -1656,51 +1774,65 @@ class AppLogistica(ctk.CTk):
                 self.entry_cc.insert(0, self.config_times[sigla])
 
     # --- TELA 7: PREVENTIVO ---
+    COLUNAS_PREVENTIVO = (("Transportadora", 2, "w"), ("NF", 1, "center"),
+                          ("Destino", 2, "w"), ("Vence em", 1, "center"))
+
     def show_preventivo(self):
         self.limpar_main_frame()
-        self.lbl_page_title.configure(text="Gestão Preventiva de Entregas")
+        self.lbl_page_title.configure(text="Gest\u00e3o Preventiva de Entregas")
         if self.df_atual is None:
-            ctk.CTkLabel(self.main_frame, text="Carregue uma planilha primeiro.").pack(pady=50)
+            self.aviso_vazio(self.main_frame, "Nenhuma planilha carregada",
+                             "Importe o tracking no Painel de Disparo para ver o que vence.")
             return
 
         self.main_frame.grid_columnconfigure(0, weight=1)
-        self.main_frame.grid_rowconfigure(2, weight=1)
+        self.main_frame.grid_rowconfigure(1, weight=1)
 
-        h_frame = ctk.CTkFrame(self.main_frame, fg_color="white", corner_radius=10)
-        h_frame.grid(row=0, column=0, sticky="ew", pady=(0, 20))
-        
-        ctk.CTkLabel(h_frame, text="Filtrar Entregas que Vencem em:", font=("bold", 12)).pack(side="left", padx=20, pady=15)
-        self.seg_btn = ctk.CTkSegmentedButton(h_frame, values=["Hoje (0 dias)", "1 Dia", "3 Dias", "5 Dias"], 
-                                              command=self.aplicar_filtro_preventivo, selected_color=COLOR_INFO)
+        filtro = self.barra(self.main_frame)
+        filtro.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        ctk.CTkLabel(filtro, text="Vencem em", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE).pack(side="left", padx=(18, 12), pady=14)
+        self.seg_btn = ctk.CTkSegmentedButton(
+            filtro, values=["Hoje (0 dias)", "1 Dia", "3 Dias", "5 Dias"],
+            font=FONTE_CORPO, height=32, fg_color="#5B6B86",
+            selected_color=COLOR_SIDEBAR, selected_hover_color=COLOR_BTN_HOVER,
+            unselected_color="#5B6B86", unselected_hover_color="#4A5873",
+            text_color="#FFFFFF", command=self.aplicar_filtro_preventivo)
         self.seg_btn.set("3 Dias")
-        self.seg_btn.pack(side="left", padx=10)
-
-        f_actions = ctk.CTkFrame(self.main_frame, fg_color="transparent")
-        f_actions.grid(row=1, column=0, sticky="ew", pady=(0, 10))
-        
-        self.btn_send_prev = ctk.CTkButton(f_actions, text="📧 Disparar TODOS", width=180, fg_color=COLOR_SUCCESS, state="disabled", command=self.acao_disparar_preventivo_geral)
-        self.btn_send_prev.pack(side="left", padx=10)
-
-        self.btn_send_one_prev = ctk.CTkButton(f_actions, text="✈️ Disparar INDIVIDUAL", width=180, fg_color=COLOR_ACCENT, state="disabled", command=self.acao_disparar_preventivo_individual)
-        self.btn_send_one_prev.pack(side="right", padx=10)
-        
-        self.opt_transp_prev = ctk.CTkOptionMenu(f_actions, values=["Filtrando..."], width=250, fg_color=COLOR_INFO)
-        self.opt_transp_prev.pack(side="right", padx=10)
+        self.seg_btn.pack(side="left", pady=14)
 
         self.scroll_prev = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
-        self.scroll_prev.grid(row=2, column=0, sticky="nsew")
-        
+        self.scroll_prev.grid(row=1, column=0, sticky="nsew")
+
+        acoes = self.barra(self.main_frame)
+        acoes.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        self.btn_send_prev = ctk.CTkButton(
+            acoes, text="Disparar todas", font=("Segoe UI Semibold", 14), height=40,
+            width=240, fg_color=COLOR_SUCCESS, hover_color="#1E8449",
+            state="disabled", command=self.acao_disparar_preventivo_geral)
+        self.btn_send_prev.pack(side="left", padx=18, pady=14)
+
+        self.btn_send_one_prev = self.botao_secundario(
+            acoes, "Enviar s\u00f3 para esta", self.acao_disparar_preventivo_individual, 160)
+        self.btn_send_one_prev.configure(state="disabled")
+        self.btn_send_one_prev.pack(side="right", padx=(10, 18), pady=14)
+
+        self.opt_transp_prev = ctk.CTkOptionMenu(
+            acoes, values=["Filtrando..."], width=250, height=34, font=FONTE_CORPO,
+            fg_color="#44546F", button_color="#374661")
+        self.opt_transp_prev.pack(side="right", pady=14)
+
         self.aplicar_filtro_preventivo("3 Dias")
 
     def aplicar_filtro_preventivo(self, valor):
         dias_map = {"Hoje (0 dias)": 0, "1 Dia": 1, "3 Dias": 3, "5 Dias": 5}
         limite = dias_map.get(valor, 3)
         df = self.df_atual
-        cond1 = df['Situação'].astype(str).str.contains("Trânsito", case=False, na=False)
-        cond2 = df['Situação'].astype(str).str.contains("No prazo", case=False, na=False)
+        cond1 = df[COLUNA_SITUACAO].astype(str).str.contains("Tr\u00e2nsito", case=False, na=False)
+        cond2 = df[COLUNA_SITUACAO].astype(str).str.contains("No prazo", case=False, na=False)
         cond3 = (df['Dias Restantes'] >= 0) & (df['Dias Restantes'] <= limite)
         self.df_preventivo = df[cond1 & cond2 & cond3].copy()
-        
+
         if not self.df_preventivo.empty:
             transps = sorted(self.df_preventivo['Transportadora'].unique())
             self.opt_transp_prev.configure(values=transps)
@@ -1711,40 +1843,32 @@ class AppLogistica(ctk.CTk):
             self.opt_transp_prev.set("Sem dados")
             self.btn_send_one_prev.configure(state="disabled")
 
-        for w in self.scroll_prev.winfo_children(): w.destroy()
-        
+        for w in self.scroll_prev.winfo_children():
+            w.destroy()
+
         if self.df_preventivo.empty:
-            ctk.CTkLabel(self.scroll_prev, text="Nenhuma entrega vencendo neste período.", font=("Arial", 14)).pack(pady=20)
-            self.btn_send_prev.configure(state="disabled", text="Sem entregas para cobrar")
+            self.aviso_vazio(self.scroll_prev, "Nada vencendo neste per\u00edodo",
+                             "Aumente o prazo acima para olhar mais adiante.")
+            self.btn_send_prev.configure(state="disabled", text="Nada a cobrar")
             return
 
         total_notas = len(self.df_preventivo)
-        self.btn_send_prev.configure(state="normal", text=f"📧 Disparar TODOS ({total_notas} notas)")
-        
-        h = ctk.CTkFrame(self.scroll_prev, fg_color=COLOR_INFO, height=40)
-        h.pack(fill="x", pady=2)
-        h.grid_columnconfigure(0, weight=2, uniform="prev")
-        h.grid_columnconfigure(1, weight=1, uniform="prev")
-        h.grid_columnconfigure(2, weight=2, uniform="prev")
-        h.grid_columnconfigure(3, weight=1, uniform="prev")
-        cols = [("Transportadora", "w"), ("NF", "center"), ("Destino", "w"), ("Vence em", "center")]
-        for idx_c, (c, anc) in enumerate(cols):
-            ctk.CTkLabel(h, text=c, text_color="white", font=("Segoe UI", 12, "bold"), anchor=anc).grid(row=0, column=idx_c, sticky="ew", padx=10, pady=8)
+        self.btn_send_prev.configure(
+            state="normal", text=f"Disparar todas ({total_notas} notas)")
+
+        quadro = self.moldura_tabela(self.scroll_prev)
+        self.cabecalho_tabela(quadro, self.COLUNAS_PREVENTIVO)
 
         for _, r in self.df_preventivo.iterrows():
-            row = ctk.CTkFrame(self.scroll_prev, fg_color="white", height=36)
-            row.pack(fill="x", pady=2)
-            row.grid_columnconfigure(0, weight=2, uniform="prev")
-            row.grid_columnconfigure(1, weight=1, uniform="prev")
-            row.grid_columnconfigure(2, weight=2, uniform="prev")
-            row.grid_columnconfigure(3, weight=1, uniform="prev")
-            t_nome = r['Transportadora'][:28]+".." if len(str(r['Transportadora']))>28 else r['Transportadora']
-            vence_txt = "HOJE!" if r['Dias Restantes'] == 0 else f"{int(r['Dias Restantes'])} dias"
-            color_vence = COLOR_ERROR if r['Dias Restantes'] == 0 else "black"
-            ctk.CTkLabel(row, text=t_nome, anchor="w").grid(row=0, column=0, sticky="ew", padx=10, pady=6)
-            ctk.CTkLabel(row, text=str(r['NF']), anchor="center").grid(row=0, column=1, sticky="ew", padx=10, pady=6)
-            ctk.CTkLabel(row, text=str(r['Destino']), anchor="w").grid(row=0, column=2, sticky="ew", padx=10, pady=6)
-            ctk.CTkLabel(row, text=vence_txt, anchor="center", text_color=color_vence, font=("Segoe UI", 11, "bold")).grid(row=0, column=3, sticky="ew", padx=10, pady=6)
+            nome = str(r['Transportadora'])
+            nome = nome[:28] + ".." if len(nome) > 28 else nome
+            hoje = r['Dias Restantes'] == 0
+            vence = "Hoje" if hoje else f"{int(r['Dias Restantes'])} dias"
+            self.linha_tabela(
+                quadro, self.COLUNAS_PREVENTIVO,
+                [nome, r['NF'], r['Destino'], vence],
+                cores={3: COLOR_ERROR if hoje else COLOR_TEXTO_SUAVE},
+                destaque=(3,))
 
     def acao_disparar_preventivo_geral(self):
         if self.df_preventivo is None or self.df_preventivo.empty: return
@@ -1802,14 +1926,19 @@ class AppLogistica(ctk.CTk):
         self.limpar_main_frame()
         self.lbl_page_title.configure(text="Análise Comparativa de Filiais")
         
-        # Header + Botão Importar Lote + Exportar + Mobile
-        header_comp = ctk.CTkFrame(self.main_frame, fg_color="transparent")
-        header_comp.pack(fill="x", pady=(0, 20))
-        
-        btn_frame = ctk.CTkFrame(header_comp, fg_color="transparent")
-        btn_frame.pack(side="right", padx=10)
+        topo = self.barra(self.main_frame)
+        topo.pack(fill="x", pady=(0, 12))
+        ctk.CTkLabel(topo, text="Todas as filiais com planilha salva",
+                     font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE).pack(
+            side="left", padx=18, pady=14)
 
-        ctk.CTkButton(btn_frame, text="📂 Importar Lote", font=("bold", 12), fg_color="#16A085", width=120, command=self.acao_importar_lote_comparativo).pack(side="left", padx=5)
+        btn_frame = ctk.CTkFrame(topo, fg_color="transparent")
+        btn_frame.pack(side="right", padx=18, pady=10)
+
+        ctk.CTkButton(btn_frame, text="Importar v\u00e1rias planilhas", font=FONTE_CORPO,
+                      height=34, width=190, fg_color=COLOR_SIDEBAR,
+                      hover_color=COLOR_BTN_HOVER,
+                      command=self.acao_importar_lote_comparativo).pack(side="left")
 
         all_dfs = []
         if self.supabase.is_configured():
@@ -1834,7 +1963,8 @@ class AppLogistica(ctk.CTk):
         if not all_dfs:
             files = [f for f in os.listdir(PASTA_DADOS) if f.endswith('.json')]
             if not files:
-                ctk.CTkLabel(self.main_frame, text="Nenhum dado salvo. Importe planilhas.").pack(pady=50)
+                self.aviso_vazio(self.main_frame, "Nenhuma filial salva ainda",
+                                 "Importe as planilhas das filiais para comparar.")
                 return
             for f in files:
                 try:
@@ -1849,27 +1979,29 @@ class AppLogistica(ctk.CTk):
         if not all_dfs: return
         df_comp = pd.concat(all_dfs)
         
-        # Botões de Exportação baseados no DF Consolidado
-        self.btn_export_xls = ctk.CTkButton(btn_frame, text="💾 Excel", font=("bold", 12), fg_color=COLOR_INFO, width=80, command=lambda: self.acao_exportar_excel(df_comp, "Comparativo"))
-        self.btn_export_xls.pack(side="left", padx=5)
-        
-        self.btn_export_mob = ctk.CTkButton(btn_frame, text="📱 Mobile", font=("bold", 12), fg_color=COLOR_PURPLE, width=80, command=lambda: self.acao_gerar_relatorio_mobile(df_comp, "Relatório Comparativo"))
-        self.btn_export_mob.pack(side="left", padx=5)
+        self.btn_export_xls = self.botao_secundario(
+            btn_frame, "Exportar Excel",
+            lambda: self.acao_exportar_excel(df_comp, "Comparativo"), 130)
+        self.btn_export_xls.pack(side="left", padx=8)
+
+        self.btn_export_mob = self.botao_secundario(
+            btn_frame, "Relat\u00f3rio mobile",
+            lambda: self.acao_gerar_relatorio_mobile(df_comp, "Relat\u00f3rio Comparativo"), 140)
+        self.btn_export_mob.pack(side="left")
 
         grid = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
         grid.pack(fill="both", expand=True)
         
         # 1. Volume
         vol_por_filial = df_comp['Filial_Origem'].value_counts()
-        f1 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=340)
-        f1.pack(fill="x", padx=10, pady=10)
+        f1 = self.cartao_grafico(grid)
+        f1.pack(fill="x", padx=10, pady=8)
         
-        fig1 = Figure(figsize=(9, 3.8), dpi=90)
+        fig1 = Figure(figsize=(9, 3.8), dpi=90, facecolor=COLOR_CARD)
         ax1 = fig1.add_subplot(111)
+        ax1.set_facecolor(COLOR_CARD)
         bars1 = ax1.bar(vol_por_filial.index, vol_por_filial.values, color=COLOR_SIDEBAR, width=0.5)
-        ax1.set_title("Volume Total por CD")
-        ax1.spines['top'].set_visible(False)
-        ax1.spines['right'].set_visible(False)
+        self.estilo_eixo(ax1, "Volume total por CD", n_barras=len(vol_por_filial))
         
         total_vol = vol_por_filial.sum()
         for b in bars1: 
@@ -1891,14 +2023,14 @@ class AppLogistica(ctk.CTk):
             sla_data.append((f, sla, total_ent))
         sla_data.sort(key=lambda x: x[1], reverse=True)
         
-        f2 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=340)
-        f2.pack(fill="x", padx=10, pady=10)
-        fig2 = Figure(figsize=(9, 3.8), dpi=90)
+        f2 = self.cartao_grafico(grid)
+        f2.pack(fill="x", padx=10, pady=8)
+        fig2 = Figure(figsize=(9, 3.8), dpi=90, facecolor=COLOR_CARD)
         ax2 = fig2.add_subplot(111)
+        ax2.set_facecolor(COLOR_CARD)
         bars2 = ax2.bar([x[0] for x in sla_data], [x[1] for x in sla_data], color=COLOR_SUCCESS, width=0.5)
-        ax2.set_title("Eficiência de Entrega (SLA %) - Considera apenas entregas finalizadas")
-        ax2.spines['top'].set_visible(False)
-        ax2.spines['right'].set_visible(False)
+        self.estilo_eixo(ax2, "Eficiência de entrega (SLA %) — só entregas finalizadas",
+                         n_barras=len(sla_data))
         
         for i, b in enumerate(bars2): 
             vol = sla_data[i][2]
@@ -1907,11 +2039,12 @@ class AppLogistica(ctk.CTk):
         FigureCanvasTkAgg(fig2, master=f2).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
 
         # 3. Comparativo ENTREGA
-        f3 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=440)
-        f3.pack(fill="x", padx=10, pady=10)
+        f3 = self.cartao_grafico(grid)
+        f3.pack(fill="x", padx=10, pady=8)
         
-        fig3 = Figure(figsize=(9, 4.6), dpi=90)
+        fig3 = Figure(figsize=(9, 4.6), dpi=90, facecolor=COLOR_CARD)
         ax3 = fig3.add_subplot(111)
+        ax3.set_facecolor(COLOR_CARD)
         statuses_ent = ["Entregue - No Prazo", "Entregue - Fora do Prazo"]
         x = np.arange(len(filiais))
         width = 0.35
@@ -1935,19 +2068,19 @@ class AppLogistica(ctk.CTk):
 
         ax3.set_xticks(x)
         ax3.set_xticklabels(filiais)
-        ax3.legend(loc='upper center', bbox_to_anchor=(0.5, 1.15), ncol=2)
-        ax3.set_title("Comparativo: Entregas Finalizadas (Volume)")
-        ax3.spines['top'].set_visible(False)
-        ax3.spines['right'].set_visible(False)
+        ax3.legend(loc='upper center', bbox_to_anchor=(0.5, 1.18), ncol=2,
+                   frameon=False, fontsize=9)
+        self.estilo_eixo(ax3, "Entregas finalizadas, por filial")
         fig3.tight_layout()
         FigureCanvasTkAgg(fig3, master=f3).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
 
         # 4. Comparativo TRÂNSITO
-        f4 = ctk.CTkFrame(grid, fg_color="white", corner_radius=10, height=440)
-        f4.pack(fill="x", padx=10, pady=10)
+        f4 = self.cartao_grafico(grid)
+        f4.pack(fill="x", padx=10, pady=8)
         
-        fig4 = Figure(figsize=(9, 4.6), dpi=90)
+        fig4 = Figure(figsize=(9, 4.6), dpi=90, facecolor=COLOR_CARD)
         ax4 = fig4.add_subplot(111)
+        ax4.set_facecolor(COLOR_CARD)
         statuses_tra = ["Em Trânsito - No Prazo", "Em Trânsito - Fora do Prazo"]
         
         for i, status in enumerate(statuses_tra):
@@ -1966,10 +2099,9 @@ class AppLogistica(ctk.CTk):
 
         ax4.set_xticks(x)
         ax4.set_xticklabels(filiais)
-        ax4.legend(loc='upper center', bbox_to_anchor=(0.5, 1.15), ncol=2)
-        ax4.set_title("Comparativo: Status em Trânsito (Volume)")
-        ax4.spines['top'].set_visible(False)
-        ax4.spines['right'].set_visible(False)
+        ax4.legend(loc='upper center', bbox_to_anchor=(0.5, 1.18), ncol=2,
+                   frameon=False, fontsize=9)
+        self.estilo_eixo(ax4, "Status em trânsito, por filial")
         fig4.tight_layout()
         FigureCanvasTkAgg(fig4, master=f4).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
 
@@ -2017,28 +2149,36 @@ class AppLogistica(ctk.CTk):
     def show_dashboard(self):
         self.limpar_main_frame()
         self.lbl_page_title.configure(text=f"Dashboard - {self.filial_atual}")
-        
-        if self.df_dash is None: 
-            ctk.CTkLabel(self.main_frame, text="Sem dados.").pack(pady=100)
+
+        if self.df_dash is None:
+            self.aviso_vazio(self.main_frame, "Sem dados para exibir",
+                             "Importe o tracking no Painel de Disparo.")
             return
-        df = self.df_dash
-        total = len(df)
-        
-        header_dash = ctk.CTkFrame(self.main_frame, fg_color="transparent")
-        header_dash.pack(fill="x", pady=(0, 20))
-        
-        btn_frame = ctk.CTkFrame(header_dash, fg_color="transparent")
-        btn_frame.pack(side="right", padx=20)
-        
-        if self.df_dash is not None:
-            ctk.CTkButton(btn_frame, text="💾 Excel", font=("bold", 12), fg_color=COLOR_INFO, width=80, command=lambda: self.acao_exportar_excel(self.df_dash, f"Dash_{self.filial_atual}")).pack(side="left", padx=5)
-            ctk.CTkButton(btn_frame, text="📱 Mobile", font=("bold", 12), fg_color=COLOR_PURPLE, width=80, command=lambda: self.acao_gerar_relatorio_mobile(self.df_dash, f"Relatório {self.filial_atual}")).pack(side="left", padx=5)
 
-        self.seg_view = ctk.CTkSegmentedButton(header_dash, values=["Visão Individual", "Visão Comparativa"], command=self.toggle_dashboard_view)
+        topo = self.barra(self.main_frame)
+        topo.pack(fill="x", pady=(0, 12))
+
+        self.seg_view = ctk.CTkSegmentedButton(
+            topo, values=["Vis\u00e3o Individual", "Vis\u00e3o Comparativa"],
+            font=FONTE_CORPO, height=32, fg_color="#5B6B86",
+            selected_color=COLOR_SIDEBAR, selected_hover_color=COLOR_BTN_HOVER,
+            unselected_color="#5B6B86", unselected_hover_color="#4A5873",
+            text_color="#FFFFFF", command=self.toggle_dashboard_view)
         self.seg_view.set(self.var_dash_view.get())
-        self.seg_view.pack(side="right", padx=20)
+        self.seg_view.pack(side="left", padx=18, pady=12)
 
-        if self.var_dash_view.get() == "Visão Comparativa":
+        self.botao_secundario(
+            topo, "Relat\u00f3rio mobile",
+            lambda: self.acao_gerar_relatorio_mobile(
+                self.df_dash, f"Relat\u00f3rio {self.filial_atual}"), 140).pack(
+            side="right", padx=(8, 18), pady=12)
+        self.botao_secundario(
+            topo, "Exportar Excel",
+            lambda: self.acao_exportar_excel(
+                self.df_dash, f"Dash_{self.filial_atual}"), 130).pack(
+            side="right", pady=12)
+
+        if self.var_dash_view.get() == "Vis\u00e3o Comparativa":
             self.show_dashboard_comparativo()
         else:
             self.show_dashboard_individual()
@@ -2054,21 +2194,30 @@ class AppLogistica(ctk.CTk):
         self.show_comparativo()
 
     def show_dashboard_individual(self):
-        if self.df_dash is None: 
-            ctk.CTkLabel(self.main_frame, text="Sem dados.").pack(pady=100)
+        if self.df_dash is None:
+            self.aviso_vazio(self.main_frame, "Sem dados para exibir",
+                             "Importe o tracking no Painel de Disparo.")
             return
         df = self.df_dash
         total = len(df)
-        
-        filter_frame = ctk.CTkFrame(self.main_frame, fg_color="white", height=54, corner_radius=10)
-        filter_frame.pack(fill="x", pady=(0, 14))
-        ctk.CTkLabel(filter_frame, text="Período:", font=("Segoe UI", 12, "bold")).pack(side="left", padx=(18, 10), pady=12)
-        self.dt_ini = ctk.CTkEntry(filter_frame, width=110, height=32, placeholder_text="dd/mm/aaaa")
-        self.dt_ini.pack(side="left", padx=5, pady=10)
-        self.dt_fim = ctk.CTkEntry(filter_frame, width=110, height=32, placeholder_text="dd/mm/aaaa")
-        self.dt_fim.pack(side="left", padx=5, pady=10)
-        ctk.CTkButton(filter_frame, text="Filtrar", width=85, height=32, fg_color=COLOR_SIDEBAR, command=self.aplicar_filtro).pack(side="left", padx=10)
-        ctk.CTkButton(filter_frame, text="Limpar", width=85, height=32, fg_color="gray", command=self.limpar_filtro).pack(side="left")
+
+        filtro = self.barra(self.main_frame)
+        filtro.pack(fill="x", pady=(0, 12))
+        ctk.CTkLabel(filtro, text="Per\u00edodo", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE).pack(side="left", padx=(18, 12), pady=12)
+        self.dt_ini = ctk.CTkEntry(filtro, width=110, height=32, font=FONTE_CORPO,
+                                   border_color=COLOR_BORDA, placeholder_text="dd/mm/aaaa")
+        self.dt_ini.pack(side="left", padx=(0, 6), pady=12)
+        ctk.CTkLabel(filtro, text="at\u00e9", font=FONTE_APOIO,
+                     text_color=COLOR_TEXTO_SUAVE).pack(side="left", padx=4)
+        self.dt_fim = ctk.CTkEntry(filtro, width=110, height=32, font=FONTE_CORPO,
+                                   border_color=COLOR_BORDA, placeholder_text="dd/mm/aaaa")
+        self.dt_fim.pack(side="left", padx=(6, 12), pady=12)
+        ctk.CTkButton(filtro, text="Filtrar", font=FONTE_CORPO, width=90, height=32,
+                      fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
+                      command=self.aplicar_filtro).pack(side="left", pady=12)
+        self.botao_secundario(filtro, "Limpar", self.limpar_filtro, 90).pack(
+            side="left", padx=10, pady=12)
 
         atraso = len(df[df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)])
         no_prazo = total - atraso
@@ -2100,7 +2249,9 @@ class AppLogistica(ctk.CTk):
                                   [COLORS_STATUS["Entregue - No Prazo"], COLORS_STATUS["Entregue - Fora do Prazo"], COLORS_STATUS["Em Trânsito - No Prazo"], COLORS_STATUS["Em Trânsito - Fora do Prazo"]], 0, 0)
 
         top5_t = df['Transportadora'].value_counts().head(5)
-        self.criar_grafico_barras(grid, [t[:10]+".." for t in top5_t.index], top5_t.values, "Top 5 Transportadoras (Vol)", COLOR_SIDEBAR, 0, 1)
+        self.criar_grafico_barras(grid, self.rotulos_curtos(top5_t.index),
+                                  top5_t.values, "Top 5 Transportadoras (Vol)",
+                                  COLOR_SIDEBAR, 0, 1)
 
         if 'UF' in df.columns:
             top_uf = df['UF'].value_counts().head(5)
@@ -2127,22 +2278,29 @@ class AppLogistica(ctk.CTk):
             self.criar_placeholder_grafico(grid, "Sem UF", 1, 1)
 
     def create_kpi_card(self, p, t, v, c):
-        card = ctk.CTkFrame(p, fg_color="white", corner_radius=10)
-        ctk.CTkLabel(card, text=v, font=("bold", 28), text_color=c).pack(pady=(10,0))
-        ctk.CTkLabel(card, text=t, text_color="gray").pack(pady=(0,10))
+        """Numero grande, rotulo discreto e um fio colorido no topo.
+
+        A cor passa a ser um acento, nao o fundo: quatro cartoes solidos
+        competiam entre si e nenhum lia como o mais importante.
+        """
+        card = ctk.CTkFrame(p, fg_color=COLOR_CARD, corner_radius=12,
+                            border_width=1, border_color=COLOR_BORDA)
+        ctk.CTkFrame(card, height=3, fg_color=c, corner_radius=2).pack(
+            fill="x", padx=14, pady=(12, 0))
+        ctk.CTkLabel(card, text=v, font=("Segoe UI Semibold", 28),
+                     text_color=COLOR_TEXTO).pack(pady=(10, 0))
+        ctk.CTkLabel(card, text=t, font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE).pack(pady=(0, 14))
         return card
 
     def criar_grafico_barras(self, p, l, v, t, c, r, col, is_sla=False):
-        f = ctk.CTkFrame(p, fg_color="white", corner_radius=10)
+        f = self.cartao_grafico(p)
         f.grid(row=r, column=col, padx=5, pady=5, sticky="nsew")
-        fig = Figure(figsize=(4, 3), dpi=90)
+        fig = Figure(figsize=(4, 3), dpi=90, facecolor=COLOR_CARD)
         ax = fig.add_subplot(111)
+        ax.set_facecolor(COLOR_CARD)
         bars = ax.bar(l, v, color=c, width=0.5)
-        ax.set_title(t, fontsize=9, fontweight="bold", pad=10)
-        ax.spines['top'].set_visible(False)
-        ax.spines['right'].set_visible(False)
-        ax.spines['left'].set_visible(True)
-        ax.get_yaxis().set_visible(True)
+        self.estilo_eixo(ax, t, n_barras=len(l))
         ax.tick_params(labelsize=7)
         fig.subplots_adjust(bottom=0.2)
         
@@ -2155,10 +2313,27 @@ class AppLogistica(ctk.CTk):
             ax.text(bar.get_x()+bar.get_width()/2., height, label, ha='center', va='bottom', fontsize=7, fontweight='bold')
         FigureCanvasTkAgg(fig, master=f).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
 
+    def rotulos_curtos(self, nomes, limite=12):
+        """Encurta sem deixar dois rotulos iguais.
+
+        Cortar em 10 caracteres fazia "TRANSPORTES ALFA" e "TRANSPORTES BETA"
+        virarem o mesmo rotulo, e o matplotlib somava as duas barras numa so.
+        """
+        nomes = [str(n) for n in nomes]
+        tamanho = limite
+        while tamanho < 40:
+            curtos = [n if len(n) <= tamanho else n[:tamanho].rstrip() + ".."
+                      for n in nomes]
+            if len(set(curtos)) == len(curtos):
+                return curtos
+            tamanho += 4
+        return nomes
+
     def criar_placeholder_grafico(self, p, t, r, c):
-        f = ctk.CTkFrame(p, fg_color="white")
+        f = self.cartao_grafico(p)
         f.grid(row=r, column=c, padx=5, pady=5, sticky="nsew")
-        ctk.CTkLabel(f, text=t, text_color="gray").place(relx=0.5, rely=0.5, anchor="center")
+        ctk.CTkLabel(f, text=t, font=FONTE_APOIO,
+                     text_color=COLOR_TEXTO_SUAVE).place(relx=0.5, rely=0.5, anchor="center")
 
     def aplicar_filtro(self):
         try:
@@ -2174,64 +2349,84 @@ class AppLogistica(ctk.CTk):
         self.df_dash = self.df_atual.copy()
         self.show_dashboard()
 
+    COLUNAS_AUDITORIA = (("Transportadora", 2, "w"), ("NF", 1, "center"),
+                         ("O que est\u00e1 divergente", 2, "w"))
+
     def show_auditoria(self):
         self.limpar_main_frame()
         self.lbl_page_title.configure(text="Auditoria de Dados")
-        
+
         self.main_frame.grid_columnconfigure(0, weight=1)
-        self.main_frame.grid_columnconfigure(1, weight=0)
-        self.main_frame.grid_rowconfigure(2, weight=1)
-        
-        header_f = ctk.CTkFrame(self.main_frame, fg_color="transparent")
-        header_f.grid(row=0, column=0, sticky="ew", pady=(0, 20))
-        
-        ctk.CTkLabel(header_f, text="Divergências de Cadastro e Importação", font=("Segoe UI", 20, "bold"), text_color=COLOR_PURPLE).pack()
-        ctk.CTkLabel(header_f, text="Abaixo estão listados os erros que impedem o rastreamento correto.", text_color="gray").pack()
-        
-        ctk.CTkButton(header_f, text="📊 Ver Histórico & Ranking", font=("Segoe UI", 12), width=200, fg_color="#5B2C6F", command=self.abrir_historico_divergencias).pack(pady=10)
-        
+        self.main_frame.grid_rowconfigure(1, weight=1)
+
+        topo = self.barra(self.main_frame)
+        topo.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+
+        texto = ctk.CTkFrame(topo, fg_color="transparent")
+        texto.pack(side="left", padx=18, pady=12, fill="x", expand=True)
+        ctk.CTkLabel(texto, text="Diverg\u00eancias de cadastro e importa\u00e7\u00e3o",
+                     font=FONTE_SECAO, text_color=COLOR_TEXTO, anchor="w").pack(fill="x")
+        ctk.CTkLabel(texto, text="S\u00e3o os erros que impedem o rastreamento correto das notas.",
+                     font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(fill="x")
+
         self.var_ocultar = ctk.BooleanVar(value=True)
-        switch = ctk.CTkSwitch(header_f, text="Ocultar Entregues (Focar apenas Em Trânsito)", variable=self.var_ocultar, command=self.refresh_auditoria_table, progress_color=COLOR_PURPLE, onvalue=True, offvalue=False)
-        switch.pack(pady=5)
-        
+        ctk.CTkSwitch(topo, text="S\u00f3 em tr\u00e2nsito", variable=self.var_ocultar,
+                      font=FONTE_CORPO, text_color=COLOR_TEXTO,
+                      command=self.refresh_auditoria_table,
+                      progress_color=COLOR_SIDEBAR, onvalue=True,
+                      offvalue=False).pack(side="left", padx=18)
+
+        self.botao_secundario(topo, "Hist\u00f3rico e ranking",
+                              self.abrir_historico_divergencias, 170).pack(
+            side="right", padx=18, pady=12)
+
+        self.scroll_audit = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
+        self.scroll_audit.grid(row=1, column=0, sticky="nsew")
+
+        acoes = self.barra(self.main_frame)
+        acoes.grid(row=2, column=0, sticky="ew", pady=(10, 0))
         qtd = len(self.df_auditoria) if self.df_auditoria is not None else 0
         sigla = self.filial_atual.split(" - ")[0]
-        
-        self.btn_env_audit = ctk.CTkButton(self.main_frame, text=f"📧 Enviar Relatório ({qtd} erros) para Time {sigla}", font=("Segoe UI", 14, "bold"), height=50, fg_color=COLOR_PURPLE, hover_color="#7D3C98", command=self.enviar_email_interno)
-        self.btn_env_audit.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 20))
-        
-        self.scroll_audit = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
-        self.scroll_audit.grid(row=2, column=0, sticky="nsew") 
+        self.btn_env_audit = ctk.CTkButton(
+            acoes, text=f"Enviar relat\u00f3rio ({qtd} erros) para o time {sigla}",
+            font=("Segoe UI Semibold", 14), height=40, fg_color=COLOR_SIDEBAR,
+            hover_color=COLOR_BTN_HOVER, command=self.enviar_email_interno)
+        self.btn_env_audit.pack(fill="x", padx=18, pady=14)
+
         self.refresh_auditoria_table()
 
     def refresh_auditoria_table(self):
-        for w in self.scroll_audit.winfo_children(): w.destroy()
-        
+        for w in self.scroll_audit.winfo_children():
+            w.destroy()
+
+        sigla = self.filial_atual.split(" - ")[0]
         if self.df_auditoria is None or self.df_auditoria.empty:
-            ctk.CTkLabel(self.scroll_audit, text="Sem divergências.").pack()
+            self.aviso_vazio(self.scroll_audit, "Nenhuma diverg\u00eancia",
+                             "Os dados da \u00faltima planilha importada est\u00e3o consistentes.")
+            self.btn_env_audit.configure(state="disabled", text="Nada a reportar")
             return
-            
+
         df_show = self.df_auditoria.copy()
         if self.var_ocultar.get():
-            df_show = df_show[~df_show['Situação'].astype(str).str.contains("Entregue", case=False, na=False)]
+            df_show = df_show[~df_show[COLUNA_SITUACAO].astype(str).str.contains(
+                "Entregue", case=False, na=False)]
 
-        h = ctk.CTkFrame(self.scroll_audit, fg_color=COLOR_PURPLE, height=40)
-        h.pack(fill="x", pady=2)
-        h.grid_columnconfigure(0, weight=1, uniform="aud")
-        h.grid_columnconfigure(1, weight=1, uniform="aud")
-        ctk.CTkLabel(h, text="Transportadora", text_color="white", font=("Segoe UI", 12, "bold"), anchor="w").grid(row=0, column=0, sticky="ew", padx=12, pady=8)
-        ctk.CTkLabel(h, text="Problema", text_color="white", font=("Segoe UI", 12, "bold"), anchor="e").grid(row=0, column=1, sticky="ew", padx=12, pady=8)
+        if df_show.empty:
+            self.aviso_vazio(self.scroll_audit, "Nada em tr\u00e2nsito com diverg\u00eancia",
+                             "Desligue o filtro acima para ver tamb\u00e9m o que j\u00e1 foi entregue.")
+            self.btn_env_audit.configure(state="disabled", text="Nada a reportar")
+            return
 
+        quadro = self.moldura_tabela(self.scroll_audit)
+        self.cabecalho_tabela(quadro, self.COLUNAS_AUDITORIA)
         for _, r in df_show.iterrows():
-            row = ctk.CTkFrame(self.scroll_audit, fg_color="#F4ECF7", height=40)
-            row.pack(fill="x", pady=2)
-            row.grid_columnconfigure(0, weight=1, uniform="aud")
-            row.grid_columnconfigure(1, weight=1, uniform="aud")
-            ctk.CTkLabel(row, text=f"{r['Transportadora']} (NF: {r['NF']})", text_color="#333", anchor="w", wraplength=420).grid(row=0, column=0, sticky="ew", padx=12, pady=6)
-            ctk.CTkLabel(row, text=r['Divergencias'], text_color=COLOR_ERROR, font=("Segoe UI", 11, "bold"), anchor="e", wraplength=420).grid(row=0, column=1, sticky="ew", padx=12, pady=6)
-        
-        sigla = self.filial_atual.split(" - ")[0]
-        self.btn_env_audit.configure(text=f"📧 Enviar Relatório ({len(df_show)} erros) para Time {sigla}")
+            self.linha_tabela(quadro, self.COLUNAS_AUDITORIA,
+                              [r['Transportadora'], r['NF'], r['Divergencias']],
+                              cores={2: COLOR_ERROR}, quebra=360)
+
+        self.btn_env_audit.configure(
+            state="normal",
+            text=f"Enviar relat\u00f3rio ({len(df_show)} erros) para o time {sigla}")
 
     def enviar_email_interno(self):
         if self.df_auditoria is None: return
@@ -2266,13 +2461,20 @@ class AppLogistica(ctk.CTk):
         top = Toplevel(self)
         top.title("Análise Histórica de Divergências")
         top.minsize(720, 500)
-        top.configure(bg="#F0F2F5")
+        top.configure(bg=COLOR_BG_MAIN)
         self._centralizar_modal(top, 920, 620)
         top.transient(self)
         
         df_hist = pd.DataFrame(self.historico_auditoria)
         
-        tabview = ctk.CTkTabview(top)
+        tabview = ctk.CTkTabview(
+            top, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDA,
+            segmented_button_fg_color="#5B6B86",
+            segmented_button_selected_color=COLOR_SIDEBAR,
+            segmented_button_selected_hover_color=COLOR_BTN_HOVER,
+            segmented_button_unselected_color="#5B6B86",
+            segmented_button_unselected_hover_color="#4A5873",
+            text_color="#FFFFFF")
         tabview.pack(fill="both", expand=True, padx=20, pady=20)
         tabview.add("Evolução (Atual)")
         tabview.add("Ranking Geral")
@@ -2282,109 +2484,131 @@ class AppLogistica(ctk.CTk):
             df_filial['data_dt'] = parse_datas(df_filial['data'])
             df_filial = df_filial.sort_values('data_dt')
             
-            fig1 = Figure(figsize=(8, 5), dpi=100)
+            fig1 = Figure(figsize=(8, 5), dpi=100, facecolor=COLOR_CARD)
             ax1 = fig1.add_subplot(111)
-            ax1.plot(df_filial['data'], df_filial['qtd_erros'], marker='o', color=COLOR_PURPLE, linewidth=2)
-            ax1.set_title(f"Evolução de Erros - {self.filial_atual}")
-            ax1.grid(True, linestyle='--', alpha=0.6)
+            ax1.set_facecolor(COLOR_CARD)
+            ax1.plot(df_filial['data'], df_filial['qtd_erros'], marker='o',
+                     color=COLOR_SIDEBAR, linewidth=2)
+            self.estilo_eixo(ax1, f"Evolução de erros - {self.filial_atual}")
             fig1.tight_layout()
             
             FigureCanvasTkAgg(fig1, master=tabview.tab("Evolução (Atual)")).get_tk_widget().pack(fill="both", expand=True)
         else:
-            ctk.CTkLabel(tabview.tab("Evolução (Atual)"), text=f"Sem dados históricos para {self.filial_atual}").pack(pady=50)
+            self.aviso_vazio(tabview.tab("Evolução (Atual)"),
+                             f"Sem histórico para {self.filial_atual}",
+                             "O histórico começa na primeira importação com divergências.")
 
         ranking = df_hist.groupby('filial')['qtd_erros'].sum().sort_values(ascending=True)
         
         fig2 = Figure(figsize=(8, 5), dpi=100)
         ax2 = fig2.add_subplot(111)
         bars = ax2.barh(ranking.index, ranking.values, color=COLOR_SIDEBAR)
-        ax2.set_title("Ranking Acumulado de Divergências")
+        self.estilo_eixo(ax2, "Ranking acumulado de divergências")
+        ax2.grid(axis="y", visible=False)
+        ax2.grid(axis="x", color=COLOR_BORDA, linewidth=0.8)
         
         for bar in bars:
             width = bar.get_width()
-            ax2.text(width + 0.5, bar.get_y() + bar.get_height()/2, f'{int(width)}', va='center')
+            ax2.text(width + 0.5, bar.get_y() + bar.get_height()/2, f'{int(width)}',
+                     va='center', fontsize=8, color=COLOR_TEXTO)
         
         fig2.tight_layout()
         FigureCanvasTkAgg(fig2, master=tabview.tab("Ranking Geral")).get_tk_widget().pack(fill="both", expand=True)
 
     def show_cadastro(self):
         self.limpar_main_frame()
-        self.lbl_page_title.configure(text="Gestão de Contatos")
+        self.lbl_page_title.configure(text="Gest\u00e3o de Contatos")
         self.sincronizar_contatos_e_historico()
-        
-        self.main_frame.grid_columnconfigure(0, weight=1, minsize=280)
-        self.main_frame.grid_columnconfigure(1, weight=2)
+
+        # A lista nao ganha nada em ficar mais larga; a area de edicao sim.
+        self.main_frame.grid_columnconfigure(0, weight=0, minsize=320)
+        self.main_frame.grid_columnconfigure(1, weight=1)
         self.main_frame.grid_rowconfigure(0, weight=1)
-        
-        # Frame Esquerda (Busca e Lista)
-        f_left = ctk.CTkFrame(self.main_frame, fg_color="white")
-        f_left.grid(row=0, column=0, sticky="nsew", padx=(0,10))
-        
-        # Campo de Busca
+
+        # --- coluna da esquerda: achar a transportadora ---
+        f_left = ctk.CTkFrame(self.main_frame, fg_color=COLOR_CARD, corner_radius=12,
+                              border_width=1, border_color=COLOR_BORDA)
+        f_left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+
         self.var_busca_transp.set("")
-        search_bar = ctk.CTkEntry(f_left, placeholder_text="🔍 Buscar Transportadora...", textvariable=self.var_busca_transp, height=34)
-        search_bar.pack(fill="x", padx=10, pady=10)
-        search_bar.bind("<KeyRelease>", self.filtrar_lista_transp)
+        ctk.CTkLabel(f_left, text="Buscar transportadora", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(
+            fill="x", padx=16, pady=(14, 4))
+        busca = ctk.CTkEntry(f_left, textvariable=self.var_busca_transp, height=36,
+                             font=FONTE_CORPO, border_color=COLOR_BORDA)
+        busca.pack(fill="x", padx=14, pady=(0, 8))
+        busca.bind("<KeyRelease>", self.filtrar_lista_transp)
 
         # Importacao em massa dos contatos a partir da planilha por unidade.
-        ctk.CTkButton(
-            f_left,
-            text="📥  Importar planilha por unidade",
-            command=self.acao_importar_planilha_contatos,
-            fg_color=COLOR_INFO,
-            hover_color=COLOR_SIDEBAR,
-            height=34,
-        ).pack(fill="x", padx=10, pady=(0, 8))
+        self.botao_secundario(f_left, "Importar planilha por unidade",
+                              self.acao_importar_planilha_contatos).pack(
+            fill="x", padx=14, pady=(0, 10))
+
+        ctk.CTkFrame(f_left, height=1, fg_color=COLOR_BORDA).pack(fill="x")
 
         self.scroll_cad = ctk.CTkScrollableFrame(f_left, fg_color="transparent")
-        self.scroll_cad.pack(fill="both", expand=True)
-        
-        # Frame Direita (Edição com scroll para telas menores)
+        self.scroll_cad.pack(fill="both", expand=True, padx=6, pady=6)
+
+        # --- coluna da direita: editar o contato ---
         f_edit = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
         f_edit.grid(row=0, column=1, sticky="nsew")
-        
-        # Edição Transportadora
-        c_tr = ctk.CTkFrame(f_edit, fg_color="white")
-        c_tr.pack(fill="x", pady=(0,15))
-        ctk.CTkLabel(c_tr, text="Editar Transportadora", font=("Segoe UI", 14, "bold"), text_color=COLOR_SIDEBAR).pack(pady=(12, 4))
-        self.lbl_sel_transp = ctk.CTkLabel(c_tr, text="Selecione na lista...", text_color="gray", font=("Arial", 15, "bold"), wraplength=480)
-        self.lbl_sel_transp.pack(pady=4, padx=16)
-        
+
+        c_tr = self.cartao(f_edit, None, "Contato da transportadora",
+                           "Para onde vai a cobran\u00e7a de cada transportador.")
+        self.lbl_sel_transp = ctk.CTkLabel(
+            c_tr, text="Selecione na lista ao lado...", font=FONTE_SECAO,
+            text_color=COLOR_TEXTO_SUAVE, anchor="w", wraplength=480)
+        self.lbl_sel_transp.pack(fill="x", pady=(0, 12))
+
         # Escopo do contato. Sem isto, editar uma transportadora que ja tem
         # contato de unidade gravaria no cadastro global e a alteracao seria
         # silenciosamente ignorada no disparo, que consulta a unidade primeiro.
-        ctk.CTkLabel(c_tr, text="Contato de:", font=("Arial", 11), text_color="gray").pack(anchor="w", padx=20)
+        ctk.CTkLabel(c_tr, text="Vale para", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(fill="x")
         self.var_escopo_transp.set(ESCOPO_GLOBAL)
-        ctk.CTkOptionMenu(
-            c_tr,
-            variable=self.var_escopo_transp,
-            values=[ESCOPO_GLOBAL] + SIGLAS_TIMES,
-            command=self.trocar_escopo_transp,
-            height=32,
-        ).pack(fill="x", padx=20, pady=(0, 6))
+        ctk.CTkOptionMenu(c_tr, variable=self.var_escopo_transp,
+                          values=[ESCOPO_GLOBAL] + SIGLAS_TIMES,
+                          command=self.trocar_escopo_transp, height=34,
+                          font=FONTE_CORPO, fg_color="#44546F",
+                          button_color="#374661").pack(fill="x", pady=(4, 6))
 
         self.lbl_escopo_info = ctk.CTkLabel(
-            c_tr, text="", font=("Arial", 11), text_color="gray", wraplength=480, justify="left"
-        )
-        self.lbl_escopo_info.pack(anchor="w", padx=20, pady=(0, 4))
+            c_tr, text="", font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+            wraplength=520, justify="left", anchor="w")
+        self.lbl_escopo_info.pack(fill="x", pady=(0, 8))
 
-        ctk.CTkLabel(c_tr, text="E-mails (separe por ; )", font=("Arial", 11), text_color="gray").pack(anchor="w", padx=20)
-        self.txt_email_transp = ctk.CTkTextbox(c_tr, height=95)
-        self.txt_email_transp.pack(fill="x", padx=20, pady=5)
-        ctk.CTkButton(c_tr, text="Salvar Alterações", command=self.salvar_contato_transp, height=38).pack(pady=12)
+        ctk.CTkLabel(c_tr, text="E-mails, separados por ponto e v\u00edrgula",
+                     font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
+                     anchor="w").pack(fill="x")
+        self.txt_email_transp = ctk.CTkTextbox(
+            c_tr, height=95, font=FONTE_CORPO, fg_color=COLOR_SUPERFICIE,
+            text_color=COLOR_TEXTO, border_width=1, border_color=COLOR_BORDA)
+        self.txt_email_transp.pack(fill="x", pady=(4, 12))
+        ctk.CTkButton(c_tr, text="Salvar contato", font=FONTE_CORPO, height=38,
+                      fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
+                      command=self.salvar_contato_transp).pack(fill="x")
 
-        # Edição Times
-        c_tm = ctk.CTkFrame(f_edit, fg_color="white")
-        c_tm.pack(fill="x")
-        ctk.CTkLabel(c_tm, text="Times (Cópia)", font=("Segoe UI", 14, "bold"), text_color=COLOR_SIDEBAR).pack(pady=(12, 4))
-        self.opt_filial_edit = ctk.CTkOptionMenu(c_tm, values=list(self.config_times.keys()), command=self.carregar_emails_time)
-        self.opt_filial_edit.pack(pady=5)
-        
-        ctk.CTkLabel(c_tm, text="E-mails do Time (separe por ; )", font=("Arial", 11), text_color="gray").pack(anchor="w", padx=20)
-        self.txt_email_time = ctk.CTkTextbox(c_tm, height=95)
-        self.txt_email_time.pack(fill="x", padx=20, pady=5)
-        ctk.CTkButton(c_tm, text="Salvar Time", fg_color=COLOR_SUCCESS, command=self.salvar_contato_time, height=38).pack(pady=12)
-        
+        c_tm = self.cartao(f_edit, None, "Time da filial, em c\u00f3pia",
+                           "Quem da FOTUS entra em c\u00f3pia nos disparos daquela filial.")
+        ctk.CTkLabel(c_tm, text="Filial", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(fill="x")
+        self.opt_filial_edit = ctk.CTkOptionMenu(
+            c_tm, values=list(self.config_times.keys()),
+            command=self.carregar_emails_time, height=34, font=FONTE_CORPO,
+            fg_color="#44546F", button_color="#374661")
+        self.opt_filial_edit.pack(fill="x", pady=(4, 10))
+
+        ctk.CTkLabel(c_tm, text="E-mails do time, separados por ponto e v\u00edrgula",
+                     font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
+                     anchor="w").pack(fill="x")
+        self.txt_email_time = ctk.CTkTextbox(
+            c_tm, height=95, font=FONTE_CORPO, fg_color=COLOR_SUPERFICIE,
+            text_color=COLOR_TEXTO, border_width=1, border_color=COLOR_BORDA)
+        self.txt_email_time.pack(fill="x", pady=(4, 12))
+        ctk.CTkButton(c_tm, text="Salvar time", font=FONTE_CORPO, height=38,
+                      fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
+                      command=self.salvar_contato_time).pack(fill="x")
+
         self.render_lista_lateral()
         self.carregar_emails_time(self.opt_filial_edit.get())
 
@@ -2393,19 +2617,30 @@ class AppLogistica(ctk.CTk):
         self.render_lista_lateral(termo)
 
     def render_lista_lateral(self, filtro=""):
-        for w in self.scroll_cad.winfo_children(): w.destroy()
-        transps = sorted(self.dados_transportadoras.keys())
-        count = 0
-        for t in transps:
-            if filtro in t.lower():
-                btn = ctk.CTkButton(self.scroll_cad, text=f" {t[:30]}", fg_color="transparent", text_color="#333", anchor="w", hover_color="#E0E0E0", command=lambda x=t: self.selecionar_transp(x))
-                btn.pack(fill="x", pady=1)
-                count += 1
-        if count == 0:
-            ctk.CTkLabel(self.scroll_cad, text="Nenhum resultado.", text_color="gray").pack(pady=10)
+        for w in self.scroll_cad.winfo_children():
+            w.destroy()
+        selecionada = getattr(self, "transp_selecionada", None)
+        achou = 0
+        for t in sorted(self.dados_transportadoras.keys()):
+            if filtro not in t.lower():
+                continue
+            marcada = t == selecionada
+            ctk.CTkButton(
+                self.scroll_cad, text=f"  {t[:34]}", font=FONTE_CORPO, height=32,
+                anchor="w", corner_radius=8,
+                fg_color=COLOR_SUPERFICIE if marcada else "transparent",
+                text_color=COLOR_SIDEBAR if marcada else COLOR_TEXTO,
+                hover_color=COLOR_SUPERFICIE,
+                command=lambda x=t: self.selecionar_transp(x)).pack(fill="x", pady=1)
+            achou += 1
+        if achou == 0:
+            ctk.CTkLabel(self.scroll_cad, text="Nenhum resultado.", font=FONTE_APOIO,
+                         text_color=COLOR_TEXTO_SUAVE).pack(pady=14)
 
     def selecionar_transp(self, nome):
-        self.lbl_sel_transp.configure(text=nome, text_color=COLOR_SIDEBAR)
+        self.transp_selecionada = nome
+        self.lbl_sel_transp.configure(text=nome, text_color=COLOR_TEXTO)
+        self.render_lista_lateral(self.var_busca_transp.get().lower())
         self.carregar_emails_transp()
 
     def trocar_escopo_transp(self, _valor=None):
@@ -2459,7 +2694,7 @@ class AppLogistica(ctk.CTk):
         elif escopo == ESCOPO_GLOBAL:
             self.lbl_escopo_info.configure(
                 text="Usado em todas as filiais que n\u00e3o tiverem contato pr\u00f3prio.",
-                text_color="gray",
+                text_color=COLOR_TEXTO_SUAVE,
             )
         else:
             marca = " (j\u00e1 cadastrada)" if escopo in com_contato else " (ainda sem contato)"
@@ -2692,222 +2927,296 @@ class AppLogistica(ctk.CTk):
         else:
             messagebox.showinfo("Sucesso", "Time Salvo localmente!")
 
+    COLUNAS_HISTORICO = (("Data", 1, "w"), ("Transportadora", 3, "w"),
+                         ("Notas", 1, "center"))
+
     def show_sla(self):
         self.limpar_main_frame()
         self.lbl_page_title.configure(text="SLA Detalhado")
-        
-        if self.df_dash is None: 
-            ctk.CTkLabel(self.main_frame, text="Sem dados.").pack(pady=50)
+
+        if self.df_dash is None:
+            self.aviso_vazio(self.main_frame, "Sem dados para exibir",
+                             "Importe o tracking no Painel de Disparo.")
             return
-        
-        self.main_frame.grid_columnconfigure(0, weight=1)
-        self.main_frame.grid_columnconfigure(1, weight=3)
+
+        self.main_frame.grid_columnconfigure(0, weight=0, minsize=280)
+        self.main_frame.grid_columnconfigure(1, weight=1)
         self.main_frame.grid_rowconfigure(0, weight=1)
-        
-        f_list = ctk.CTkFrame(self.main_frame, fg_color="white")
-        f_list.grid(row=0, column=0, sticky="nsew", padx=(0,10))
-        
-        scroll = ctk.CTkScrollableFrame(f_list, fg_color="transparent")
-        scroll.pack(fill="both", expand=True)
-        
-        ctk.CTkButton(scroll, text="GERAL", fg_color=COLOR_SIDEBAR, command=lambda: self.upd_sla(self.df_dash, "Geral")).pack(fill="x", pady=2)
-        
-        for t in sorted(self.df_dash['Transportadora'].unique()): 
-            ctk.CTkButton(scroll, text=f"{t[:20]}", fg_color="white", text_color="#333", border_width=1, command=lambda x=t: self.upd_sla(self.df_dash[self.df_dash['Transportadora']==x], x)).pack(fill="x", pady=2)
-        
+
+        f_list = ctk.CTkFrame(self.main_frame, fg_color=COLOR_CARD, corner_radius=12,
+                              border_width=1, border_color=COLOR_BORDA)
+        f_list.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        ctk.CTkLabel(f_list, text="Transportadora", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(
+            fill="x", padx=16, pady=(14, 8))
+
+        self.scroll_sla = ctk.CTkScrollableFrame(f_list, fg_color="transparent")
+        self.scroll_sla.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+
         self.f_chart = ctk.CTkFrame(self.main_frame, fg_color="transparent")
         self.f_chart.grid(row=0, column=1, sticky="nsew")
-        
+
+        self.render_lista_sla("Geral")
         self.upd_sla(self.df_dash, "Geral")
 
-    def upd_sla(self, df, t):
-        for w in self.f_chart.winfo_children(): 
+    def render_lista_sla(self, selecionada):
+        """Lista de transportadoras do SLA, com a atual destacada."""
+        for w in self.scroll_sla.winfo_children():
             w.destroy()
-            
-        ctk.CTkLabel(self.f_chart, text=t, font=("bold", 20), text_color=COLOR_SIDEBAR).pack(pady=10)
-        
-        s = df['Situação'].astype(str).str.lower()
-        
-        # 4 Pilares Restaurados
+
+        def item(texto, nome, df):
+            marcada = nome == selecionada
+            ctk.CTkButton(
+                self.scroll_sla, text=f"  {texto}", font=FONTE_CORPO, height=32,
+                anchor="w", corner_radius=8,
+                fg_color=COLOR_SUPERFICIE if marcada else "transparent",
+                text_color=COLOR_SIDEBAR if marcada else COLOR_TEXTO,
+                hover_color=COLOR_SUPERFICIE,
+                command=lambda: (self.render_lista_sla(nome), self.upd_sla(df, nome))
+            ).pack(fill="x", pady=1)
+
+        item("Geral (todas)", "Geral", self.df_dash)
+        for t in sorted(self.df_dash['Transportadora'].unique()):
+            item(str(t)[:26], t, self.df_dash[self.df_dash['Transportadora'] == t])
+
+    def upd_sla(self, df, t):
+        for w in self.f_chart.winfo_children():
+            w.destroy()
+
+        s = df[COLUNA_SITUACAO].astype(str).str.lower()
+
+        # Os quatro pilares: entregue e em transito, dentro e fora do prazo.
         v_ent_ok = len(df[s.str.contains("entreg") & s.str.contains("no prazo")])
         v_ent_nok = len(df[s.str.contains("entreg") & s.str.contains("fora do prazo")])
-        v_tra_ok = len(df[s.str.contains("trânsito") & s.str.contains("no prazo")])
-        v_tra_nok = len(df[s.str.contains("trânsito") & s.str.contains("fora do prazo")])
-
-        f = ctk.CTkFrame(self.f_chart, fg_color="white", corner_radius=10)
-        f.pack(fill="both", expand=True)
-        
-        fig = Figure(figsize=(6, 4), dpi=90)
-        ax = fig.add_subplot(111)
-        
-        bars = ax.bar(['Entr\n(OK)', 'Entr\n(Nok)', 'Trans\n(OK)', 'Trans\n(Nok)'], 
-                      [v_ent_ok, v_ent_nok, v_tra_ok, v_tra_nok], 
-                      color=[COLOR_SUCCESS, COLOR_ERROR, COLOR_SIDEBAR, COLOR_ACCENT])
-        
-        ax.spines['top'].set_visible(False)
-        ax.spines['right'].set_visible(False)
-        fig.tight_layout()
-        
+        v_tra_ok = len(df[s.str.contains("tr\u00e2nsito") & s.str.contains("no prazo")])
+        v_tra_nok = len(df[s.str.contains("tr\u00e2nsito") & s.str.contains("fora do prazo")])
         total = v_ent_ok + v_ent_nok + v_tra_ok + v_tra_nok
-        for b in bars: 
+
+        cabecalho = ctk.CTkFrame(self.f_chart, fg_color="transparent")
+        cabecalho.pack(fill="x", pady=(0, 10))
+        ctk.CTkLabel(cabecalho, text=t, font=FONTE_TITULO, text_color=COLOR_TEXTO,
+                     anchor="w").pack(side="left")
+        ctk.CTkLabel(cabecalho, text=f"{total} notas", font=FONTE_APOIO,
+                     text_color=COLOR_TEXTO_SUAVE).pack(side="right")
+
+        f = self.cartao_grafico(self.f_chart)
+        f.configure(height=430)
+        f.pack(fill="x")
+        # Sem travar a altura, a figura esticava ate o rodape e as barras
+        # viravam um paredao de cor.
+        f.pack_propagate(False)
+
+        fig = Figure(figsize=(6, 4), dpi=90, facecolor=COLOR_CARD)
+        ax = fig.add_subplot(111)
+        ax.set_facecolor(COLOR_CARD)
+        bars = ax.bar(['Entregue\nno prazo', 'Entregue\nfora do prazo',
+                       'Em tr\u00e2nsito\nno prazo', 'Em tr\u00e2nsito\nfora do prazo'],
+                      [v_ent_ok, v_ent_nok, v_tra_ok, v_tra_nok],
+                      width=0.5,
+                      color=[COLORS_STATUS["Entregue - No Prazo"],
+                             COLORS_STATUS["Entregue - Fora do Prazo"],
+                             COLORS_STATUS["Em Tr\u00e2nsito - No Prazo"],
+                             COLORS_STATUS["Em Tr\u00e2nsito - Fora do Prazo"]])
+        self.estilo_eixo(ax)
+        fig.tight_layout()
+
+        for b in bars:
             h = b.get_height()
-            pct = (h/total*100) if total > 0 else 0
-            ax.text(b.get_x()+b.get_width()/2., h, f'{int(h)}\n({pct:.1f}%)', ha='center', va='bottom')
-            
-        FigureCanvasTkAgg(fig, master=f).get_tk_widget().pack(fill="both", expand=True, padx=20, pady=20)
+            pct = (h / total * 100) if total > 0 else 0
+            ax.text(b.get_x() + b.get_width() / 2., h, f'{int(h)}\n({pct:.1f}%)',
+                    ha='center', va='bottom', fontsize=8, fontweight='bold',
+                    color=COLOR_TEXTO)
+
+        FigureCanvasTkAgg(fig, master=f).get_tk_widget().pack(
+            fill="both", expand=True, padx=16, pady=16)
 
     def show_historico(self):
         self.limpar_main_frame()
-        self.lbl_page_title.configure(text="Histórico")
+        self.lbl_page_title.configure(text="Hist\u00f3rico de Envios")
         self.sincronizar_contatos_e_historico()
-        
+
+        if not self.historico_envios:
+            self.aviso_vazio(self.main_frame, "Nenhum disparo registrado",
+                             "O hist\u00f3rico come\u00e7a a ser gravado no primeiro envio.")
+            return
+
         scroll = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
         scroll.pack(fill="both", expand=True)
-        
-        if not self.historico_envios: 
-            ctk.CTkLabel(scroll, text="Vazio.").pack(pady=20)
-            return
-        
+
+        quadro = self.moldura_tabela(scroll)
+        self.cabecalho_tabela(quadro, self.COLUNAS_HISTORICO)
         for ev in self.historico_envios:
-            row = ctk.CTkFrame(scroll, fg_color="white", height=50)
-            row.pack(fill="x", pady=5)
-            ctk.CTkLabel(row, text="📤", font=("Arial", 20)).pack(side="left", padx=15)
-            ctk.CTkLabel(row, text=f"{ev['data']} - {ev['transportadora']}", font=("bold", 12)).pack(side="left")
-            ctk.CTkLabel(row, text=f"{ev['qtd_notas']} Envios", text_color=COLOR_SUCCESS).pack(side="right", padx=20)
+            self.linha_tabela(quadro, self.COLUNAS_HISTORICO,
+                              [ev['data'], ev['transportadora'], ev['qtd_notas']],
+                              cores={2: COLOR_SUCCESS}, destaque=(2,))
+
+    COLUNAS_TRACKING = (
+        ("Transportadora", "Nome da transportadora, usado para agrupar os e-mails."),
+        (COLUNA_SITUACAO, "Status da entrega (ex.: Entregue - No Prazo, Em Tr\u00e2nsito)."),
+        ("Prev. entrega", "Data prevista da entrega."),
+        ("Remetente", "Nome ou CNPJ da filial; \u00e9 por ele que a filial \u00e9 identificada."),
+        ("Destino", "Cidade e estado de destino, usados para separar UFs."),
+        ("NF", "N\u00famero da nota fiscal."),
+        ("Dt. emi. (ou Emiss\u00e3o NF)", "Data de emiss\u00e3o da nota fiscal."),
+    )
+
+    COLUNAS_XML = (
+        ("NF", "N\u00famero da nota fiscal pendente."),
+        ("Pedido", "N\u00famero do pedido."),
+        ("Remetente", "Nome e CNPJ do remetente."),
+        ("Destinat\u00e1rio", "Nome e CNPJ do destinat\u00e1rio."),
+        ("Tomador", "Nome e CNPJ do tomador."),
+        ("Transportador", "Nome da transportadora que vai receber a cobran\u00e7a."),
+        ("Origem", "Local de origem (ex.: Viana/ES)."),
+        ("Destino", "Local de destino."),
+        ("Valor total (R$)", "Valor total da nota."),
+        ("Peso (KG)", "Peso da mercadoria."),
+        ("Qtd Vol (UN)", "Quantidade de volumes."),
+        ("Emiss\u00e3o", "Data de emiss\u00e3o da nota fiscal."),
+    )
+
+    def _lista_colunas(self, master, colunas):
+        """Nome da coluna e o que ela significa, lado a lado."""
+        grade = ctk.CTkFrame(master, fg_color="transparent")
+        grade.pack(fill="x")
+        grade.grid_columnconfigure(0, weight=0, minsize=190)
+        grade.grid_columnconfigure(1, weight=1)
+        for i, (nome, desc) in enumerate(colunas):
+            ctk.CTkLabel(grade, text=nome, font=FONTE_ROTULO, text_color=COLOR_TEXTO,
+                         anchor="w").grid(row=i, column=0, sticky="w", pady=3)
+            ctk.CTkLabel(grade, text=desc, font=FONTE_APOIO,
+                         text_color=COLOR_TEXTO_SUAVE, anchor="w",
+                         justify="left", wraplength=520).grid(
+                row=i, column=1, sticky="ew", pady=3)
 
     def show_modelos(self):
         self.limpar_main_frame()
-        self.lbl_page_title.configure(text="Modelos de Importação")
-        
-        scroll = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
-        scroll.pack(fill="both", expand=True, padx=20, pady=10)
-        
-        # Tracking
-        card1 = ctk.CTkFrame(scroll, fg_color="white", corner_radius=10)
-        card1.pack(fill="x", pady=10)
-        ctk.CTkLabel(card1, text="1. Planilha Principal (Tracking e Dashboards)", font=("Segoe UI", 18, "bold"), text_color=COLOR_SIDEBAR).pack(anchor="w", padx=20, pady=(20, 5))
-        ctk.CTkLabel(card1, text="Para que os painéis de envio e relatórios funcionem corretamente, sua planilha precisa conter as colunas abaixo:", justify="left", font=("Segoe UI", 12)).pack(anchor="w", padx=20, pady=(0, 10))
-        
-        colunas_trk = [
-            ("Transportadora", "Nome da transportadora para agrupamento de e-mails."),
-            ("Situação", "Status da entrega (ex: Entregue - No Prazo, Trânsito)."),
-            ("Prev. entrega", "Data prevista para a entrega (formato de data)."),
-            ("Remetente", "Nome ou CNPJ da filial (usado para identificar a filial do remetente automaticamente)."),
-            ("Destino", "Cidade/Estado de destino (usado para separar UFs no dashboard)."),
-            ("NF", "Número da Nota Fiscal."),
-            ("Dt. emi. (ou Emissão NF)", "Data de emissão da nota fiscal.")
-        ]
-        for col, desc in colunas_trk:
-            ctk.CTkLabel(card1, text=f"• {col}:", font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=40)
-            ctk.CTkLabel(card1, text=f"  {desc}", font=("Segoe UI", 12), text_color="#555").pack(anchor="w", padx=40, pady=(0, 5))
-        ctk.CTkLabel(card1, text="").pack(pady=5)
+        self.lbl_page_title.configure(text="Modelos de Importa\u00e7\u00e3o")
 
-        # XML
-        card2 = ctk.CTkFrame(scroll, fg_color="white", corner_radius=10)
-        card2.pack(fill="x", pady=10)
-        ctk.CTkLabel(card2, text="2. Planilha de Cobrança XML (CTE)", font=("Segoe UI", 18, "bold"), text_color=COLOR_SIDEBAR).pack(anchor="w", padx=20, pady=(20, 5))
-        ctk.CTkLabel(card2, text="Para o disparo automático de cobrança de arquivos XML, a planilha deve ter as seguintes colunas:", justify="left", font=("Segoe UI", 12)).pack(anchor="w", padx=20, pady=(0, 10))
-        
-        colunas_xml = [
-            ("NF", "Número da nota fiscal pendente."),
-            ("Pedido", "Número do pedido."),
-            ("Remetente", "Nome e CNPJ do remetente."),
-            ("Destinatário", "Nome e CNPJ do destinatário."),
-            ("Tomador", "Nome e CNPJ do tomador."),
-            ("Transportador", "Nome da transportadora para onde a cobrança será enviada."),
-            ("Origem", "Local de origem (ex: Viana/ES)."),
-            ("Destino", "Local de destino."),
-            ("Valor total (R$)", "Valor total da nota."),
-            ("Peso (KG)", "Peso da mercadoria."),
-            ("Qtd Vol (UN)", "Quantidade de volumes."),
-            ("Emissão", "Data de emissão da nota fiscal.")
-        ]
-        for col, desc in colunas_xml:
-            ctk.CTkLabel(card2, text=f"• {col}:", font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=40)
-            ctk.CTkLabel(card2, text=f"  {desc}", font=("Segoe UI", 12), text_color="#555").pack(anchor="w", padx=40, pady=(0, 5))
-        ctk.CTkLabel(card2, text="").pack(pady=5)
+        scroll = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=(0, 4))
+
+        c1 = self.cartao(scroll, 1, "Planilha principal (tracking e dashboards)",
+                         "Sem estas colunas, os pain\u00e9is de envio e os relat\u00f3rios n\u00e3o fecham.")
+        self._lista_colunas(c1, self.COLUNAS_TRACKING)
+
+        c2 = self.cartao(scroll, 2, "Planilha de cobran\u00e7a de XML (CTE)",
+                         "Usada s\u00f3 na tela de Cobran\u00e7a XML CTE.")
+        self._lista_colunas(c2, self.COLUNAS_XML)
 
     # --- TELA: COBRANÇA XML CTE ---
+    def painel_log(self, master, linha):
+        """Area de log padrao, identica nas telas que disparam e-mail."""
+        quadro = ctk.CTkFrame(master, fg_color=COLOR_CARD, corner_radius=12,
+                              border_width=1, border_color=COLOR_BORDA)
+        quadro.grid(row=linha, column=0, sticky="ew", pady=(4, 0))
+        ctk.CTkLabel(quadro, text="Log de operações", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(
+            fill="x", padx=18, pady=(10, 3))
+        caixa = ctk.CTkTextbox(quadro, height=96, fg_color=COLOR_SUPERFICIE,
+                               text_color=COLOR_TEXTO, font=FONTE_MONO,
+                               border_width=0)
+        caixa.pack(fill="x", padx=18, pady=(0, 12))
+        caixa.configure(state="disabled")
+        return caixa
+
     def show_painel_xml(self):
         self.limpar_main_frame()
         self.lbl_page_title.configure(text="Cobrança de Arquivos XML CTE")
-        
+
         self.main_frame.grid_columnconfigure(0, weight=1)
-        self.main_frame.grid_columnconfigure(1, weight=0)
         self.main_frame.grid_rowconfigure(0, weight=1)
         self.main_frame.grid_rowconfigure(1, weight=0)
-        
-        card = ctk.CTkFrame(self.main_frame, fg_color="white", corner_radius=20)
-        card.grid(row=0, column=0, sticky="nsew")
-        
-        card.grid_rowconfigure(0, weight=1)
-        card.grid_rowconfigure(1, weight=0)
-        card.grid_columnconfigure(0, weight=1)
 
-        center = ctk.CTkScrollableFrame(card, fg_color="transparent")
-        center.grid(row=0, column=0, sticky="nsew", padx=10, pady=(10, 0))
-        
-        wrapper = ctk.CTkFrame(center, fg_color="transparent")
-        wrapper.pack(expand=True, pady=15)
+        passos = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
+        passos.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
 
-        ctk.CTkLabel(wrapper, text="Processar Pendências de XML CTE", font=("Segoe UI", 26, "bold"), text_color=COLOR_SIDEBAR).pack(pady=(0, 4))
-        ctk.CTkLabel(wrapper, text="Importe a planilha de pendências para gerar cobranças direcionadas.", font=("Segoe UI", 13), text_color="gray").pack(pady=(0, 16))
+        # --- 1. planilha ---
+        c1 = self.cartao(passos, 1, "Importar a planilha de pendências",
+                         "A filial é identificada pelo CNPJ que estiver no arquivo.")
+        linha1 = ctk.CTkFrame(c1, fg_color="transparent")
+        linha1.pack(fill="x")
+        self.btn_upload_xml = ctk.CTkButton(
+            linha1, text="📂  Escolher arquivo...", font=FONTE_CORPO,
+            height=38, width=200, fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
+            command=self.acao_upload_xml)
+        self.btn_upload_xml.pack(side="left")
+        self.lbl_arquivo_xml = ctk.CTkLabel(
+            linha1, text="Nenhuma planilha carregada.", font=FONTE_APOIO,
+            text_color=COLOR_TEXTO_SUAVE, anchor="w")
+        self.lbl_arquivo_xml.pack(side="left", padx=14)
 
-        frame_cfg = ctk.CTkFrame(wrapper, fg_color="#F0F8FF", corner_radius=10)
-        frame_cfg.pack(pady=5, padx=10, ipadx=14, ipady=8)
-        
-        ctk.CTkLabel(frame_cfg, text="E-mail EDI (Envio XML):", font=("Segoe UI", 11, "bold")).pack(pady=(4, 2))
-        # Sem destinatario fixo: havia aqui o endereco de um cliente real,
-        # pre-preenchido para todo mundo. Alem de expor o contato no
-        # repositorio, bastava um descuido para a cobranca sair para ele.
-        self.entry_email_edi = ctk.CTkEntry(frame_cfg, placeholder_text="E-mail EDI do destinatario", width=380, justify="center", height=32)
-        self.entry_email_edi.pack(pady=4, padx=12)
-        
-        ctk.CTkLabel(frame_cfg, text="E-mails CC (Cópia):", font=("Segoe UI", 11, "bold")).pack(pady=(4, 2))
-        self.entry_cc_xml = ctk.CTkEntry(frame_cfg, placeholder_text="E-mails CC", width=380, justify="center", height=32)
-        self.entry_cc_xml.pack(pady=(4, 6), padx=12)
+        # --- 2. destinatarios ---
+        c2 = self.cartao(passos, 2, "Conferir os destinatários",
+                         "O EDI recebe a cobrança; o time da filial entra em cópia.")
+        grade = ctk.CTkFrame(c2, fg_color="transparent")
+        grade.pack(fill="x")
+        grade.grid_columnconfigure(0, weight=1)
+        grade.grid_columnconfigure(1, weight=1)
 
-        action_frame = ctk.CTkFrame(wrapper, fg_color="transparent")
-        action_frame.pack(pady=10)
+        ctk.CTkLabel(grade, text="E-mail EDI (destinatário)", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").grid(
+            row=0, column=0, sticky="w", pady=(0, 4))
+        ctk.CTkLabel(grade, text="E-mails em cópia", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").grid(
+            row=0, column=1, sticky="w", padx=(12, 0), pady=(0, 4))
 
-        col_all = ctk.CTkFrame(action_frame, fg_color="#F4F6F7", corner_radius=10)
-        col_all.pack(side="left", padx=10, ipadx=12, ipady=10)
-        ctk.CTkLabel(col_all, text="Operação em Lote", font=("Segoe UI", 13, "bold")).pack(pady=(4, 4))
-        self.btn_upload_xml = ctk.CTkButton(col_all, text="📂 1. IMPORTAR PLANILHA XML", font=("Segoe UI", 13, "bold"), height=40, width=230, fg_color=COLOR_SIDEBAR, command=self.acao_upload_xml)
-        self.btn_upload_xml.pack(pady=5, padx=10)
-        
-        self.btn_disparar_xml_lote = ctk.CTkButton(col_all, text="🚀 2. DISPARAR TUDO", font=("Segoe UI", 13, "bold"), height=40, width=230, fg_color=COLOR_SUCCESS, state="disabled", command=self.acao_disparar_xml)
-        self.btn_disparar_xml_lote.pack(pady=5, padx=10)
+        self.entry_email_edi = ctk.CTkEntry(
+            grade, placeholder_text="edi@transportadora.com.br", height=34,
+            font=FONTE_CORPO, border_color=COLOR_BORDA)
+        self.entry_email_edi.grid(row=1, column=0, sticky="ew")
+        self.entry_cc_xml = ctk.CTkEntry(
+            grade, placeholder_text="nome@fotus.com.br; outro@fotus.com.br",
+            height=34, font=FONTE_CORPO, border_color=COLOR_BORDA)
+        self.entry_cc_xml.grid(row=1, column=1, sticky="ew", padx=(12, 0))
 
-        col_one = ctk.CTkFrame(action_frame, fg_color="#FDF2E9", corner_radius=10)
-        col_one.pack(side="left", padx=10, ipadx=12, ipady=10, fill="y")
-        ctk.CTkLabel(col_one, text="Disparo Único", font=("Segoe UI", 13, "bold"), text_color="#D35400").pack(pady=(4, 4))
-        self.opt_transp_individual_xml = ctk.CTkOptionMenu(col_one, values=["Carregue a planilha..."], width=230, height=34, fg_color=COLOR_ACCENT, button_color="#D35400")
-        self.opt_transp_individual_xml.pack(pady=5, padx=10)
-        self.btn_disparar_individual_xml = ctk.CTkButton(col_one, text="✈️ ENVIAR SELECIONADO", font=("Segoe UI", 12, "bold"), height=40, width=230, fg_color="#E67E22", state="disabled", command=self.acao_disparar_individual_xml)
-        self.btn_disparar_individual_xml.pack(pady=5, padx=10)
+        # --- 3. disparo ---
+        c3 = self.cartao(passos, 3, "Disparar as cobranças",
+                         "Uma cobrança por transportador, com as NFs pendentes dele.")
+        self.btn_disparar_xml_lote = ctk.CTkButton(
+            c3, text="🚀  Disparar todas as pendências",
+            font=("Segoe UI Semibold", 14), height=44,
+            fg_color=COLOR_SUCCESS, hover_color="#1E8449",
+            state="disabled", command=self.acao_disparar_xml)
+        self.btn_disparar_xml_lote.pack(fill="x")
 
-        log_frame = ctk.CTkFrame(card, fg_color="transparent")
-        log_frame.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 20))
-        
-        lbl_log_title = ctk.CTkLabel(log_frame, text="Log de Operações:", font=("Segoe UI", 11, "bold"), text_color="gray", anchor="w")
-        lbl_log_title.pack(fill="x")
-        self.txt_log_operacoes = ctk.CTkTextbox(log_frame, height=100, fg_color="#F1F1F1", text_color="#333", font=("Consolas", 11))
-        self.txt_log_operacoes.pack(fill="x", pady=2)
-        self.txt_log_operacoes.configure(state="disabled")
+        ctk.CTkFrame(c3, height=1, fg_color=COLOR_BORDA).pack(fill="x", pady=16)
+        ctk.CTkLabel(c3, text="Ou envie para um transportador específico",
+                     font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
+                     anchor="w").pack(fill="x", pady=(0, 8))
+
+        linha3 = ctk.CTkFrame(c3, fg_color="transparent")
+        linha3.pack(fill="x")
+        self.opt_transp_individual_xml = ctk.CTkOptionMenu(
+            linha3, values=["Carregue a planilha..."], width=300, height=36,
+            font=FONTE_CORPO, fg_color="#44546F", button_color="#374661")
+        self.opt_transp_individual_xml.pack(side="left")
+        self.btn_disparar_individual_xml = ctk.CTkButton(
+            linha3, text="Enviar", font=FONTE_CORPO, height=36, width=120,
+            fg_color="transparent", border_width=1, border_color=COLOR_SIDEBAR,
+            text_color=COLOR_SIDEBAR, hover_color="#E4EAF4",
+            state="disabled", command=self.acao_disparar_individual_xml)
+        self.btn_disparar_individual_xml.pack(side="left", padx=10)
+
+        self.txt_log_operacoes = self.painel_log(self.main_frame, 1)
 
         if self.df_xml is not None:
             self.log(f"♻️ Planilha de XML restaurada da memória ({len(self.df_xml)} registros).")
+            self.lbl_arquivo_xml.configure(
+                text=f"{len(self.df_xml)} registros · {self.filial_xml} em memória.",
+                text_color=COLOR_SUCCESS)
             self.btn_disparar_xml_lote.configure(state="normal")
             self.btn_disparar_individual_xml.configure(state="normal")
             transps = sorted(list(self.df_xml['Transportador'].unique()))
             self.opt_transp_individual_xml.configure(values=transps)
+            if transps:
+                self.opt_transp_individual_xml.set(transps[0])
 
         self.entry_cc_xml.delete(0, "end")
         if self.filial_xml:
             sigla = self.filial_xml.split(" - ")[0]
             self.entry_cc_xml.insert(0, self.config_times.get(sigla, ""))
-            
+
     def acao_upload_xml(self):
         f = filedialog.askopenfilename(filetypes=[("Excel", "*.xlsx *.xls")])
         if not f: return
@@ -2938,12 +3247,23 @@ class AppLogistica(ctk.CTk):
 
             transps = sorted(list(df['Transportador'].unique()))
             self.opt_transp_individual_xml.configure(values=transps)
+            if transps:
+                self.opt_transp_individual_xml.set(transps[0])
 
             self.btn_disparar_xml_lote.configure(state="normal")
             self.btn_disparar_individual_xml.configure(state="normal")
             
             self.log(f"✅ Planilha de XML carregada: {len(df)} registros. Filial detectada: {self.filial_xml}.")
-            messagebox.showinfo("Sucesso", f"Planilha de pendências de XML carregada! ({len(df)} registros)")
+            # Confirmacao no proprio passo 1, como no painel de disparo: o log
+            # fica no rodape e o usuario precisa ver ali que o arquivo entrou.
+            if hasattr(self, "lbl_arquivo_xml"):
+                self.lbl_arquivo_xml.configure(
+                    text=f"{len(df)} registros · {self.filial_xml} · {len(transps)} transportadores",
+                    text_color=COLOR_SUCCESS)
+
+            sigla = self.filial_xml.split(" - ")[0]
+            self.entry_cc_xml.delete(0, "end")
+            self.entry_cc_xml.insert(0, self.config_times.get(sigla, ""))
 
             if novas_transp_adicionadas > 0:
                 resp = messagebox.askyesno("Novas Transportadoras", f"Foram detectadas {novas_transp_adicionadas} novas transportadoras sem e-mail cadastrado.\nDeseja preencher os e-mails agora na tela de Gestão de Contatos?")
