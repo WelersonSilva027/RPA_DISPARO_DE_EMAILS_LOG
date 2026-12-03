@@ -3,6 +3,13 @@
 # Receita de build do RPA_DISPARO_DE_EMAILS_LOG.
 # Gere com:  pyinstaller "RPA_DISPARO_DE_EMAILS_LOG.spec" --noconfirm
 #
+# Build em PASTA (onedir), nao em arquivo unico. Medido nesta maquina: o
+# onefile descompactava 66 MB no %TEMP% a cada abertura e a janela levava
+# 26 s para aparecer, sempre - o antivirus varre os ~3.400 arquivos extraidos
+# toda vez. Em pasta a abertura cai para ~5 s, porque nao ha extracao.
+# O preco e distribuir um ZIP em vez de um .exe solto; o atualizador troca a
+# pasta inteira.
+#
 # Observacao: db_supabase_config.json NAO e empacotado de proposito.
 # A chave fica ao lado do .exe (ou em um .env) e e configurada pela
 # tela "Supabase" do app, evitando embutir credencial no binario.
@@ -18,6 +25,8 @@ a = Analysis(
     hiddenimports=[
         # Camada de sincronizacao e suas dependencias
         'supabase_sync',
+        # Resolve onde ficam os dados do usuario
+        'caminhos',
         # Importador da planilha de contatos por unidade
         'importador_transportadoras',
         'openpyxl',
@@ -66,11 +75,17 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 splash = Splash(
-    'logo_app_nobg.png',
+    # Imagem propria, 500x168. Antes era logo_app_nobg.png, de 1024x1024: o
+    # PyInstaller a reduzia para 480x480 e o resultado era um quadrado enorme
+    # no meio da tela. A faixa escura do rodape existe para receber o texto
+    # de progresso abaixo.
+    'splash_fotus.png',
     binaries=a.binaries,
     datas=a.datas,
-    text_pos=None,
-    text_size=12,
+    text_pos=(26, 147),
+    text_size=9,
+    text_color='#C7D3E6',
+    text_default='Iniciando...',
     minify_script=True,
     always_on_top=True,
 )
@@ -78,18 +93,16 @@ splash = Splash(
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     splash,
-    splash.binaries,
     [],
+    exclude_binaries=True,
     name='RPA_DISPARO_DE_EMAILS_LOG',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
-    upx_exclude=[],
-    runtime_tmpdir=None,
+    # UPX nao esta instalado nesta maquina, entao upx=True era letra morta.
+    # Deixar explicito evita a impressao de que o binario esta comprimido.
+    upx=False,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -97,4 +110,14 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=['icon.ico'],
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    splash.binaries,
+    strip=False,
+    upx=False,
+    name='RPA_DISPARO_DE_EMAILS_LOG',
 )

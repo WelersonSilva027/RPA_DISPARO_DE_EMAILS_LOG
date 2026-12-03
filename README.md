@@ -12,16 +12,25 @@ atualizada, e nada se perde ao trocar de computador.
 
 ## Para usar (time de logística)
 
-### 1. Baixar
+### 1. Baixar e instalar
 
-**[Baixar o aplicativo](https://SEU-PROJETO.supabase.co/storage/v1/object/public/app-releases/RPA_DISPARO_DE_EMAILS_LOG.exe)**
+**[Baixar o aplicativo](https://SEU-PROJETO.supabase.co/storage/v1/object/public/app-releases/RPA_DISPARO_DE_EMAILS_LOG.zip)**
 
-O link serve sempre a versão mais recente, então vale guardá-lo. Salve o
-arquivo numa pasta fixa da sua máquina — por exemplo `C:\FOTUS\RPA`.
+O link serve sempre a versão mais recente, então vale guardá-lo.
 
-Evite a pasta Downloads: o app se atualiza sozinho substituindo o próprio
-executável, e para isso precisa continuar onde está. Se ele for movido depois,
-nada quebra, mas a atualização passa a acontecer no novo lugar.
+1. Baixe o ZIP e **extraia** a pasta `RPA_DISPARO_DE_EMAILS_LOG` para um lugar
+   fixo da sua máquina — por exemplo `C:\FOTUS`, ficando
+   `C:\FOTUS\RPA_DISPARO_DE_EMAILS_LOG`.
+2. Abra o `RPA_DISPARO_DE_EMAILS_LOG.exe` de dentro dessa pasta. Vale criar um
+   atalho dele na área de trabalho.
+
+Evite rodar de dentro do ZIP ou da pasta Downloads: o app se atualiza sozinho
+substituindo a própria pasta, e precisa estar num lugar onde possa escrever.
+
+Seus dados — contatos, histórico e a configuração do Supabase — **não** ficam
+nessa pasta. Eles são gravados em `%LOCALAPPDATA%\FOTUS`, justamente para
+sobreviverem a cada atualização. Mover ou reinstalar o aplicativo não perde
+nada.
 
 Não é preciso instalar nada. O Windows pode exibir um aviso de "aplicativo não
 reconhecido" na primeira execução; clique em **Mais informações → Executar
@@ -107,17 +116,23 @@ processo sem console.
    gerar_executavel.bat
    ```
 
-   O projeto fica dentro do OneDrive, que abre o `.exe` recém-criado para
-   sincronizar e, enquanto isso, o PyInstaller não consegue substituí-lo:
-   o build morre com `PermissionError: [WinError 32]` e o `dist/` continua
-   com o binário anterior — publicar ali enviaria a versão errada. Gerando
-   fora da pasta sincronizada o problema não acontece:
+   O build gera uma **pasta**, não um .exe solto. Em arquivo único o
+   PyInstaller descompactava 66 MB no `%TEMP%` a cada abertura e a janela
+   levava 26 s para aparecer, sempre — o antivírus varre os ~3.400 arquivos
+   extraídos toda vez. Em pasta a abertura cai para ~5 s, porque não há
+   extração.
+
+   O projeto fica dentro do OneDrive, que abre os arquivos recém-criados para
+   sincronizar e, enquanto isso, o PyInstaller não consegue substituí-los: o
+   build morre com `PermissionError: [WinError 32]` e o `dist/` continua com a
+   versão anterior — publicar dali enviaria o binário errado. Gerando fora da
+   pasta sincronizada o problema não acontece:
    ```bat
    set SAIDA=%LOCALAPPDATA%\rpa_build
    python -m PyInstaller RPA_DISPARO_DE_EMAILS_LOG.spec --noconfirm --distpath "%SAIDA%\dist" --workpath "%SAIDA%\work"
    ```
-   Depois use `--exe` para apontar o publicador a esse caminho, ou copie o
-   arquivo para `dist/`.
+   Depois use `--pasta` para apontar o publicador a esse caminho, ou copie a
+   pasta gerada para `dist/`.
 
 3. Publique:
    ```bash
@@ -125,12 +140,12 @@ processo sem console.
    python publicar_versao.py --notas "O que mudou nesta versao"
    ```
 
-O script calcula o SHA-256, envia para o bucket `app-releases`, **baixa de
-volta para conferir** que o arquivo publicado é idêntico ao local e só então
-registra a versão. Se a conferência falhar, nada é registrado — ninguém baixa
+O script compacta a pasta do build, calcula o SHA-256 do ZIP, envia para o
+bucket `app-releases`, **baixa de volta para conferir** que o arquivo publicado
+é idêntico ao local e só então registra a versão. Se a conferência falhar, nada é registrado — ninguém baixa
 um binário corrompido.
 
-Por último ele atualiza o arquivo de nome fixo (`RPA_DISPARO_DE_EMAILS_LOG.exe`,
+Por último ele atualiza o arquivo de nome fixo (`RPA_DISPARO_DE_EMAILS_LOG.zip`,
 o link da seção "Baixar"), que também é conferido. O link do README nunca muda;
 não há nada a editar aqui a cada release.
 
@@ -141,6 +156,17 @@ registrado e toda atualização em andamento seria recusada.
 
 Use `--dry-run` para revisar sem enviar, e `--obrigatoria` para uma correção
 crítica que não deve ser adiada.
+
+### Quem está na 35.1 ou 35.2 precisa baixar à mão
+
+Aquelas versões distribuíam um `.exe` solto e o atualizador delas só sabe
+substituir um arquivo. A 35.3 é uma pasta: elas não conseguem instalá-la, e a
+35.1 nem sequer conseguia se atualizar (o script de troca dela falhava em
+silêncio). Quem já tiver uma delas deve baixar o ZIP pelo link acima uma vez;
+da 35.3 em diante a atualização automática funciona sozinha.
+
+Os dados não se perdem nessa transição: na primeira abertura a 35.3 procura os
+JSONs ao lado do executável antigo e os copia para `%LOCALAPPDATA%\FOTUS`.
 
 ### Por que a chave de publicação é outra
 

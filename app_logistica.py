@@ -10,12 +10,14 @@ import numpy as np
 import io
 import base64
 import glob
+import shutil
 import sys
 import time
 from PIL import Image
 from supabase_sync import SupabaseSync
 import importador_transportadoras as imp_transp
 import atualizador
+import caminhos
 import threading
 
 def resource_path(relative_path):
@@ -25,6 +27,31 @@ def resource_path(relative_path):
     except Exception:
         base_path = os.path.abspath(".")
     return os.path.join(base_path, relative_path)
+
+
+def atualizar_splash(mensagem):
+    """Escreve no rodape da tela de abertura, se ela existir.
+
+    Sem isto o usuario encara uma imagem parada ate a janela surgir, sem saber
+    se o app travou. Fora do executavel empacotado nao ha splash e a chamada
+    nao faz nada.
+    """
+    try:
+        import pyi_splash
+        if pyi_splash.is_alive():
+            pyi_splash.update_text(mensagem)
+    except Exception:
+        pass
+
+
+def fechar_splash():
+    """Fecha a tela de abertura. Chamar duas vezes e inofensivo."""
+    try:
+        import pyi_splash
+        if pyi_splash.is_alive():
+            pyi_splash.close()
+    except Exception:
+        pass
 
 
 def parse_datas(serie):
@@ -113,6 +140,30 @@ COLOR_ERROR = "#C0392B"
 COLOR_PURPLE = "#8E44AD"
 COLOR_INFO = "#2980B9"
 
+# Tons de apoio. Antes cada tela escolhia o proprio cinza ou o proprio fundo
+# colorido (#F0F8FF, #FDF2E9, #F4F6F7, #f8f9fa, #f1f1f1...), e o conjunto nao
+# parecia o mesmo produto. Superficie branca com borda discreta substitui os
+# blocos tingidos: a cor passa a significar acao, nao decoracao.
+COLOR_BORDA = "#DCE1E8"
+COLOR_SUPERFICIE = "#F7F9FC"
+COLOR_TEXTO = "#1F2933"
+COLOR_TEXTO_SUAVE = "#6B7684"
+COLOR_MENU_ATIVO = "#2B5499"
+COLOR_MENU_SECAO = "#7E93B8"
+
+# Tipografia: tres tamanhos e dois pesos dao hierarquia suficiente. A mistura
+# anterior (Segoe UI 26/14/13/11, Arial 10, pesos variados) deixava titulos de
+# cartao do mesmo tamanho de rotulos de campo.
+FONTE_TITULO = ("Segoe UI Semibold", 19)
+FONTE_SECAO = ("Segoe UI Semibold", 14)
+FONTE_CORPO = ("Segoe UI", 13)
+FONTE_ROTULO = ("Segoe UI Semibold", 11)
+FONTE_APOIO = ("Segoe UI", 11)
+FONTE_MONO = ("Consolas", 11)
+
+# Nome da coluna como vem da planilha de tracking.
+COLUNA_SITUACAO = "Situação"
+
 # Paleta Padronizada
 COLORS_STATUS = {
     "Entregue - No Prazo": "#27AE60",       # Verde
@@ -122,19 +173,9 @@ COLORS_STATUS = {
 }
 
 # --- ARQUIVOS ---
-def diretorio_dados():
-    """Pasta estavel para dados e configuracoes.
-
-    No executavel empacotado aponta para a pasta do .exe; em desenvolvimento,
-    para a pasta do script. Evita que os JSONs sejam gravados no diretorio de
-    trabalho do atalho que iniciou o app.
-    """
-    if getattr(sys, "frozen", False):
-        return os.path.dirname(sys.executable)
-    return os.path.dirname(os.path.abspath(__file__))
-
-
-DIR_DADOS = diretorio_dados()
+# Os dados ficam fora da pasta do aplicativo, porque a atualizacao substitui
+# essa pasta inteira. Ver caminhos.py.
+DIR_DADOS = caminhos.diretorio_dados()
 ARQUIVO_DB = os.path.join(DIR_DADOS, "db_transportadoras.json")
 ARQUIVO_DB_UNIDADE = os.path.join(DIR_DADOS, "db_transportadoras_unidade.json")
 ARQUIVO_HISTORICO = os.path.join(DIR_DADOS, "db_historico.json")
@@ -154,7 +195,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "35.2"
+VERSAO_APP = "35.3"
 
 # --- MAPA DE FILIAIS OFICIAL ---
 MAPA_FILIAIS = {
@@ -191,6 +232,7 @@ class AppLogistica(ctk.CTk):
         if not os.path.exists(PASTA_DADOS):
             os.makedirs(PASTA_DADOS)
             
+        atualizar_splash("Carregando contatos e historico...")
         self.dados_transportadoras = self.carregar_json(ARQUIVO_DB)
         # Contatos por unidade: {sigla: {nome: emails}}. Tem precedencia
         # sobre o cadastro global porque a mesma transportadora atende
@@ -219,9 +261,12 @@ class AppLogistica(ctk.CTk):
             if s not in self.config_times:
                 self.config_times[s] = ""
         self.salvar_json(ARQUIVO_CONFIG, self.config_times)
+        atualizar_splash("Sincronizando com o Supabase...")
         self.sincronizar_contatos_e_historico()
         # Sem travar a abertura: a consulta roda em thread e so avisa se houver versao nova.
         self.after(2500, lambda: self.verificar_atualizacao(silencioso=True))
+
+        atualizar_splash("Montando a interface...")
 
         # --- SIDEBAR ---
         self.sidebar = ctk.CTkFrame(self, width=275, corner_radius=0, fg_color=COLOR_SIDEBAR)
@@ -232,63 +277,73 @@ class AppLogistica(ctk.CTk):
             img = Image.open(resource_path("logo_fotus_branca.png"))
             w, h = img.size
             ratio = w / h
-            new_w = 155
+            new_w = 140
             new_h = int(new_w / ratio)
             self.logo_image = ctk.CTkImage(light_image=img, dark_image=img, size=(new_w, new_h))
-            ctk.CTkLabel(self.sidebar, text="", image=self.logo_image).pack(pady=(20, 10))
+            ctk.CTkLabel(self.sidebar, text="", image=self.logo_image).pack(pady=(16, 4))
         except:
             ctk.CTkLabel(self.sidebar, text="FOTUS", font=("Segoe UI", 32, "bold"), text_color="white").pack(pady=(24, 14))
 
-        # Rodape fixo da sidebar (empacotado antes do scroll para nunca ser cortado)
+        # Rodape fixo da sidebar (empacotado antes do menu para nunca ser cortado).
+        # Saiu daqui o logo do robo de 84 px e a assinatura "LOGISTICS
+        # INTELLIGENCE": eram a terceira e a quarta repeticao da marca na mesma
+        # coluna, e o espaco que ocupavam obrigava o menu a rolar, escondendo
+        # itens. A marca aparece no topo e na tela de abertura; aqui ela so
+        # tirava lugar da navegacao.
         footer_sidebar = ctk.CTkFrame(self.sidebar, fg_color="transparent")
-        footer_sidebar.pack(side="bottom", fill="x", padx=16, pady=(6, 12))
-
-        ctk.CTkButton(
-            footer_sidebar,
-            text="🗑️ Limpar Base de Dados",
-            fg_color="#C0392B",
-            hover_color="#922B21",
-            height=36,
-            anchor="w",
-            command=self.limpar_base_dados,
-        ).pack(fill="x", pady=(0, 6))
+        footer_sidebar.pack(side="bottom", fill="x", padx=16, pady=(6, 14))
 
         self.btn_supabase_status = ctk.CTkButton(
             footer_sidebar,
             text="☁️ Supabase",
-            fg_color="#34495E",
-            hover_color="#2C3E50",
+            fg_color="#2A4A7F",
+            hover_color="#33578F",
             height=34,
+            font=FONTE_APOIO,
             anchor="w",
             command=self.abrir_config_supabase,
         )
-        self.btn_supabase_status.pack(fill="x", pady=(0, 8))
+        self.btn_supabase_status.pack(fill="x", pady=(0, 6))
         self._atualizar_status_supabase()
 
-        try:
-            img_robot = Image.open(resource_path("logo_app_nobg.png"))
-            robot_image = ctk.CTkImage(light_image=img_robot, dark_image=img_robot, size=(84, 84))
-            self.lbl_robot = ctk.CTkLabel(footer_sidebar, text="", image=robot_image)
-            self.lbl_robot.pack(pady=(2, 2))
-            self.lbl_robot.image = robot_image
-        except:
-            pass
+        # Acao destrutiva sem peso visual. Antes era um bloco vermelho solido,
+        # o elemento mais chamativo da tela inteira, logo acima do menu - e o
+        # que ele faz e apagar a base. Fica discreto e so se pinta de vermelho
+        # quando o ponteiro esta em cima.
+        self.btn_limpar_base = ctk.CTkButton(
+            footer_sidebar,
+            text="🗑️  Limpar base de dados",
+            fg_color="transparent",
+            hover_color="#8E2F25",
+            text_color="#90A4C4",
+            height=30,
+            font=FONTE_APOIO,
+            anchor="w",
+            command=self.limpar_base_dados,
+        )
+        self.btn_limpar_base.pack(fill="x", pady=(0, 8))
 
-        ctk.CTkLabel(footer_sidebar, text="LOGISTICS INTELLIGENCE", font=("Segoe UI", 10, "bold"), text_color="#AAB7C4").pack()
-        ctk.CTkLabel(footer_sidebar, text=f"v{VERSAO_APP}", font=("Arial", 10), text_color="#607D8B").pack()
+        ctk.CTkLabel(footer_sidebar, text=f"versão {VERSAO_APP}",
+                     font=("Segoe UI", 10), text_color="#5E7399").pack(anchor="w")
 
-        # Area de navegacao com rolagem para caber em qualquer resolucao/DPI
+        # Navegacao agrupada: dez itens numa lista unica nao dizem o que vem
+        # antes do que. Com o rodape enxuto todos cabem sem rolagem.
         self.menu_scroll = ctk.CTkScrollableFrame(self.sidebar, fg_color="transparent")
-        self.menu_scroll.pack(fill="both", expand=True, padx=0, pady=(0, 4))
+        self.menu_scroll.pack(fill="both", expand=True, padx=0, pady=(2, 4))
 
+        self._secao_menu("OPERAÇÃO", primeira=True)
         self.btn_painel = self.criar_btn_menu("🚀   Painel de Disparo", self.show_painel, master=self.menu_scroll)
         self.btn_xml = self.criar_btn_menu("📄   Cobrança XML CTE", self.show_painel_xml, master=self.menu_scroll)
+
+        self._secao_menu("ANÁLISE")
         self.btn_dash = self.criar_btn_menu("📊   Relatório Gerencial", self.show_dashboard, master=self.menu_scroll)
         self.btn_comp = self.criar_btn_menu("🌎   Análise de Filiais", self.show_comparativo, master=self.menu_scroll)
         self.btn_prev = self.criar_btn_menu("⏳   Gestão Preventiva", self.show_preventivo, master=self.menu_scroll)
         self.btn_sla = self.criar_btn_menu("📈   Detalhes SLA", self.show_sla, master=self.menu_scroll)
-        self.btn_cad = self.criar_btn_menu("👥   Gestão Contatos", self.show_cadastro, master=self.menu_scroll)
         self.btn_audit = self.criar_btn_menu("🔍   Auditoria", self.show_auditoria, master=self.menu_scroll)
+
+        self._secao_menu("CADASTROS")
+        self.btn_cad = self.criar_btn_menu("👥   Gestão Contatos", self.show_cadastro, master=self.menu_scroll)
         self.btn_modelos = self.criar_btn_menu("📚   Modelos de Planilha", self.show_modelos, master=self.menu_scroll)
         self.btn_hist = self.criar_btn_menu("📜   Histórico", self.show_historico, master=self.menu_scroll)
 
@@ -317,13 +372,40 @@ class AppLogistica(ctk.CTk):
         self.show_painel()
 
     # --- HELPERS ---
+    def _secao_menu(self, titulo, primeira=False):
+        """Rotulo que separa os grupos do menu lateral."""
+        ctk.CTkLabel(
+            self.menu_scroll, text=titulo, font=("Segoe UI Semibold", 10),
+            text_color=COLOR_MENU_SECAO, anchor="w",
+        ).pack(fill="x", padx=16, pady=(4 if primeira else 10, 3))
+
     def criar_btn_menu(self, texto, comando, master=None):
+        """Item do menu lateral, com destaque para a tela aberta.
+
+        O destaque e aplicado envolvendo o comando, e nao em cada show_*: sao
+        dez telas, e exigir que cada uma se marque seria uma linha a esquecer
+        toda vez que surgisse a decima primeira.
+        """
         alvo = master if master is not None else self.sidebar
-        btn = ctk.CTkButton(alvo, text=f"  {texto}", command=comando, 
-                            fg_color="transparent", text_color=COLOR_TEXT_MENU, hover_color=COLOR_BTN_HOVER,
-                            anchor="w", height=42, font=("Segoe UI", 14), corner_radius=6)
-        btn.pack(fill="x", padx=4, pady=2)
+        if not hasattr(self, "_btns_menu"):
+            self._btns_menu = []
+
+        btn = ctk.CTkButton(
+            alvo, text=f"  {texto}",
+            fg_color="transparent", text_color=COLOR_TEXT_MENU,
+            hover_color=COLOR_BTN_HOVER, anchor="w", height=36,
+            font=FONTE_CORPO, corner_radius=8,
+        )
+        btn.configure(command=lambda: self._abrir_tela(btn, comando))
+        btn.pack(fill="x", padx=10, pady=1)
+        self._btns_menu.append(btn)
         return btn
+
+    def _abrir_tela(self, btn, comando):
+        for outro in getattr(self, "_btns_menu", []):
+            outro.configure(fg_color="transparent", text_color=COLOR_TEXT_MENU)
+        btn.configure(fg_color=COLOR_MENU_ATIVO, text_color="#FFFFFF")
+        comando()
 
     def limpar_main_frame(self):
         for widget in self.main_frame.winfo_children():
@@ -356,11 +438,11 @@ class AppLogistica(ctk.CTk):
         if btn is None:
             return
         if not self.supabase.is_configured():
-            btn.configure(text="⚪ Supabase: Não configurado", fg_color="#566573")
+            btn.configure(text="⚪ Supabase: não configurado", fg_color="#4A5A75")
         elif self.supabase.online:
-            btn.configure(text="🟢 Supabase: Online", fg_color="#1E8449")
+            btn.configure(text="🟢 Supabase: online", fg_color="#1E6F49")
         else:
-            btn.configure(text="🟡 Supabase: Cache Local", fg_color="#B7791F")
+            btn.configure(text="🟡 Supabase: cache local", fg_color="#9C6A1C")
 
     def _backup_seguranca(self, arquivo):
         """Guarda uma copia do arquivo antes de sobrescreve-lo com dados remotos."""
@@ -723,10 +805,16 @@ class AppLogistica(ctk.CTk):
     def _aplicar_atualizacao(self, info):
         """Baixa, confere o hash e agenda a troca do executavel."""
         exe_atual = atualizador.executavel_atual()
-        if not exe_atual:
+        pasta_app = atualizador.pasta_do_app()
+        if not exe_atual or not pasta_app:
             return
 
-        destino = os.path.join(os.path.dirname(exe_atual), "_nova_versao.exe")
+        # O pacote publicado e a pasta inteira do aplicativo, compactada. O
+        # download e a extracao acontecem ACIMA da instalacao, porque e a pasta
+        # de baixo que sera substituida.
+        acima = os.path.dirname(pasta_app)
+        destino = os.path.join(acima, "_rpa_nova_versao.zip")
+        pasta_extraida = os.path.join(acima, "_rpa_nova_versao")
 
         janela = Toplevel(self)
         janela.title("Baixando atualizacao")
@@ -764,6 +852,20 @@ class AppLogistica(ctk.CTk):
                 sha256_esperado=str(info.get("sha256") or "") or None,
                 progresso=progresso,
             )
+            if ok:
+                # Extrair aqui, e nao na volta para a interface: sao mais de
+                # 100 MB em milhares de arquivos, e a janela ficaria congelada.
+                estado["texto"] = "Extraindo a versao nova..."
+                try:
+                    resultado = atualizador.extrair_zip(destino, pasta_extraida)
+                    os.remove(destino)
+                except Exception as e:
+                    ok, resultado = False, f"falha ao abrir o pacote baixado: {e}"
+                    for lixo in (destino, pasta_extraida):
+                        try:
+                            shutil.rmtree(lixo) if os.path.isdir(lixo) else os.remove(lixo)
+                        except OSError:
+                            pass
             estado["fim"] = True
             self.after(0, lambda: concluir(ok, resultado))
 
@@ -783,8 +885,11 @@ class AppLogistica(ctk.CTk):
                 return
 
             try:
-                # O PID vai para o script: ele espera ESTE processo sair antes de trocar.
-                bat = atualizador.montar_script_troca(exe_atual, destino, pid=os.getpid())
+                # resultado traz a pasta ja extraida. O PID vai para o script:
+                # ele espera ESTE processo sair antes de trocar a pasta.
+                bat = atualizador.montar_script_troca(
+                    pasta_app, resultado, os.path.basename(exe_atual), pid=os.getpid()
+                )
                 atualizador.disparar_troca(bat)
             except Exception as e:
                 self.log(f"\u274c Falha ao preparar a troca: {e}")
@@ -995,6 +1100,12 @@ class AppLogistica(ctk.CTk):
             self.log(f"Dados de {self.filial_atual} salvos.")
             self.btn_disparar.configure(state="normal")
             self.btn_disparar_individual.configure(state="normal")
+            # Confirmacao no proprio passo 1: o log fica no rodape e o usuario
+            # precisa saber ali mesmo que o arquivo entrou e qual filial saiu.
+            if hasattr(self, "lbl_arquivo"):
+                self.lbl_arquivo.configure(
+                    text=f"{len(df)} registros · {self.filial_atual} · {len(pendentes)} com pendência",
+                    text_color=COLOR_SUCCESS)
             
             sigla = self.filial_atual.split(" - ")[0]
             if sigla in self.config_times:
@@ -1397,78 +1508,145 @@ class AppLogistica(ctk.CTk):
             self.log(f"❌ Erro: {e}")
 
     # --- TELA 1: PAINEL ---
+    def cartao(self, master, numero, titulo, descricao=None):
+        """Cartao branco com borda, numerado. Devolve o corpo para preencher.
+
+        Substitui os blocos de fundo colorido que cada tela inventava
+        (#F0F8FF, #FDF2E9, #F4F6F7...). A cor volta a significar acao: azul
+        para o passo principal, verde so para o disparo, vermelho so para o
+        que destroi.
+        """
+        cartao = ctk.CTkFrame(master, fg_color=COLOR_CARD, corner_radius=12,
+                              border_width=1, border_color=COLOR_BORDA)
+        cartao.pack(fill="x", pady=(0, 10))
+
+        topo = ctk.CTkFrame(cartao, fg_color="transparent")
+        topo.pack(fill="x", padx=20, pady=(14, 0))
+
+        if numero:
+            ctk.CTkLabel(topo, text=str(numero), width=26, height=26,
+                         corner_radius=13, fg_color=COLOR_SIDEBAR,
+                         text_color="#FFFFFF",
+                         font=("Segoe UI Semibold", 12)).pack(side="left", padx=(0, 10))
+
+        rotulos = ctk.CTkFrame(topo, fg_color="transparent")
+        rotulos.pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(rotulos, text=titulo, font=FONTE_SECAO,
+                     text_color=COLOR_TEXTO, anchor="w").pack(fill="x")
+        if descricao:
+            ctk.CTkLabel(rotulos, text=descricao, font=FONTE_APOIO,
+                         text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(fill="x")
+
+        corpo = ctk.CTkFrame(cartao, fg_color="transparent")
+        corpo.pack(fill="x", padx=20, pady=(10, 14))
+        return corpo
+
     def show_painel(self):
         self.limpar_main_frame()
         self.lbl_page_title.configure(text="Painel de Controle e Disparo")
-        
+
         self.main_frame.grid_columnconfigure(0, weight=1)
-        self.main_frame.grid_columnconfigure(1, weight=0)
         self.main_frame.grid_rowconfigure(0, weight=1)
         self.main_frame.grid_rowconfigure(1, weight=0)
-        
-        card = ctk.CTkFrame(self.main_frame, fg_color="white", corner_radius=20)
-        card.grid(row=0, column=0, sticky="nsew")
-        
-        card.grid_rowconfigure(0, weight=1)
-        card.grid_rowconfigure(1, weight=0)
-        card.grid_columnconfigure(0, weight=1)
 
-        center = ctk.CTkScrollableFrame(card, fg_color="transparent")
-        center.grid(row=0, column=0, sticky="nsew", padx=10, pady=(10, 0))
-        
-        wrapper = ctk.CTkFrame(center, fg_color="transparent")
-        wrapper.pack(expand=True, pady=15)
+        passos = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
+        passos.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
 
-        ctk.CTkLabel(wrapper, text="Processar Relatório de Tracking", font=("Segoe UI", 26, "bold"), text_color=COLOR_SIDEBAR).pack(pady=(0, 4))
-        ctk.CTkLabel(wrapper, text="Identificação de filial, auditoria e disparo automático.", font=("Segoe UI", 13), text_color="gray").pack(pady=(0, 16))
+        # --- 1. planilha ---
+        c1 = self.cartao(passos, 1, "Importar a planilha de tracking",
+                         "A filial é identificada pelo CNPJ que estiver no arquivo.")
+        linha1 = ctk.CTkFrame(c1, fg_color="transparent")
+        linha1.pack(fill="x")
+        self.btn_upload = ctk.CTkButton(
+            linha1, text="📂  Escolher arquivo...", font=FONTE_CORPO,
+            height=38, width=200, fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
+            command=self.acao_upload)
+        self.btn_upload.pack(side="left")
+        self.lbl_arquivo = ctk.CTkLabel(linha1, text="Nenhuma planilha carregada.",
+                                        font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+                                        anchor="w")
+        self.lbl_arquivo.pack(side="left", padx=14)
 
-        frame_cfg = ctk.CTkFrame(wrapper, fg_color="#F0F8FF", corner_radius=10)
-        frame_cfg.pack(pady=5, padx=10, ipadx=14, ipady=8)
-        
-        ctk.CTkLabel(frame_cfg, text="Time Detectado / Cópia (CC):", font=("Segoe UI", 11, "bold")).pack(pady=(4, 2))
-        self.opt_filial_painel = ctk.CTkOptionMenu(frame_cfg, values=list(self.config_times.keys()), width=220, fg_color=COLOR_SIDEBAR, height=30)
-        self.opt_filial_painel.pack(pady=3)
-        self.entry_cc = ctk.CTkEntry(frame_cfg, placeholder_text="E-mails CC", width=380, justify="center", height=32)
-        self.entry_cc.pack(pady=(4, 6), padx=12)
+        # --- 2. destinatarios ---
+        c2 = self.cartao(passos, 2, "Conferir quem recebe a cópia",
+                         "O time da filial entra em CC de todas as cobranças.")
+        grade = ctk.CTkFrame(c2, fg_color="transparent")
+        grade.pack(fill="x")
+        grade.grid_columnconfigure(1, weight=1)
 
-        action_frame = ctk.CTkFrame(wrapper, fg_color="transparent")
-        action_frame.pack(pady=10)
+        ctk.CTkLabel(grade, text="Filial", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").grid(
+            row=0, column=0, sticky="w", pady=(0, 4))
+        ctk.CTkLabel(grade, text="E-mails em cópia", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").grid(
+            row=0, column=1, sticky="w", padx=(12, 0), pady=(0, 4))
 
-        col_all = ctk.CTkFrame(action_frame, fg_color="#F4F6F7", corner_radius=10)
-        col_all.pack(side="left", padx=10, ipadx=12, ipady=10)
-        ctk.CTkLabel(col_all, text="Operação em Lote", font=("Segoe UI", 13, "bold")).pack(pady=(4, 4))
-        self.btn_upload = ctk.CTkButton(col_all, text="📂 1. IMPORTAR PLANILHA", font=("Segoe UI", 13, "bold"), height=40, width=220, fg_color=COLOR_SIDEBAR, command=self.acao_upload)
-        self.btn_upload.pack(pady=5, padx=10)
-        self.sw_force = ctk.CTkSwitch(col_all, text="Forçar Envio (Ignorar hoje)", variable=self.var_force_send, onvalue=True, offvalue=False, font=("Segoe UI", 11))
-        self.sw_force.pack(pady=5)
-        self.btn_disparar = ctk.CTkButton(col_all, text="🚀 2. DISPARAR TUDO", font=("Segoe UI", 13, "bold"), height=40, width=220, fg_color=COLOR_SUCCESS, state="disabled", command=self.acao_disparar)
-        self.btn_disparar.pack(pady=5, padx=10)
+        self.opt_filial_painel = ctk.CTkOptionMenu(
+            grade, values=list(self.config_times.keys()), width=120, height=34,
+            font=FONTE_CORPO, fg_color=COLOR_SIDEBAR, button_color=COLOR_BTN_HOVER)
+        self.opt_filial_painel.grid(row=1, column=0, sticky="w")
+        self.entry_cc = ctk.CTkEntry(
+            grade, placeholder_text="nome@fotus.com.br; outro@fotus.com.br",
+            height=34, font=FONTE_CORPO, border_color=COLOR_BORDA)
+        self.entry_cc.grid(row=1, column=1, sticky="ew", padx=(12, 0))
 
-        col_one = ctk.CTkFrame(action_frame, fg_color="#FDF2E9", corner_radius=10)
-        col_one.pack(side="left", padx=10, ipadx=12, ipady=10, fill="y")
-        ctk.CTkLabel(col_one, text="Disparo Único / Forçado", font=("Segoe UI", 13, "bold"), text_color="#D35400").pack(pady=(4, 4))
-        self.opt_transp_individual = ctk.CTkOptionMenu(col_one, values=["Carregue a planilha..."], width=220, height=34, fg_color=COLOR_ACCENT, button_color="#D35400")
-        self.opt_transp_individual.pack(pady=8, padx=10)
-        self.btn_disparar_individual = ctk.CTkButton(col_one, text="✈️ ENVIAR SELECIONADO", font=("Segoe UI", 12, "bold"), height=40, width=220, fg_color="#E67E22", state="disabled", command=self.acao_disparar_individual)
-        self.btn_disparar_individual.pack(pady=(16, 5), padx=10)
+        # --- 3. disparo ---
+        c3 = self.cartao(passos, 3, "Disparar as cobranças",
+                         "Só entram transportadoras em trânsito e fora do prazo.")
+        self.btn_disparar = ctk.CTkButton(
+            c3, text="🚀  Disparar todas as pendências",
+            font=("Segoe UI Semibold", 14), height=44,
+            fg_color=COLOR_SUCCESS, hover_color="#1E8449",
+            state="disabled", command=self.acao_disparar)
+        self.btn_disparar.pack(fill="x")
+        self.sw_force = ctk.CTkSwitch(
+            c3, text="Forçar envio (ignorar quem já recebeu hoje)",
+            variable=self.var_force_send, onvalue=True, offvalue=False,
+            font=FONTE_APOIO, progress_color=COLOR_ACCENT)
+        self.sw_force.pack(anchor="w", pady=(12, 0))
 
-        log_frame = ctk.CTkFrame(card, fg_color="transparent")
-        log_frame.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 20))
-        
-        lbl_log_title = ctk.CTkLabel(log_frame, text="Log de Operações:", font=("Segoe UI", 11, "bold"), text_color="gray", anchor="w")
-        lbl_log_title.pack(fill="x")
-        self.txt_log_operacoes = ctk.CTkTextbox(log_frame, height=100, fg_color="#F1F1F1", text_color="#333", font=("Consolas", 11))
-        self.txt_log_operacoes.pack(fill="x", pady=2)
+        ctk.CTkFrame(c3, height=1, fg_color=COLOR_BORDA).pack(fill="x", pady=16)
+        ctk.CTkLabel(c3, text="Ou envie para uma transportadora específica",
+                     font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
+                     anchor="w").pack(fill="x", pady=(0, 8))
+
+        linha3 = ctk.CTkFrame(c3, fg_color="transparent")
+        linha3.pack(fill="x")
+        self.opt_transp_individual = ctk.CTkOptionMenu(
+            linha3, values=["Carregue a planilha..."], width=300, height=36,
+            font=FONTE_CORPO, fg_color="#44546F", button_color="#374661")
+        self.opt_transp_individual.pack(side="left")
+        self.btn_disparar_individual = ctk.CTkButton(
+            linha3, text="Enviar", font=FONTE_CORPO, height=36, width=120,
+            fg_color="transparent", border_width=1, border_color=COLOR_SIDEBAR,
+            text_color=COLOR_SIDEBAR, hover_color="#E4EAF4",
+            state="disabled", command=self.acao_disparar_individual)
+        self.btn_disparar_individual.pack(side="left", padx=10)
+
+        # --- log ---
+        log_frame = ctk.CTkFrame(self.main_frame, fg_color=COLOR_CARD, corner_radius=12,
+                                 border_width=1, border_color=COLOR_BORDA)
+        log_frame.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        ctk.CTkLabel(log_frame, text="Log de operações", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(
+            fill="x", padx=18, pady=(10, 3))
+        self.txt_log_operacoes = ctk.CTkTextbox(
+            log_frame, height=96, fg_color=COLOR_SUPERFICIE, text_color=COLOR_TEXTO,
+            font=FONTE_MONO, border_width=0)
+        self.txt_log_operacoes.pack(fill="x", padx=18, pady=(0, 12))
         self.txt_log_operacoes.configure(state="disabled")
-        
-        # Persistência
+
+        # Persistencia
         if self.df_atual is not None:
             self.log(f"♻️ Dados de {self.filial_atual} restaurados da memória.")
+            self.lbl_arquivo.configure(
+                text=f"Planilha de {self.filial_atual} em memória.",
+                text_color=COLOR_SUCCESS)
             self.btn_disparar.configure(state="normal")
             self.btn_disparar_individual.configure(state="normal")
             df = self.df_atual
-            cond1 = df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)
-            cond2 = df['Situação'].astype(str).str.contains("Trânsito", case=False, na=False)
+            cond1 = df[COLUNA_SITUACAO].astype(str).str.contains("Fora do prazo", case=False, na=False)
+            cond2 = df[COLUNA_SITUACAO].astype(str).str.contains("Trânsito", case=False, na=False)
             pendentes = df[cond1 & cond2]['Transportadora'].unique()
             self.opt_transp_individual.configure(values=sorted(list(pendentes)))
             sigla = self.filial_atual.split(" - ")[0]
@@ -2922,11 +3100,15 @@ class AppLogistica(ctk.CTk):
             messagebox.showerror("Erro", str(e))
 
 if __name__ == "__main__":
+    # O splash fica de pe ate a janela existir e estar desenhada. Fechando antes,
+    # como era feito, sobra um intervalo em que nada aparece na tela e o app
+    # parece ter morrido. O finally garante que uma falha na construcao nao
+    # deixe a imagem orfa na frente de tudo.
+    atualizar_splash("Iniciando...")
     try:
-        import pyi_splash
-        pyi_splash.close()
-    except ImportError:
-        pass
-        
-    app = AppLogistica()
+        app = AppLogistica()
+        app.update_idletasks()
+    finally:
+        fechar_splash()
+
     app.mainloop()

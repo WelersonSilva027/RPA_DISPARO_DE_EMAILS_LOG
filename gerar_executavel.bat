@@ -13,18 +13,23 @@ python -m pip install pyinstaller
 echo.
 
 echo [2/3] Compilando a partir do arquivo .spec...
-pyinstaller "RPA_DISPARO_DE_EMAILS_LOG.spec" --noconfirm
+rem Gera fora da pasta sincronizada: o OneDrive abre os arquivos recem
+rem criados para sincronizar e o PyInstaller nao consegue substitui-los,
+rem deixando o dist/ com a versao anterior sem avisar.
+set "SAIDA=%LOCALAPPDATA%\rpa_build"
+pyinstaller "RPA_DISPARO_DE_EMAILS_LOG.spec" --noconfirm --distpath "%SAIDA%\dist" --workpath "%SAIDA%\work"
 if errorlevel 1 goto erro
 echo.
 
 echo [3/3] Concluido.
 echo =======================================================
-echo  Executavel gerado em: dist\RPA_DISPARO_DE_EMAILS_LOG.exe
+echo  Pasta gerada em: %SAIDA%\dist\RPA_DISPARO_DE_EMAILS_LOG
 echo.
-echo  IMPORTANTE: copie o arquivo db_supabase_config.json
-echo  (ou um .env com SUPABASE_URL e SUPABASE_KEY) para a
-echo  mesma pasta do .exe, ou configure pela tela "Supabase"
-echo  na primeira execucao.
+echo  O build e uma PASTA, nao um .exe solto. Publique com:
+echo    python publicar_versao.py --pasta "%SAIDA%\dist\RPA_DISPARO_DE_EMAILS_LOG"
+echo.
+echo  Os dados do usuario ficam em %%LOCALAPPDATA%%\FOTUS,
+echo  fora da pasta do app, para sobreviverem a atualizacao.
 echo =======================================================
 goto fim
 

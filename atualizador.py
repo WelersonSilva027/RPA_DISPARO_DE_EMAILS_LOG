@@ -19,9 +19,11 @@ Este modulo nao depende de tkinter e pode ser testado isolado.
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 import requests
 
@@ -128,42 +130,74 @@ def caminho_windows(p):
     return os.path.normpath(os.path.abspath(p)).replace("/", "\\")
 
 
-def montar_script_troca(exe_atual, exe_novo, pid=None, pasta_script=None):
-    """Gera o .bat que substitui o executavel depois que o app fecha.
+def pasta_do_app():
+    """Pasta que contem o executavel, ou None rodando pelo codigo-fonte.
+
+    E ela que a atualizacao substitui por inteiro. Os dados do usuario nao
+    moram aqui de proposito (ver caminhos.py), senao sumiriam a cada versao.
+    """
+    exe = executavel_atual()
+    return os.path.dirname(exe) if exe else None
+
+
+def extrair_zip(caminho_zip, destino):
+    """Extrai o ZIP publicado e devolve a pasta do aplicativo dentro dele.
+
+    Recusa entradas que escapem do destino. Um ZIP e um arquivo baixado da
+    internet: sem essa checagem, um membro chamado ".." sobrescreveria
+    arquivos fora da pasta de destino.
+    """
+    if os.path.exists(destino):
+        shutil.rmtree(destino, ignore_errors=True)
+    os.makedirs(destino, exist_ok=True)
+
+    raiz = os.path.realpath(destino)
+    with zipfile.ZipFile(caminho_zip) as z:
+        for membro in z.namelist():
+            alvo = os.path.realpath(os.path.join(destino, membro))
+            if alvo != raiz and not alvo.startswith(raiz + os.sep):
+                raise IOError(f"entrada suspeita no pacote: {membro}")
+        z.extractall(destino)
+
+    # O ZIP traz uma pasta unica na raiz; e ela que vai para o lugar do app.
+    itens = [os.path.join(destino, n) for n in os.listdir(destino)]
+    pastas = [i for i in itens if os.path.isdir(i)]
+    if len(pastas) == 1 and len(itens) == 1:
+        return pastas[0]
+    return destino
+
+
+def montar_script_troca(pasta_atual, pasta_nova, nome_exe, pid=None, pasta_script=None):
+    """Gera o .bat que substitui a pasta do aplicativo depois que ele fecha.
+
+    O script fica na pasta ACIMA da instalacao, nunca dentro dela: o cmd mantem
+    o .bat aberto enquanto executa, e ele seria renomeado junto com a pasta que
+    esta substituindo.
 
     A espera e por PID, nao por nome: o tasklist corta o nome da imagem em 25
     caracteres e "RPA_DISPARO_DE_EMAILS_LOG.exe" nao aparece inteiro, entao
     filtrar por nome nunca casaria.
 
-    A troca e feita renomeando, nao sobrescrevendo. O Windows permite renomear
-    um .exe em uso, mas nao sobrescreve-lo; renomear primeiro deixa o nome
-    livre e torna a operacao possivel mesmo se algum processo demorar a sair.
-    Nao use copy como teste de "o app ja fechou": copiar um executavel em
-    execucao e permitido e o teste passaria sempre.
-
-    A renomeacao e tentada varias vezes: um build onefile roda como dois
-    processos e o filho pode segurar o arquivo por alguns instantes depois
-    que o principal ja saiu. Desistir na primeira falha deixaria a
-    atualizacao pela metade.
-
-    Apagar o binario anterior tambem e tentado varias vezes. O Windows leva
-    um instante para liberar a imagem de um processo recem-encerrado, e um
-    unico del logo apos a troca falha calado, deixando um arquivo de 48 MB
-    ao lado do executavel.
+    A troca e por renomeacao, tentada varias vezes. O Windows so deixa renomear
+    a pasta depois que nenhum arquivo dela esta em uso, e um app recem-fechado
+    pode segurar o executavel por alguns instantes. Renomear primeiro deixa o
+    nome livre e preserva a versao anterior para restaurar, caso a instalacao
+    falhe no meio.
     """
-    exe_atual = caminho_windows(exe_atual)
-    exe_novo = caminho_windows(exe_novo)
-    pasta = caminho_windows(pasta_script or os.path.dirname(exe_atual))
-    caminho_bat = os.path.join(pasta, "_atualizar_rpa.bat")
+    pasta_atual = caminho_windows(pasta_atual)
+    pasta_nova = caminho_windows(pasta_nova)
+    acima = pasta_script or os.path.dirname(pasta_atual)
+    caminho_bat = os.path.join(caminho_windows(acima), "_atualizar_rpa.bat")
     pid = int(pid) if pid else os.getpid()
 
     conteudo = f"""@echo off
 chcp 65001 >nul
 title Atualizando RPA Disparo de Emails LOG
 
-set "EXE={exe_atual}"
-set "NOVO={exe_novo}"
-set "ANTERIOR={exe_atual}.anterior"
+set "PASTA={pasta_atual}"
+set "NOVA={pasta_nova}"
+set "ANTERIOR={pasta_atual}.anterior"
+set "EXE={pasta_atual}\\{nome_exe}"
 set "PID={pid}"
 
 echo Aguardando o aplicativo fechar...
@@ -178,20 +212,20 @@ timeout /t 1 /nobreak >nul
 goto esperar
 
 :trocar
-echo Substituindo o executavel...
+echo Instalando a versao nova...
 set TROCA=0
 
 :tentar
 set /a TROCA+=1
-del "%ANTERIOR%" >nul 2>&1
-move /y "%EXE%" "%ANTERIOR%" >nul 2>&1
+rmdir /s /q "%ANTERIOR%" >nul 2>&1
+move /y "%PASTA%" "%ANTERIOR%" >nul 2>&1
 if not errorlevel 1 goto instalar
 if %TROCA% GEQ 15 goto falhou
 timeout /t 2 /nobreak >nul
 goto tentar
 
 :instalar
-move /y "%NOVO%" "%EXE%" >nul 2>&1
+move /y "%NOVA%" "%PASTA%" >nul 2>&1
 if errorlevel 1 goto restaurar
 
 echo Pronto. Reabrindo...
@@ -201,7 +235,7 @@ set LIMPEZA=0
 :limpar
 if not exist "%ANTERIOR%" goto fim
 set /a LIMPEZA+=1
-del "%ANTERIOR%" >nul 2>&1
+rmdir /s /q "%ANTERIOR%" >nul 2>&1
 if not exist "%ANTERIOR%" goto fim
 if %LIMPEZA% GEQ 10 goto fim
 timeout /t 1 /nobreak >nul
@@ -209,7 +243,7 @@ goto limpar
 
 :restaurar
 echo Falha ao instalar a versao nova. Restaurando a anterior...
-move /y "%ANTERIOR%" "%EXE%" >nul 2>&1
+move /y "%ANTERIOR%" "%PASTA%" >nul 2>&1
 start "" "%EXE%"
 goto fim
 

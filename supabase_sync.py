@@ -8,22 +8,28 @@ import sys
 import requests
 from dotenv import load_dotenv
 
-def _diretorio_base():
-    """Pasta do executavel empacotado ou do script em desenvolvimento."""
-    if getattr(sys, "frozen", False):
-        return os.path.dirname(sys.executable)
-    return os.path.dirname(os.path.abspath(__file__))
+import caminhos
 
 
-# Caminho absoluto: o config acompanha o app, nao o diretorio de trabalho do atalho.
-ARQUIVO_SUPABASE_CFG = os.path.join(_diretorio_base(), "db_supabase_config.json")
+def _pasta_do_app():
+    """Onde procurar um .env: ao lado do executavel ou do script.
+
+    Nao e a pasta de dados. O .env e do mantenedor, acompanha o
+    aplicativo; os dados do usuario ficam em outro lugar (caminhos.py).
+    """
+    return caminhos.pasta_do_executavel() or os.path.dirname(os.path.abspath(__file__))
+
+# Caminho absoluto, e fora da pasta do aplicativo: a atualizacao substitui
+# aquela pasta inteira, e a credencial digitada pelo usuario sumiria a cada
+# versao nova. Ver caminhos.py.
+ARQUIVO_SUPABASE_CFG = os.path.join(caminhos.diretorio_dados(), "db_supabase_config.json")
 
 
 def _carregar_envs():
     """Carrega variaveis de .env no diretorio atual e ao lado do executavel/script."""
     caminhos = [
         os.path.join(os.path.abspath("."), ".env"),
-        os.path.join(_diretorio_base(), ".env"),
+        os.path.join(_pasta_do_app(), ".env"),
     ]
 
     for caminho in caminhos:

@@ -154,7 +154,9 @@ checar("MT cadastrado", "MT" in _siglas_mapa, True)
 # ---------------------------------------------------------------------------
 import hashlib
 import os
+import shutil
 import tempfile
+import zipfile
 
 import atualizador
 
@@ -234,45 +236,87 @@ try:
 finally:
     atualizador.requests.get = _orig
 
-print("script de troca")
+print("script de troca da pasta")
 with tempfile.TemporaryDirectory() as tmp:
-    exe = os.path.join(tmp, "App.exe")
-    novo = os.path.join(tmp, "_nova_versao.exe")
-    open(exe, "wb").write(b"antigo")
-    open(novo, "wb").write(b"novo")
-    bat = atualizador.montar_script_troca(exe, novo, pid=4242)
+    pasta = os.path.join(tmp, "RPA_DISPARO_DE_EMAILS_LOG")
+    nova = os.path.join(tmp, "_rpa_nova_versao")
+    os.makedirs(pasta)
+    os.makedirs(nova)
+    open(os.path.join(pasta, "RPA_DISPARO_DE_EMAILS_LOG.exe"), "wb").write(b"antigo")
+    bat = atualizador.montar_script_troca(
+        pasta, nova, "RPA_DISPARO_DE_EMAILS_LOG.exe", pid=4242)
     texto = open(bat, encoding="utf-8").read()
-    exe_win = atualizador.caminho_windows(exe)
-    novo_win = atualizador.caminho_windows(novo)
+    pasta_win = atualizador.caminho_windows(pasta)
+
     checar("script foi criado", os.path.isfile(bat), True)
-    checar("aponta para o executavel atual", exe_win in texto, True)
-    checar("aponta para o arquivo baixado", novo_win in texto, True)
-    checar("guarda copia do binario anterior", ".anterior" in texto, True)
-    checar("restaura se a troca falhar", ":restaurar" in texto, True)
+    checar("aponta para a instalacao atual", pasta_win in texto, True)
+    checar("aponta para a pasta extraida", atualizador.caminho_windows(nova) in texto, True)
+    checar("guarda a versao anterior", ".anterior" in texto, True)
+    checar("restaura se a instalacao falhar", ":restaurar" in texto, True)
     checar("reabre o app no fim", 'start "" "%EXE%"' in texto, True)
     checar("desiste em vez de esperar para sempre", "GTR 90" in texto, True)
 
+    # O cmd mantem o .bat aberto enquanto roda: dentro da pasta trocada, ele
+    # seria renomeado junto e o script morreria no meio da substituicao.
+    checar("o script fica fora da pasta que ele substitui",
+           os.path.dirname(os.path.abspath(bat)).lower(),
+           os.path.dirname(os.path.abspath(pasta)).lower())
+
     # O cmd.exe le "/" como inicio de switch: um caminho com barra normal faz
-    # move e copy falharem calados, e a atualizacao nao acontece.
+    # move e rmdir falharem calados, e a atualizacao nao acontece.
     checar("nenhuma barra normal nos caminhos do script",
-           [l for l in texto.splitlines() if l.startswith('set "EXE=') and "/" in l], [])
-    checar("caminho convertido para barra invertida", "/" in exe_win, False)
+           [l for l in texto.splitlines() if l.startswith('set "PASTA=') and "/" in l], [])
+    checar("o exe e montado dentro da pasta nova",
+           'set "EXE=' + pasta_win + chr(92) + 'RPA_DISPARO_DE_EMAILS_LOG.exe"' in texto, True)
 
     # tasklist corta o nome da imagem em 25 caracteres, entao a espera e por PID.
     checar("espera pelo PID, nao pelo nome", 'PID eq %PID%' in texto, True)
     checar("o PID recebido vai para o script", 'set "PID=4242"' in texto, True)
 
-    # Renomear um exe em uso e permitido no Windows; sobrescrever nao e.
-    checar("troca por renomeacao, nao por sobrescrita",
-           'move /y "%EXE%" "%ANTERIOR%"' in texto, True)
+    # Renomear a pasta so e possivel depois que nada dentro dela esta em uso;
+    # por isso ha novas tentativas em vez de desistir na primeira falha.
+    checar("troca por renomeacao da pasta",
+           'move /y "%PASTA%" "%ANTERIOR%"' in texto, True)
+    checar("insiste antes de desistir", "TROCA% GEQ" in texto, True)
     checar("nao usa copy como teste de app fechado", "copy /y" in texto, False)
 
-    # O Windows demora um instante para liberar a imagem do processo que
-    # acabou de sair; um unico del falha calado e deixa 48 MB de lixo.
-    checar("insiste para apagar o binario anterior", ":limpar" in texto, True)
+    # Sobrar a instalacao anterior significa 108 MB parados ao lado do app.
+    checar("insiste para apagar a versao anterior", ":limpar" in texto, True)
     checar("mas desiste em vez de travar a janela", "LIMPEZA% GEQ" in texto, True)
     checar("so limpa depois de reabrir o app",
            texto.index('start "" "%EXE%"') < texto.index(":limpar"), True)
+
+print("pacote ZIP")
+with tempfile.TemporaryDirectory() as tmp:
+    origem = os.path.join(tmp, "RPA_DISPARO_DE_EMAILS_LOG")
+    os.makedirs(os.path.join(origem, "_internal"))
+    open(os.path.join(origem, "RPA_DISPARO_DE_EMAILS_LOG.exe"), "wb").write(b"exe")
+    open(os.path.join(origem, "_internal", "x.dll"), "wb").write(b"dll")
+    zipado = shutil.make_archive(os.path.join(tmp, "pacote"), "zip", tmp,
+                                 "RPA_DISPARO_DE_EMAILS_LOG")
+
+    destino = os.path.join(tmp, "saida")
+    pasta = atualizador.extrair_zip(zipado, destino)
+    checar("extrai e devolve a pasta do app",
+           os.path.basename(pasta), "RPA_DISPARO_DE_EMAILS_LOG")
+    checar("o executavel veio junto",
+           os.path.isfile(os.path.join(pasta, "RPA_DISPARO_DE_EMAILS_LOG.exe")), True)
+    checar("as dependencias vieram junto",
+           os.path.isfile(os.path.join(pasta, "_internal", "x.dll")), True)
+
+    # Um ZIP e arquivo baixado da internet: um membro apontando para fora
+    # sobrescreveria arquivos do usuario.
+    malicioso = os.path.join(tmp, "malicioso.zip")
+    with zipfile.ZipFile(malicioso, "w") as z:
+        z.writestr("../fuga.txt", "nao deveria sair")
+    try:
+        atualizador.extrair_zip(malicioso, os.path.join(tmp, "saida2"))
+        recusou = False
+    except IOError:
+        recusou = True
+    checar("RECUSA pacote que escreve fora da pasta", recusou, True)
+    checar("nada escapou", os.path.exists(os.path.join(tmp, "fuga.txt")), False)
+
 
 print()
 if _falhas:

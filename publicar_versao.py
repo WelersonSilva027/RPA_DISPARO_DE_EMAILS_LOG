@@ -23,7 +23,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 
 import requests
 
@@ -34,8 +36,8 @@ BUCKET = "app-releases"
 # Nome fixo, sempre apontando para a versao corrente. E o link que o time
 # usa para instalar pela primeira vez e que fica publicado no README: se
 # fosse versionado, quebraria a cada release.
-NOME_ESTAVEL = "RPA_DISPARO_DE_EMAILS_LOG.exe"
-EXE_PADRAO = os.path.join("dist", "RPA_DISPARO_DE_EMAILS_LOG.exe")
+NOME_ESTAVEL = "RPA_DISPARO_DE_EMAILS_LOG.zip"
+PASTA_PADRAO = os.path.join("dist", "RPA_DISPARO_DE_EMAILS_LOG")
 
 
 def ler_versao_do_fonte(caminho="app_logistica.py"):
@@ -58,6 +60,18 @@ def ler_url_projeto():
     if not url:
         raise SystemExit("URL do Supabase nao encontrada (db_supabase_config.json ou SUPABASE_URL).")
     return url
+
+
+def compactar(pasta):
+    """Compacta a pasta do build num ZIP temporario e devolve o caminho.
+
+    O ZIP carrega a pasta inteira, com o nome dela na raiz: e assim que o
+    aplicativo a extrai e a poe no lugar da instalacao anterior.
+    """
+    pasta = os.path.abspath(pasta.rstrip("/").rstrip(os.sep))
+    raiz, nome = os.path.dirname(pasta), os.path.basename(pasta)
+    destino = os.path.join(tempfile.gettempdir(), f"{nome}_publicacao")
+    return shutil.make_archive(destino, "zip", raiz, nome)
 
 
 def enviar_e_conferir(url_projeto, cabecalho, caminho_local, nome_remoto, sha_esperado):
@@ -95,7 +109,8 @@ Versao NAO registrada, para que ninguem baixe um binario corrompido."""
 
 def main():
     ap = argparse.ArgumentParser(description="Publica uma nova versao do app.")
-    ap.add_argument("--exe", default=EXE_PADRAO, help=f"caminho do executavel (padrao: {EXE_PADRAO})")
+    ap.add_argument("--pasta", default=PASTA_PADRAO,
+                    help=f"pasta do build onedir (padrao: {PASTA_PADRAO})")
     ap.add_argument("--notas", default="", help="o que mudou nesta versao (aparece para o usuario)")
     ap.add_argument("--obrigatoria", action="store_true", help="forca a atualizacao sem perguntar")
     ap.add_argument("--dry-run", action="store_true", help="confere tudo sem enviar")
@@ -104,13 +119,21 @@ def main():
     versao = ler_versao_do_fonte()
     url_projeto = ler_url_projeto()
 
-    if not os.path.isfile(args.exe):
-        raise SystemExit(f"Executavel nao encontrado: {args.exe}\nRode gerar_executavel.bat antes.")
+    if not os.path.isdir(args.pasta):
+        raise SystemExit(
+            f"""Pasta do build nao encontrada: {args.pasta}
+Rode gerar_executavel.bat antes (o build agora gera uma pasta, nao um .exe)."""
+        )
+    exe_na_pasta = os.path.join(args.pasta, "RPA_DISPARO_DE_EMAILS_LOG.exe")
+    if not os.path.isfile(exe_na_pasta):
+        raise SystemExit(f"A pasta existe mas nao contem o executavel: {exe_na_pasta}")
 
-    tamanho = os.path.getsize(args.exe)
+    print("Compactando a pasta do aplicativo...")
+    pacote = compactar(args.pasta)
+    tamanho = os.path.getsize(pacote)
     print("Calculando SHA-256...")
-    sha = atualizador.sha256_arquivo(args.exe)
-    nome_remoto = f"RPA_DISPARO_DE_EMAILS_LOG_v{versao}.exe"
+    sha = atualizador.sha256_arquivo(pacote)
+    nome_remoto = f"RPA_DISPARO_DE_EMAILS_LOG_v{versao}.zip"
     # url_download fica versionada de proposito: ela e gravada junto com o
     # SHA-256 desta versao. Se apontasse para o nome fixo, uma publicacao
     # posterior trocaria o arquivo sob um hash ja registrado e toda
@@ -120,7 +143,8 @@ def main():
 
     print()
     print("  versao   :", versao)
-    print("  arquivo  :", args.exe, f"({tamanho / 1048576:.1f} MB)")
+    print("  pacote   :", os.path.basename(pacote), f"({tamanho / 1048576:.1f} MB)")
+    print("  conteudo :", args.pasta)
     print("  sha256   :", sha)
     print("  destino  :", nome_remoto)
     print("  url      :", url_download)
@@ -144,7 +168,7 @@ def main():
     cabecalho = {"apikey": chave, "Authorization": f"Bearer {chave}"}
 
     print("Enviando o executavel para o Storage...")
-    enviar_e_conferir(url_projeto, cabecalho, args.exe, nome_remoto, sha)
+    enviar_e_conferir(url_projeto, cabecalho, pacote, nome_remoto, sha)
     print("  enviado e conferido.")
 
     print("Registrando a versao...")
@@ -172,7 +196,7 @@ def main():
     # ja esta registrada e a atualizacao automatica funciona; o link apenas
     # continua servindo a versao anterior, que se atualiza sozinha na abertura.
     print("Atualizando o link fixo de download...")
-    enviar_e_conferir(url_projeto, cabecalho, args.exe, NOME_ESTAVEL, sha)
+    enviar_e_conferir(url_projeto, cabecalho, pacote, NOME_ESTAVEL, sha)
     print("  ", url_estavel)
 
     print()
