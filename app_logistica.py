@@ -946,7 +946,8 @@ class AppLogistica(ctk.CTk):
                 # resultado traz a pasta ja extraida. O PID vai para o script:
                 # ele espera ESTE processo sair antes de trocar a pasta.
                 bat = atualizador.montar_script_troca(
-                    pasta_app, resultado, os.path.basename(exe_atual), pid=os.getpid()
+                    pasta_app, resultado, os.path.basename(exe_atual), pid=os.getpid(),
+                    pasta_extracao=pasta_extraida,
                 )
                 atualizador.disparar_troca(bat)
             except Exception as e:

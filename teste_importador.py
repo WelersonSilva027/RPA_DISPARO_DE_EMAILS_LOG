@@ -256,6 +256,69 @@ with tempfile.TemporaryDirectory() as tmp:
     checar("reabre o app no fim", 'start "" "%EXE%"' in texto, True)
     checar("desiste em vez de esperar para sempre", "GTR 90" in texto, True)
 
+    # Incidente da 35.4: o cmd herdava o diretorio atual do aplicativo, que e a
+    # propria pasta a renomear. O Windows recusa renomear a pasta que e o
+    # diretorio atual de um processo, entao o move falhava "em uso por outro
+    # processo" nas 15 tentativas e ninguem recebia a versao nova.
+    checar("sai da pasta antes de tentar renomear", 'cd /d "%~dp0"' in texto, True)
+    checar("o cd vem antes do primeiro move",
+           texto.index('cd /d "%~dp0"') < texto.index("move /y"), True)
+    checar("registra o resultado num log", "_atualizacao.log" in texto, True)
+
+    # Com Git ou utilitarios Unix no PATH, "find" e "timeout" resolvem para as
+    # versoes GNU e a espera pelo aplicativo acaba na hora: a troca seria
+    # tentada com ele ainda aberto, e falharia.
+    checar("chama tasklist, find e timeout pelo caminho do Windows",
+           [c for c in ("tasklist.exe", "find.exe", "timeout.exe")
+            if '"%SYS%' + chr(92) + c + '"' not in texto], [])
+    checar("define onde fica o System32", 'set "SYS=%SystemRoot%' in texto, True)
+
+    # O script e montado com f-string, onde "\t" e "\f" viram tabulacao e
+    # avanco de pagina sem aviso nenhum e o comando sai corrompido.
+    checar("nenhum escape acidental virou caractere de controle",
+           [repr(l) for l in texto.splitlines()
+            if any(c in l for c in "\t\f\v\b\r\a")], [])
+
+    # A casca da extracao ficava na pasta do usuario depois de cada atualizacao.
+    # No layout real o pacote tem pasta de topo, entao a versao nova fica DENTRO
+    # da pasta de extracao e so a casca sobra para apagar.
+    dentro = os.path.join(nova, "RPA_DISPARO_DE_EMAILS_LOG")
+    bat2 = atualizador.montar_script_troca(
+        pasta, dentro, "RPA_DISPARO_DE_EMAILS_LOG.exe", pid=4242, pasta_extracao=nova)
+    checar("apaga a casca da extracao no fim",
+           'set "EXTRACAO=' + atualizador.caminho_windows(nova) + '"'
+           in open(bat2, encoding="utf-8").read(), True)
+
+    # Quando o zip nao tem pasta de topo, extrair_zip devolve a propria pasta de
+    # extracao: apaga-la levaria junto o aplicativo recem-instalado.
+    bat3 = atualizador.montar_script_troca(
+        pasta, nova, "RPA_DISPARO_DE_EMAILS_LOG.exe", pid=4242, pasta_extracao=nova)
+    checar("nao apaga a extracao quando ela e a propria versao nova",
+           'set "EXTRACAO="' in open(bat3, encoding="utf-8").read(), True)
+
+    # E nunca uma pasta que contenha a instalacao: seria apagar o aplicativo.
+    bat4 = atualizador.montar_script_troca(
+        pasta, dentro, "RPA_DISPARO_DE_EMAILS_LOG.exe", pid=4242, pasta_extracao=tmp)
+    checar("nao apaga uma pasta que contem o aplicativo",
+           'set "EXTRACAO="' in open(bat4, encoding="utf-8").read(), True)
+
+    disparos = {}
+
+    class _PopenFalso:
+        def __init__(self, *args, **kwargs):
+            disparos["args"], disparos["kwargs"] = args, kwargs
+
+    _popen_real = atualizador.subprocess.Popen
+    atualizador.subprocess.Popen = _PopenFalso
+    try:
+        atualizador.disparar_troca(bat)
+    finally:
+        atualizador.subprocess.Popen = _popen_real
+
+    checar("a troca nao e disparada de dentro da pasta trocada",
+           os.path.abspath(disparos["kwargs"]["cwd"]).lower(),
+           os.path.abspath(tmp).lower())
+
     # O cmd mantem o .bat aberto enquanto roda: dentro da pasta trocada, ele
     # seria renomeado junto e o script morreria no meio da substituicao.
     checar("o script fica fora da pasta que ele substitui",

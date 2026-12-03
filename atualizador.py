@@ -167,7 +167,8 @@ def extrair_zip(caminho_zip, destino):
     return destino
 
 
-def montar_script_troca(pasta_atual, pasta_nova, nome_exe, pid=None, pasta_script=None):
+def montar_script_troca(pasta_atual, pasta_nova, nome_exe, pid=None, pasta_script=None,
+                        pasta_extracao=None):
     """Gera o .bat que substitui a pasta do aplicativo depois que ele fecha.
 
     O script fica na pasta ACIMA da instalacao, nunca dentro dela: o cmd mantem
@@ -190,15 +191,48 @@ def montar_script_troca(pasta_atual, pasta_nova, nome_exe, pid=None, pasta_scrip
     caminho_bat = os.path.join(caminho_windows(acima), "_atualizar_rpa.bat")
     pid = int(pid) if pid else os.getpid()
 
+    # A pasta onde o pacote foi extraido vira uma casca vazia depois que a
+    # versao nova sai de dentro dela, e ficava para tras na pasta do usuario.
+    # O script a apaga no fim, mas so depois de provar que ela nao contem o
+    # aplicativo: quando o zip nao traz pasta de topo, extrair_zip devolve a
+    # propria pasta de extracao, e um rmdir ali levaria junto a instalacao que
+    # acabou de ser feita - ou, se alguem informar a pasta de cima, tudo.
+    extracao = caminho_windows(pasta_extracao) if pasta_extracao else ""
+    if extracao:
+        raiz = extracao.rstrip("\\").lower() + "\\"
+        instalacao = pasta_atual.rstrip("\\").lower() + "\\"
+        # A versao nova estar dentro dela e o caso normal e esperado: quando o
+        # rmdir roda, ela ja foi movida para fora. O que nao pode e a extracao
+        # ser a propria versao nova, nem conter a pasta do aplicativo.
+        if raiz == pasta_nova.rstrip("\\").lower() + "\\" or instalacao.startswith(raiz):
+            extracao = ""
+
     conteudo = f"""@echo off
 chcp 65001 >nul
 title Atualizando RPA Disparo de Emails LOG
+
+rem O diretorio atual chega herdado do aplicativo e costuma ser a PROPRIA pasta
+rem que este script vai renomear. O Windows nao renomeia uma pasta que e o
+rem diretorio atual de algum processo, entao o move falhava com "em uso por
+rem outro processo" nas 15 tentativas. Sair para a pasta de cima, onde este
+rem .bat esta, solta a pasta antes da primeira tentativa.
+cd /d "%~dp0"
 
 set "PASTA={pasta_atual}"
 set "NOVA={pasta_nova}"
 set "ANTERIOR={pasta_atual}.anterior"
 set "EXE={pasta_atual}\\{nome_exe}"
 set "PID={pid}"
+set "EXTRACAO={extracao}"
+set "LOG=%~dp0_atualizacao.log"
+
+rem tasklist, find e timeout sao chamados pelo caminho completo. Numa maquina
+rem com Git ou utilitarios Unix no PATH, "find" e "timeout" resolvem para as
+rem versoes GNU, que entendem outros parametros: a espera pelo aplicativo
+rem terminaria na hora e a troca seria tentada com ele ainda aberto.
+set "SYS=%SystemRoot%\\System32"
+
+>>"%LOG%" echo [%DATE% %TIME%] inicio - pasta=%PASTA%
 
 echo Aguardando o aplicativo fechar...
 set TENTATIVA=0
@@ -206,9 +240,9 @@ set TENTATIVA=0
 :esperar
 set /a TENTATIVA+=1
 if %TENTATIVA% GTR 90 goto trocar
-tasklist /FI "PID eq %PID%" /NH 2>nul | find "%PID%" >nul
+"%SYS%\\tasklist.exe" /FI "PID eq %PID%" /NH 2>nul | "%SYS%\\find.exe" "%PID%" >nul
 if errorlevel 1 goto trocar
-timeout /t 1 /nobreak >nul
+"%SYS%\\timeout.exe" /t 1 /nobreak >nul
 goto esperar
 
 :trocar
@@ -221,15 +255,18 @@ rmdir /s /q "%ANTERIOR%" >nul 2>&1
 move /y "%PASTA%" "%ANTERIOR%" >nul 2>&1
 if not errorlevel 1 goto instalar
 if %TROCA% GEQ 15 goto falhou
-timeout /t 2 /nobreak >nul
+"%SYS%\\timeout.exe" /t 2 /nobreak >nul
 goto tentar
 
 :instalar
 move /y "%NOVA%" "%PASTA%" >nul 2>&1
 if errorlevel 1 goto restaurar
 
+>>"%LOG%" echo [%DATE% %TIME%] troca concluida, reabrindo
 echo Pronto. Reabrindo...
 start "" "%EXE%"
+
+if defined EXTRACAO rmdir /s /q "%EXTRACAO%" >nul 2>&1
 
 set LIMPEZA=0
 :limpar
@@ -238,18 +275,25 @@ set /a LIMPEZA+=1
 rmdir /s /q "%ANTERIOR%" >nul 2>&1
 if not exist "%ANTERIOR%" goto fim
 if %LIMPEZA% GEQ 10 goto fim
-timeout /t 1 /nobreak >nul
+"%SYS%\\timeout.exe" /t 1 /nobreak >nul
 goto limpar
 
 :restaurar
+>>"%LOG%" echo [%DATE% %TIME%] falha ao instalar a nova - restaurando a anterior
 echo Falha ao instalar a versao nova. Restaurando a anterior...
 move /y "%ANTERIOR%" "%PASTA%" >nul 2>&1
 start "" "%EXE%"
 goto fim
 
 :falhou
-echo Nao foi possivel atualizar: o aplicativo continua aberto.
-echo Feche o RPA e execute este arquivo novamente.
+>>"%LOG%" echo [%DATE% %TIME%] nao foi possivel renomear a pasta em 15 tentativas
+echo.
+echo Nao foi possivel trocar a pasta: algo ainda esta usando o aplicativo.
+echo A versao anterior continua instalada e funcionando.
+echo.
+echo Feche o RPA, feche as janelas abertas na pasta dele e execute
+echo este arquivo novamente com um duplo clique.
+echo.
 pause
 
 :fim
@@ -267,11 +311,16 @@ def disparar_troca(caminho_bat):
     falha de imediato, as esperas do script evaporam e a troca e tentada antes
     de o aplicativo ter saido. Com console proprio as pausas funcionam, o
     script sobrevive ao app fechar e o usuario ainda ve o progresso.
+
+    O diretorio de trabalho e o da pasta do .bat, nunca o do aplicativo: um
+    processo filho herda o diretorio atual de quem o criou, e o cmd ficaria
+    segurando justamente a pasta que precisa renomear.
     """
     CREATE_NEW_CONSOLE = 0x00000010
     CREATE_NEW_PROCESS_GROUP = 0x00000200
     subprocess.Popen(
         ["cmd", "/c", caminho_bat],
+        cwd=os.path.dirname(os.path.abspath(caminho_bat)),
         creationflags=CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP,
         close_fds=True,
     )
