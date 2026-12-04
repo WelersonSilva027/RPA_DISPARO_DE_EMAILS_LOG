@@ -66,8 +66,11 @@ emitido com o que foi entregue no dia.
 1. Importe a planilha de entregas (pode escolher vários arquivos de uma vez).
 2. Confira o dia e a meta. Entram só as linhas **entregues** naquela data; o
    que ainda está em trânsito fica de fora, mesmo atrasado.
-3. **Gerar as imagens do dia** e, em cada linha, **Copiar imagem** — é só colar
-   no grupo com Ctrl+V. As imagens também ficam gravadas numa pasta por dia.
+3. **Gerar as imagens do dia**. Além de gravar uma imagem por filial numa pasta
+   do dia, ele já deixa **todas** na área de transferência: um único Ctrl+V no
+   WhatsApp ou no Teams anexa as unidades todas de uma vez. **Copiar todas**
+   repete isso quando precisar, e **Copiar imagem**, na linha, copia só aquela
+   unidade para colar no meio de uma conversa.
 
 A cidade que aparece no cabeçalho é editável na própria tabela e fica gravada
 para os próximos dias. Vêm preenchidas as de ES, PE e MT.

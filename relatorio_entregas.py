@@ -16,6 +16,7 @@ tres. O Pillow ja vem junto por causa dos logos.
 import io
 import os
 import re
+import struct
 import sys
 import unicodedata
 from datetime import date, datetime
@@ -415,19 +416,22 @@ ALT_CABECALHO = 110
 ALT_FAIXA = 4
 ALT_BANDA = 176
 TOPO_TABELA = ALT_CABECALHO + ALT_FAIXA + ALT_BANDA + 22
-ALT_CAB_TABELA = 44
-ALT_LINHA = 35
-ALT_TOTAL = 34
+ALT_CAB_TABELA = 50
+ALT_LINHA = 44
+ALT_TOTAL = 44
 FOLGA_TABELA = 24
-ALT_RODAPE = 44
+ALT_RODAPE = 48
 
+# A imagem e lida no celular, dentro do grupo. As colunas de numero ficavam
+# todas encostadas na borda direita e sobrava um vao morto no meio da tabela:
+# espalha-las ocupa a largura que ja existia e deixa cada numero respirar.
 PAD_CARTAO = 20
-X_ENTREGAS = 808
-X_NO_PRAZO = 876
-X_FORA = 946
-X_BARRA = 962
-LARG_BARRA = 46
-ALT_BARRA = 10
+X_ENTREGAS = 712
+X_NO_PRAZO = 816
+X_FORA = 920
+X_BARRA = 940
+LARG_BARRA = 52
+ALT_BARRA = 12
 X_PCT = 1072
 
 FONTES = {
@@ -683,23 +687,23 @@ def _tabela(img, d, rel):
     _retangulo(img, (_e(MARGEM) + 2, _e(topo) + 2,
                      _e(LARGURA - MARGEM) - 2, _e(baixo) - 2), _e(13), BRANCO)
 
-    f_cab = _fonte("regular", 12)
-    base = topo + ALT_CAB_TABELA - 13
+    f_cab = _fonte("regular", 13)
+    base = topo + ALT_CAB_TABELA - 18
     _txt(d, (_e(MARGEM + PAD_CARTAO), _e(base)), "Transportadora", f_cab, SUAVE)
     for x, rotulo in ((X_ENTREGAS, ("Entregas",)),
                       (X_NO_PRAZO, ("No", "prazo")),
                       (X_FORA, ("Fora do", "prazo")),
                       (X_PCT, ("% no prazo",))):
         for i, parte in enumerate(reversed(rotulo)):
-            _txt(d, (_e(x), _e(base - i * 15)), parte, f_cab, SUAVE, "ra")
+            _txt(d, (_e(x), _e(base - i * 17)), parte, f_cab, SUAVE, "ra")
     d.rectangle((_e(MARGEM) + 2, _e(topo + ALT_CAB_TABELA),
                  _e(LARGURA - MARGEM) - 2, _e(topo + ALT_CAB_TABELA) + 2),
                 fill=BORDA)
 
-    f_nome = _fonte("semibold", 14)
-    f_num = _fonte("mono_bold", 15)
-    f_pct = _fonte("mono_bold", 15)
-    f_selo = _fonte("semibold", 11)
+    f_nome = _fonte("semibold", 17)
+    f_num = _fonte("mono_bold", 18)
+    f_pct = _fonte("mono_bold", 18)
+    f_selo = _fonte("semibold", 12)
 
     y = topo + ALT_CAB_TABELA
     for i, linha in enumerate(linhas):
@@ -718,19 +722,19 @@ def _tabela(img, d, rel):
                          _e(espaco - largura_selo))
         _txt(d, (_e(x_nome), _e(centro)), nome, f_nome, TEXTO, "lm")
         if selo:
-            inicio = x_nome + _largura(d, nome, f_nome) / ESCALA + 12
-            larg_selo = _largura(d, selo, f_selo) / ESCALA + 22
-            _retangulo(img, (_e(inicio), _e(centro - 11),
-                             _e(inicio + larg_selo), _e(centro + 11)),
-                       _e(7), SELO_FUNDO)
+            inicio = x_nome + _largura(d, nome, f_nome) / ESCALA + 14
+            larg_selo = _largura(d, selo, f_selo) / ESCALA + 26
+            _retangulo(img, (_e(inicio), _e(centro - 13),
+                             _e(inicio + larg_selo), _e(centro + 13)),
+                       _e(8), SELO_FUNDO)
             _txt(d, (_e(inicio + larg_selo / 2), _e(centro)), selo, f_selo,
                  SELO_TEXTO, "mm")
 
-        _txt(d, (_e(X_ENTREGAS), _e(centro)), str(linha["entregas"]), f_num,
+        _txt(d, (_e(X_ENTREGAS), _e(centro)), _num(linha["entregas"]), f_num,
              TEXTO, "rm")
-        _txt(d, (_e(X_NO_PRAZO), _e(centro)), str(linha["no_prazo"]), f_num,
+        _txt(d, (_e(X_NO_PRAZO), _e(centro)), _num(linha["no_prazo"]), f_num,
              AZUL if linha["no_prazo"] else APAGADO, "rm")
-        _txt(d, (_e(X_FORA), _e(centro)), str(linha["fora"]), f_num,
+        _txt(d, (_e(X_FORA), _e(centro)), _num(linha["fora"]), f_num,
              LARANJA if linha["fora"] else APAGADO, "rm")
 
         _barra(img, X_BARRA, centro, linha["pct"])
@@ -743,10 +747,10 @@ def _tabela(img, d, rel):
                      _e(y + ALT_TOTAL)), _e(10), AZUL)
     centro = y + ALT_TOTAL / 2
     _txt(d, (_e(MARGEM + PAD_CARTAO), _e(centro)), "Total geral",
-         _fonte("semibold", 14), BRANCO, "lm")
-    _txt(d, (_e(X_ENTREGAS), _e(centro)), str(rel["entregas"]), f_num, BRANCO, "rm")
-    _txt(d, (_e(X_NO_PRAZO), _e(centro)), str(rel["no_prazo"]), f_num, BRANCO, "rm")
-    _txt(d, (_e(X_FORA), _e(centro)), str(rel["fora"]), f_num, BRANCO, "rm")
+         _fonte("semibold", 17), BRANCO, "lm")
+    _txt(d, (_e(X_ENTREGAS), _e(centro)), _num(rel["entregas"]), f_num, BRANCO, "rm")
+    _txt(d, (_e(X_NO_PRAZO), _e(centro)), _num(rel["no_prazo"]), f_num, BRANCO, "rm")
+    _txt(d, (_e(X_FORA), _e(centro)), _num(rel["fora"]), f_num, BRANCO, "rm")
     _barra(img, X_BARRA, centro, rel["pct"], cor=BRANCO,
            resto=(60, 112, 160))
     _txt(d, (_e(X_PCT), _e(centro)), _pct(rel["pct"]), f_pct, BRANCO, "rm")
@@ -766,9 +770,9 @@ def _rodape(d, rel, altura, gerado_em):
     _txt(d, (_e(MARGEM + PAD_CARTAO), y),
          "Fonte: TMS Datafrete · status de entrega no prazo e fora do prazo · "
          "gerado em " + gerado_em.strftime("%d/%m/%Y às %H:%M"),
-         _fonte("regular", 12), SUAVE, "lm")
+         _fonte("regular", 13), SUAVE, "lm")
     _txt(d, (_e(LARGURA - MARGEM - PAD_CARTAO), y), "Ao seu lado, em cada canto",
-         _fonte("semibold", 13), AZUL, "rm")
+         _fonte("semibold", 14), AZUL, "rm")
 
 
 # --------------------------------------------------------------- area de --
@@ -793,6 +797,45 @@ def copiar_para_area_de_transferencia(caminho):
         win32clipboard.SetClipboardData(win32clipboard.CF_DIB, dados)
     finally:
         win32clipboard.CloseClipboard()
+
+
+def montar_lista_de_arquivos(caminhos):
+    """Monta o bloco CF_HDROP com os arquivos, como faz o Explorer ao copiar.
+
+    A estrutura DROPFILES tem 20 bytes: o deslocamento onde comeca a lista,
+    um POINT de dois inteiros, um sinalizador de area nao-cliente e outro que
+    diz se os nomes sao Unicode. Depois vem a lista, cada caminho terminado em
+    nulo e um nulo a mais fechando o conjunto.
+
+    Separada do resto para poder ser conferida sem mexer na area de
+    transferencia da maquina de quem roda os testes.
+    """
+    cabecalho = struct.pack("<IiiII", 20, 0, 0, 0, 1)
+    lista = "\0".join(os.path.abspath(c) for c in caminhos) + "\0\0"
+    return cabecalho + lista.encode("utf-16-le")
+
+
+def copiar_arquivos_para_area_de_transferencia(caminhos):
+    """Poe TODAS as imagens do dia na area de transferencia, como arquivos.
+
+    O Windows so guarda uma imagem por vez, entao copiar imagem a imagem
+    obrigaria a voltar no aplicativo entre um Ctrl+V e outro. Copiando como
+    ARQUIVOS, um unico Ctrl+V no WhatsApp ou no Teams anexa as unidades todas
+    de uma vez - que e como o relatorio vai para o grupo no fim do dia.
+    """
+    import win32clipboard
+
+    caminhos = [c for c in caminhos if c and os.path.isfile(c)]
+    if not caminhos:
+        return 0
+    dados = montar_lista_de_arquivos(caminhos)
+    win32clipboard.OpenClipboard()
+    try:
+        win32clipboard.EmptyClipboard()
+        win32clipboard.SetClipboardData(win32clipboard.CF_HDROP, dados)
+    finally:
+        win32clipboard.CloseClipboard()
+    return len(caminhos)
 
 
 def nome_do_arquivo(rel):

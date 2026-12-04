@@ -3467,7 +3467,9 @@ class AppLogistica(ctk.CTk):
                         # peso 1 cortava o "N" de "No prazo" no cabecalho.
                         ("Entregas", 2, "e"), ("No prazo", 2, "e"),
                         ("Fora do prazo", 2, "e"), ("% no prazo", 2, "e"),
-                        ("Imagem do dia", 3, "e"))
+                        # Peso 4: os dois botoes da linha somam ~216 px e com
+                        # peso 3 o "Abrir" saia cortado na borda da coluna.
+                        ("Imagem do dia", 4, "e"))
 
     def show_relatorio_entregas(self):
         self.limpar_main_frame()
@@ -3550,8 +3552,10 @@ class AppLogistica(ctk.CTk):
             height=42, width=260, fg_color=COLOR_SUCCESS, hover_color="#1E8449",
             state="disabled", command=self.acao_gerar_relatorios_entregas)
         self.btn_gerar_entregas.pack(side="left")
+        self.botao_secundario(dentro, "Copiar todas", self.acao_copiar_todas_entregas,
+                              largura=130).pack(side="left", padx=10)
         self.botao_secundario(dentro, "📁  Abrir pasta", self.acao_abrir_pasta_entregas,
-                              largura=150).pack(side="left", padx=10)
+                              largura=150).pack(side="left")
         self.lbl_status_entregas = ctk.CTkLabel(
             dentro, text="", font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
             anchor="w")
@@ -3752,9 +3756,43 @@ class AppLogistica(ctk.CTk):
 
         self.imagens_entregas = geradas
         self.atualizar_previa_entregas(invalidar=False)
-        self._status_entregas(
-            f"{len(geradas)} imagem(ns) gerada(s) · pasta de {dia.strftime('%d/%m/%Y')}",
-            COLOR_SUCCESS)
+
+        # Gerar e copiar sao o mesmo gesto no fim do dia: a imagem existe para
+        # ir ao grupo. Copiando aqui, o caminho inteiro vira importar, gerar e
+        # colar - sem passar de unidade em unidade.
+        copiadas = self.acao_copiar_todas_entregas(silencioso=True)
+        recado = (f"{len(geradas)} imagem(ns) gerada(s) · pasta de "
+                  f"{dia.strftime('%d/%m/%Y')}")
+        if copiadas:
+            recado += " · já copiadas: cole no grupo com Ctrl+V"
+        self._status_entregas(recado, COLOR_SUCCESS)
+
+    def acao_copiar_todas_entregas(self, silencioso=False):
+        """Poe todas as imagens do dia na area de transferencia, como arquivos.
+
+        Um Ctrl+V no WhatsApp ou no Teams anexa as unidades todas de uma vez.
+        `silencioso` e para quando ja houve recado de quem chamou.
+        """
+        caminhos = [self.imagens_entregas.get(r["sigla"])
+                    for r in self.relatorios_entregas]
+        caminhos = [c for c in caminhos if c]
+        if not caminhos:
+            if not silencioso:
+                self._status_entregas("Gere as imagens do dia primeiro.", COLOR_ACCENT)
+            return 0
+        try:
+            total = rel_entregas.copiar_arquivos_para_area_de_transferencia(caminhos)
+        except Exception as e:
+            if not silencioso:
+                self._status_entregas(f"Não consegui copiar as imagens: {e}",
+                                      COLOR_ERROR)
+                messagebox.showerror("Erro", f"Não consegui copiar as imagens:\n{e}")
+            return 0
+        if not silencioso:
+            self._status_entregas(
+                f"{total} imagem(ns) copiada(s). Cole no grupo com Ctrl+V.",
+                COLOR_SUCCESS)
+        return total
 
     def acao_copiar_imagem_entregas(self, caminho, rel):
         try:

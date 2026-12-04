@@ -609,6 +609,22 @@ checar("sem data apura todas as entregues do arquivo",
 checar("nome do arquivo tem unidade e dia", _rel.nome_do_arquivo(_es),
        "Entregas_ES_2026-12-02.png")
 
+# Copiar as imagens como ARQUIVOS: o Windows so guarda uma imagem por vez, e
+# com CF_HDROP um unico Ctrl+V anexa as unidades todas de uma vez. O bloco tem
+# de sair do jeito que o shell espera, senao a colagem nao traz nada.
+_arqs = [_os.path.join("C:\\", "relatorios", n) for n in
+         ("Entregas_ES_2026-12-02.png", "Entregas_PE_2026-12-02.png")]
+_bloco = _rel.montar_lista_de_arquivos(_arqs)
+import struct as _struct
+_desloc, _x, _y, _nc, _wide = _struct.unpack("<IiiII", _bloco[:20])
+checar("a lista comeca logo depois do cabecalho de 20 bytes", _desloc, 20)
+checar("os nomes vao em Unicode", _wide, 1)
+checar("nao se diz area nao-cliente", _nc, 0)
+checar("o conjunto termina em nulo duplo",
+       _bloco[-4:], "\0\0".encode("utf-16-le"))
+checar("os caminhos voltam inteiros e na ordem",
+       _bloco[20:].decode("utf-16-le").rstrip("\0").split("\0"), _arqs)
+
 # O desenho so quebra quando roda: um nome gigante, uma unidade so e 0%
 # ja derrubaram versoes anteriores de relatorios parecidos.
 _destino = _os.path.join(_tempfile.mkdtemp(prefix="teste_relatorio_"), "r.png")
