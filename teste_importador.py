@@ -902,6 +902,155 @@ _ERRO_COLUNA = 'HTTP 400: {"code":"42703","message":"column historico_envios.tip
 _ERRO_CACHE = "HTTP 400: {\"code\":\"PGRST204\",\"message\":\"Could not find the 'tipo' column in the schema cache\"}"
 _ERRO_REDE = "HTTPSConnectionPool: Max retries exceeded (Connection aborted)"
 
+print("cadastro: campo de e-mails e marca de unidade remetente")
+import cadastro_transportadoras as cad
+
+checar("reconhece a marca de unidade remetente",
+       cad.eh_unidade_remetente(cad.DESTINO_UNIDADE), True)
+checar("campo vazio nao e marca", cad.eh_unidade_remetente(""), False)
+checar("endereco comum nao e marca",
+       cad.eh_unidade_remetente("fulano@exemplo.com.br"), False)
+# A marca nunca pode sair como destinatario: o Outlook aceitaria a string e
+# o e-mail iria parar em lugar nenhum, sem erro visivel.
+checar("a marca nao vira endereco", cad.enderecos(cad.DESTINO_UNIDADE), [])
+checar("separa por ; , e quebra de linha",
+       cad.enderecos("a@x.com; b@x.com,c@x.com\nd@x.com"),
+       ["a@x.com", "b@x.com", "c@x.com", "d@x.com"])
+checar("junta sem repetir, ignorando caixa",
+       cad.juntar(["A@x.com", "a@X.com", "b@x.com"]), "A@x.com;b@x.com")
+
+
+print("cadastro: situacao de cada transportadora")
+_glob = {
+    "COM GLOBAL": "cobranca@com.br",
+    "SO UNIDADE": "",
+    "SEM NADA": "",
+    "CLIENTE RETIRA": cad.DESTINO_UNIDADE,
+}
+_unid = {"ES": {"SO UNIDADE": "es@com.br"}, "SP": {}}
+_idx = imp.construir_indice(_unid)
+
+checar("com e-mail global", cad.situacao("COM GLOBAL", _glob, _idx), cad.COM_GLOBAL)
+checar("so com contato de unidade",
+       cad.situacao("SO UNIDADE", _glob, _idx), cad.SO_UNIDADE)
+checar("sem contato nenhum", cad.situacao("SEM NADA", _glob, _idx), cad.SEM_CONTATO)
+checar("cobra a unidade remetente",
+       cad.situacao("CLIENTE RETIRA", _glob, _idx), cad.UNIDADE_REMETENTE)
+# O disparo, ao nao achar a chave exata, procura outra grafia com o mesmo
+# nome normalizado. A tela tem de mostrar o mesmo, senao acusa "sem contato"
+# em quem o envio atende.
+_glob2 = {"KR TRANSPORTES": "kr@com.br", "KR Transportes": ""}
+checar("a grafia sem e-mail herda o contato da irma",
+       cad.situacao("KR Transportes", _glob2, {}), cad.COM_GLOBAL)
+
+
+print("cadastro: agrupamento das grafias")
+checar("nome de exibicao e a razao social mais completa",
+       cad.nome_de_exibicao(["BRASPRESS TRANSPORTES",
+                             "BRASPRESS TRANSPORTES URGENTES LTDA"]),
+       "BRASPRESS TRANSPORTES URGENTES LTDA")
+checar("empate de tamanho fica com a caixa mista",
+       cad.nome_de_exibicao(["ALLY TRANSPORTES", "Ally Transportes"]),
+       "Ally Transportes")
+
+_g = cad.agrupar(["ALLY TRANSPORTES", "Ally Transportes"],
+                 {"ALLY TRANSPORTES": "ally@com.br", "Ally Transportes": ""})
+checar("caixa diferente vira uma linha so", len(_g), 1)
+checar("e a linha guarda as duas grafias", _g[0]["variantes"],
+       ["ALLY TRANSPORTES", "Ally Transportes"])
+checar("herdando o contato", _g[0]["situacao"], cad.COM_GLOBAL)
+
+# Esta e a trava central do modulo. Mesmo nucleo nao basta: enquanto as duas
+# grafias levarem a caixas diferentes sao dois destinos, e junta-las na tela
+# esconderia que editar uma nao muda a outra.
+_mesmo_nucleo = {"PEREGRINA TRANSPORTES": "um@com.br",
+                 "PEREGRINA TRANSPORTES LTDA": "outro@com.br"}
+_g2 = cad.agrupar(sorted(_mesmo_nucleo), _mesmo_nucleo)
+checar("mesmo nucleo com destinos diferentes continua separado", len(_g2), 2)
+
+_igual = {"PEREGRINA TRANSPORTES": "um@com.br",
+          "PEREGRINA TRANSPORTES LTDA": "um@com.br"}
+_g3 = cad.agrupar(sorted(_igual), _igual)
+checar("mesmo nucleo com o mesmo destino vira uma linha", len(_g3), 1)
+# Ordem e caixa dos enderecos nao mudam quem recebe.
+_ordem = {"PEREGRINA TRANSPORTES": "a@x.com;b@x.com",
+          "PEREGRINA TRANSPORTES LTDA": "B@x.com;A@x.com"}
+checar("ordem e caixa dos enderecos nao criam linha nova",
+       len(cad.agrupar(sorted(_ordem), _ordem)), 1)
+
+# Empresas diferentes com nucleos diferentes nao podem encostar uma na outra,
+# por mais parecidas que as notas digam que sao.
+_perigo = {"E.L TRANSPORTES E LOGISTICA": "", "L M C LACERDA LTDA": ""}
+checar("nomes parecidos de empresas diferentes seguem separados",
+       len(cad.agrupar(sorted(_perigo), _perigo)), 2)
+
+
+print("cadastro: contagem e busca")
+_base = {"COM GLOBAL": "a@x.com", "SO UNIDADE": "", "SEM NADA": "",
+         "CLIENTE RETIRA": cad.DESTINO_UNIDADE}
+_grupos = cad.agrupar(sorted(_base), _base, indice=_idx)
+_cont = cad.contar(_grupos)
+checar("conta o total", _cont["total"], 4)
+checar("conta os sem contato", _cont[cad.SEM_CONTATO], 1)
+checar("conta os so de unidade", _cont[cad.SO_UNIDADE], 1)
+checar("conta os que cobram a unidade", _cont[cad.UNIDADE_REMETENTE], 1)
+checar("filtra por situacao",
+       [g["nome"] for g in cad.filtrar(_grupos, situacao_alvo=cad.SEM_CONTATO)],
+       ["SEM NADA"])
+# Quem digita "braspress" precisa achar a linha mesmo que ela se chame
+# "BRASPRESS TRANSPORTES URGENTES LTDA" na tela.
+_busca = cad.agrupar(["BRASPRESS TRANSPORTES URGENTES LTDA", "Braspress Transportes"],
+                     {"BRASPRESS TRANSPORTES URGENTES LTDA": "b@x.com",
+                      "Braspress Transportes": "b@x.com"})
+checar("a busca olha todas as grafias",
+       len(cad.filtrar(_busca, "braspress transportes urgentes")), 1)
+
+
+print("cadastro: propostas de unificacao")
+_cad = {"PEREGRINA TRANSPORTES": "um@com.br",
+        "PEREGRINA TRANSPORTES LTDA": "outro@com.br",
+        "E.L TRANSPORTES E LOGISTICA": "el@com.br",
+        "L M C LACERDA LTDA": "lmc@com.br"}
+_gr = cad.agrupar(sorted(_cad), _cad)
+_props = cad.sugerir_unificacoes(_gr, _cad)
+_fortes = [p for p in _props if p["forte"]]
+_fracas = [p for p in _props if not p["forte"]]
+checar("mesmo nucleo e proposta forte", len(_fortes), 1)
+checar("e reune os dois nomes", _fortes[0]["nomes"],
+       ["PEREGRINA TRANSPORTES", "PEREGRINA TRANSPORTES LTDA"])
+# O par abaixo tem nota 0.70 e sao duas empresas diferentes. Precisa aparecer
+# como fraca - desmarcada, para alguem ler - e nunca como forte.
+_par = [p for p in _fracas
+        if set(p["nomes"]) == {"E.L TRANSPORTES E LOGISTICA", "L M C LACERDA LTDA"}]
+checar("empresas diferentes so entram como proposta fraca", len(_par), 1)
+checar("e nenhuma delas vira forte",
+       any(set(p["nomes"]) == {"E.L TRANSPORTES E LOGISTICA", "L M C LACERDA LTDA"}
+           for p in _fortes), False)
+
+
+print("cadastro: aplicar a unificacao")
+_mudancas = cad.aplicar_unificacao(_fortes[0], _gr, _cad)
+checar("as duas grafias passam a ter o mesmo destino",
+       sorted(_mudancas), ["PEREGRINA TRANSPORTES", "PEREGRINA TRANSPORTES LTDA"])
+checar("reunindo os enderecos das duas",
+       sorted(cad.enderecos(list(_mudancas.values())[0])),
+       ["outro@com.br", "um@com.br"])
+checar("e nada e apagado do cadastro",
+       all(n in _cad for n in _mudancas), True)
+_depois = dict(_cad, **_mudancas)
+checar("depois de aplicar, viram uma linha so",
+       len(cad.agrupar(sorted(_depois), _depois)), 3)
+# "Cliente Retira" nao tem contato externo; se uma grafia ja foi marcada
+# assim, unificar nao pode transformar o grupo numa cobranca normal.
+_retira = {"CLIENTE RETIRA FOB": cad.DESTINO_UNIDADE,
+           "CLIENTE RETIRA FOB LTDA": "alguem@com.br"}
+_gr2 = cad.agrupar(sorted(_retira), _retira)
+_p2 = [p for p in cad.sugerir_unificacoes(_gr2, _retira) if p["forte"]]
+_m2 = cad.aplicar_unificacao(_p2[0], _gr2, _retira)
+checar("a marca de unidade remetente vence na unificacao",
+       set(_m2.values()), {cad.DESTINO_UNIDADE})
+
+
 print("supabase: coluna ausente x queda de rede")
 _b = _Banco([])
 _b.last_error = _ERRO_COLUNA
@@ -1016,6 +1165,57 @@ checar("e normaliza so os disparos de hoje",
        True)
 checar("e a cobranca de XML nao suja mais o nome da transportadora",
        '(XML CTE)"' in _fonte_app, False)
+
+
+print("cadastro agrupado no aplicativo")
+# De novo pelo fonte: o app puxa tkinter, matplotlib e o Outlook.
+_emails = _fonte_app[_fonte_app.index("def emails_da_transportadora"):]
+_emails = _emails[:_emails.index("def emails_do_time")]
+# A marca de "cobrar a unidade" tem de ser testada ANTES de o valor virar
+# destinatario, nos dois escopos. Se escapasse, o Outlook receberia a
+# string "[UNIDADE REMETENTE]" no lugar de um endereco.
+checar("a marca e tratada no contato por unidade",
+       _emails.index("eh_unidade_remetente") < _emails.index("# Cadastro global"),
+       True)
+checar("e tambem no cadastro global",
+       _emails.count("eh_unidade_remetente"), 3)
+checar("caindo sempre no time da filial",
+       _emails.count("self.emails_do_time(sigla)"), 3)
+
+# Editar uma grafia precisa valer para as outras do grupo, senao a tela
+# mostra unido o que o cadastro mantem separado.
+_salvar = _fonte_app[_fonte_app.index("def salvar_contato_transp"):]
+_salvar = _salvar[:_salvar.index("def abrir_unificacao_transp")]
+checar("salvar o contato grava a marca escolhida",
+       "cad_transp.DESTINO_UNIDADE" in _salvar, True)
+checar("e vale para todas as grafias do grupo",
+       "for alvo in alvos" in _salvar, True)
+
+# O time da filial ja entra em copia por padrao; sem evitar, apareceria
+# duas vezes sempre que a cobranca fosse para a propria unidade.
+import re as _re
+_copias = [c for c in _re.findall(r"_adicionar_destinatarios\([^)]*\)", _fonte_app)
+           if _re.search(r",\s*2\b", c)]
+checar("ha chamadas de copia para conferir", len(_copias) >= 5, True)
+checar("e toda copia evita quem ja esta no para",
+       [c for c in _copias if "evitar=" not in c], [])
+
+# Uma diferenca de caixa nao pode mais criar cadastro novo: era assim que
+# "KR Transportes" e "KR TRANSPORTES" passaram a conviver.
+_novas = _fonte_app[_fonte_app.index("def _sincronizar_novas_transportadoras"):]
+_novas = _novas[:_novas.index("def _centralizar_modal")]
+checar("transportadora nova e comparada pelo nome normalizado",
+       "normalizar_nome" in _novas, True)
+checar("e o agrupamento e recalculado depois",
+       "invalidar_grupos_transp" in _novas, True)
+
+# O agrupamento e caro; recalcular a cada tecla travava a busca.
+_render = _fonte_app[_fonte_app.index("def render_lista_lateral"):]
+_render = _render[:_render.index("def _grupo_de")]
+checar("a lista usa o agrupamento guardado",
+       "self.grupos_transportadoras()" in _render, True)
+checar("e avisa quantas estao sem e-mail",
+       "sem e-mail cadastrado" in _render, True)
 
 
 print()

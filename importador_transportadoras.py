@@ -14,6 +14,7 @@ Unificar os contatos mandaria a cobranca do PA para a regional errada.
 Este modulo nao depende de tkinter: pode ser testado e executado isolado.
 """
 
+import functools
 import os
 import re
 import unicodedata
@@ -36,18 +37,38 @@ TERMOS_GENERICOS = {
 _RE_SIGLA = re.compile(r"\b([A-Z]{2})\b")
 
 
+@functools.lru_cache(maxsize=8192)
+def _normalizar_texto(s):
+    s = s.replace("\xa0", " ")
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
+    s = re.sub(r"[^A-Za-z0-9]+", " ", s).upper()
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def normalizar_nome(texto):
     """Caixa alta, sem acento, sem pontuacao e sem espaco duplo.
 
     Tambem troca o espaco inquebravel (\xa0) que vem colado em alguns nomes
     exportados do sistema de origem e que, invisivel, quebra a comparacao.
+
+    O resultado fica em cache porque esta funcao e o fundo do poco de todo o
+    casamento de nomes. Comparar 200 transportadoras contra 8 unidades a
+    chamava dezenas de milhares de vezes sobre o mesmo punhado de textos, e
+    a tela de contatos levava quase cinco segundos para montar.
     """
     if texto is None:
         return ""
-    s = str(texto).replace("\xa0", " ")
-    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
-    s = re.sub(r"[^A-Za-z0-9]+", " ", s).upper()
-    return re.sub(r"\s+", " ", s).strip()
+    return _normalizar_texto(str(texto))
+
+
+@functools.lru_cache(maxsize=8192)
+def _tokens_normalizados(normalizado):
+    brutos = [t for t in normalizado.split() if t]
+    sem_sufixo = [t for t in brutos if t not in SUFIXOS_SOCIETARIOS] or brutos
+    significativos = [t for t in sem_sufixo if t not in TERMOS_GENERICOS]
+    # Tupla, e nao lista: o valor fica no cache e e devolvido a varios
+    # chamadores, entao precisa ser imutavel para ninguem alterar o de outro.
+    return tuple(significativos or sem_sufixo)
 
 
 def tokens_nucleo(texto):
@@ -57,14 +78,11 @@ def tokens_nucleo(texto):
     zerar o nome (ex.: "TRANSPORTADORA"), devolve o nivel anterior em vez de
     vazio - um nome vazio casaria com qualquer outro.
     """
-    brutos = [t for t in normalizar_nome(texto).split() if t]
-    sem_sufixo = [t for t in brutos if t not in SUFIXOS_SOCIETARIOS] or brutos
-    significativos = [t for t in sem_sufixo if t not in TERMOS_GENERICOS]
-    return significativos or sem_sufixo
+    return list(_tokens_normalizados(normalizar_nome(texto)))
 
 
 def chave_nucleo(texto):
-    return " ".join(tokens_nucleo(texto))
+    return " ".join(_tokens_normalizados(normalizar_nome(texto)))
 
 
 def pontuar(nome_a, nome_b):

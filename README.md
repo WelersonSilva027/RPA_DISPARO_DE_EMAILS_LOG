@@ -125,6 +125,23 @@ avisa quantos disparos ainda estão só nesta máquina.
 
 ### 4. Cadastrar um contato que falta
 
+A lista da esquerda mostra **uma linha por transportadora**, não por grafia:
+"ALLY TRANSPORTES" e "Ally Transportes" são o mesmo destino para o disparo e
+aparecem juntas, com `(2×)` ao lado do nome. Cada linha traz a situação do
+contato:
+
+| Marca | Significa |
+|---|---|
+| 🔴 `●` em vermelho | **Sem contato.** O disparo pula esta transportadora. |
+| `◐` | Sem contato global, mas com contato próprio em alguma filial. |
+| `○` | Tem contato global. |
+| `⌂` | A cobrança vai para o time da filial que despachou. |
+
+O seletor acima da lista filtra por situação e mostra quantas há em cada uma —
+é por ele que se chega rápido a **quem ainda não tem e-mail**. Ao carregar uma
+planilha, o log também avisa quantas transportadoras **com pendência** estão
+sem contato, antes de o disparo pular alguma.
+
 **Gestão Contatos** → busque a transportadora → escolha em **"Contato de:"**:
 
 - uma **filial** (ES, SP, GO, MT, SC, PE, PA, BA) — vale só para ela;
@@ -138,7 +155,38 @@ errada.
 Se você escolher Global e a tela avisar em vermelho que existem filiais com
 contato próprio, saiba que nessas filiais o valor global será ignorado.
 
-O que você salvar vai direto para o Supabase e já vale para todo o time.
+O que você salvar vai direto para o Supabase e já vale para todo o time, e
+vale para **todas as grafias** daquele transportador — não só a que estava
+selecionada.
+
+#### Quando não existe contato a cobrar
+
+"Cliente Retira | FOB", Correios e o transporte próprio da FOTUS nunca terão
+um e-mail externo, mas alguém responde pela entrega. Em **"Para onde vai a
+cobrança"** escolha **"Time da unidade remetente"**: a cobrança passa a ir
+para o time da filial que despachou, e a transportadora sai da lista de
+pendências em vez de ficar lá para sempre — o que, na prática, faria todo
+mundo parar de olhar o alerta.
+
+#### Unificar nomes repetidos
+
+Grafias que o disparo já trata como uma só são unidas sozinhas. As demais
+ficam em **"Unificar nomes semelhantes"**, que propõe os grupos e espera
+confirmação. Unificar faz as grafias passarem a usar o mesmo destino de
+cobrança; nenhum cadastro é apagado, e a partir daí elas aparecem numa linha
+só.
+
+As propostas por semelhança vêm **desmarcadas**, e precisam ser lidas. O
+cadastro real tem pares de nota alta que são empresas diferentes:
+
+```
+0.70  'E.L TRANSPORTES E LOGISTICA'  <->  'L M C LACERDA LTDA'
+0.70  'CTNL CENTRAL NORTE LOGISTICA' <->  'NORTE TRANSPORTES LTDA'
+0.70  'ELO TRANSPORTES LTDA'         <->  'Elo Forte'
+```
+
+Unir qualquer um deles mandaria a cobrança de uma empresa para a caixa da
+outra.
 
 ### 5. Atualizações
 
@@ -170,7 +218,10 @@ atualizador, a leitura do `.env` pelo publicador, a apuração do relatório
 diário de entregas (inclusive o desenho da imagem) e a contabilização de
 envios — leitura dos três formatos de registro que convivem no histórico,
 recorte por período, o que acontece quando o banco ainda não tem as colunas
-novas e o que acontece quando ele está fora do ar. Rode antes de publicar.
+novas e o que acontece quando ele está fora do ar. Cobre também o cadastro
+agrupado: quais grafias podem ser unidas sozinhas, quais exigem confirmação,
+e a trava que mantém separadas duas empresas de nome parecido. Rode antes de
+publicar.
 
 Os testes conferem o **texto** do script de troca; eles não trocam executável
 nenhum. A troca de verdade só aparece rodando os dois binários numa pasta
@@ -336,6 +387,17 @@ tipo pelo sufixo do nome. Depois da migração, nada muda para quem usa.
 
 A planilha `E-mails Transportadores por Unidade.xlsx` tem uma aba por unidade.
 Para reimportar: **Gestão Contatos → Importar planilha por unidade**.
+
+Nome que chega das cargas só vira cadastro novo quando não existe nenhum
+igual **depois de normalizado** (caixa, acento e pontuação). Era por isso que
+"KR Transportes" e "KR TRANSPORTES" conviviam, uma com contato e outra sem: o
+disparo sempre tratou as duas como uma, o cadastro é que não.
+
+Em `transportadoras.emails`, o valor `[UNIDADE REMETENTE]` não é um endereço:
+é a marca de "cobrar o time da filial remetente", resolvida pelo app na hora
+do envio. Ela foi feita para não ser um e-mail válido — se algum caminho novo
+deixá-la escapar para o Outlook, o envio falha na hora em vez de mandar a
+cobrança para lugar nenhum em silêncio.
 
 A importação **mescla**: atualiza quem a planilha traz e preserva o que foi
 cadastrado à mão. O casamento de nomes é conservador porque o sistema de cargas

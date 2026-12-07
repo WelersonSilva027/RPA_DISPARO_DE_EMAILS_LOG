@@ -16,6 +16,7 @@ import time
 from PIL import Image
 from supabase_sync import SupabaseSync
 import importador_transportadoras as imp_transp
+import cadastro_transportadoras as cad_transp
 import relatorio_entregas as rel_entregas
 import contabilizacao as contab
 import atualizador
@@ -289,6 +290,9 @@ class AppLogistica(ctk.CTk):
         self.var_dash_view = ctk.StringVar(value="Visão Individual")
         self.var_busca_transp = ctk.StringVar() # Variável para busca de contatos
         self.var_escopo_transp = ctk.StringVar(value=ESCOPO_GLOBAL)
+        self.var_situacao_transp = ctk.StringVar(value=self.TODAS_SITUACOES)
+        self.var_destino_transp = ctk.StringVar(value=self.DESTINO_CONTATOS)
+        self._grupos_transp = None
         
         for s in SIGLAS_TIMES:
             if s not in self.config_times:
@@ -544,6 +548,7 @@ class AppLogistica(ctk.CTk):
                 self._backup_seguranca(ARQUIVO_DB)
                 self.dados_transportadoras = transps
                 self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
+                self.invalidar_grupos_transp()
             ok_algum = True
 
         # Contatos por unidade: mesma protecao anti-perda do cadastro global.
@@ -632,20 +637,39 @@ class AppLogistica(ctk.CTk):
             self._atualizar_status_supabase()
 
     def _sincronizar_novas_transportadoras(self, transps_planilha):
-        """Registra novas transportadoras sem sobrescrever e-mails no Supabase e retorna quantas novas seguem sem e-mail."""
+        """Registra transportadoras novas e devolve quantas seguem sem e-mail.
+
+        "Nova" e nome que o cadastro ainda nao conhece NEM pela grafia
+        normalizada. Ate aqui bastava uma diferenca de caixa para nascer uma
+        linha nova: foi assim que "KR Transportes" e "KR TRANSPORTES"
+        passaram a conviver, uma com contato e outra sem. O disparo sempre as
+        tratou como uma so - o cadastro e que nao - e quem abria a tela de
+        contatos via a mesma empresa duas vezes.
+        """
         unicas = sorted({str(t).strip() for t in transps_planilha if str(t).strip()})
-        novas_locais = [ts for ts in unicas if ts not in self.dados_transportadoras]
+        conhecidas = {imp_transp.normalizar_nome(n) for n in self.dados_transportadoras}
+        novas = [t for t in unicas if imp_transp.normalizar_nome(t) not in conhecidas]
+
         if self.supabase.is_configured():
-            self.supabase.inserir_novas_transportadoras(unicas)
+            if novas:
+                self.supabase.inserir_novas_transportadoras(novas)
             self.sincronizar_contatos_e_historico()
-        novos = 0
-        for ts in unicas:
-            if ts not in self.dados_transportadoras:
+
+        # A sincronizacao acima pode ter trazido do banco um nome que aqui
+        # ainda nao existia, entao a lista de conhecidas e refeita.
+        conhecidas = {imp_transp.normalizar_nome(n) for n in self.dados_transportadoras}
+        gravar = False
+        for ts in novas:
+            chave = imp_transp.normalizar_nome(ts)
+            if chave not in conhecidas:
                 self.dados_transportadoras[ts] = ""
-                novos += 1
-        if novos > 0:
+                conhecidas.add(chave)
+                gravar = True
+        if gravar:
             self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
-        return sum(1 for ts in novas_locais if not str(self.dados_transportadoras.get(ts) or "").strip())
+            self.invalidar_grupos_transp()
+        return sum(1 for ts in novas
+                   if not str(self.dados_transportadoras.get(ts) or "").strip())
 
     def _centralizar_modal(self, win, largura, altura):
         win.update_idletasks()
@@ -1040,6 +1064,8 @@ class AppLogistica(ctk.CTk):
                 nome, sigla, self.indice_transp_unidade
             )
             if emails:
+                if cad_transp.eh_unidade_remetente(";".join(emails)):
+                    return self.emails_do_time(sigla)
                 return self.tratar_emails(";".join(emails))
 
         # Cadastro global: tenta a chave exata e, so se falhar, compara pelo
@@ -1049,30 +1075,94 @@ class AppLogistica(ctk.CTk):
         # normalizar, sem aproximacao: nome parecido nao pode virar contato de
         # outra empresa.
         direto = str(self.dados_transportadoras.get(nome) or "").strip()
+        if cad_transp.eh_unidade_remetente(direto):
+            return self.emails_do_time(sigla)
         if direto:
             return self.tratar_emails(direto)
 
         alvo = imp_transp.normalizar_nome(nome)
         for cadastrado, emails in self.dados_transportadoras.items():
-            if str(emails or "").strip() and imp_transp.normalizar_nome(cadastrado) == alvo:
+            if imp_transp.normalizar_nome(cadastrado) != alvo:
+                continue
+            if cad_transp.eh_unidade_remetente(emails):
+                return self.emails_do_time(sigla)
+            if str(emails or "").strip():
                 return self.tratar_emails(emails)
         return ""
+
+    def _avisar_sem_contato(self, transportadoras, filial=None):
+        """Avisa no log quem tem pendencia e vai ser pulada por falta de e-mail.
+
+        O alerta de "novas transportadoras" so pega quem entrou agora. Quem
+        esta no cadastro ha meses sem contato passava batido ate o disparo
+        pular a empresa - quando a carga ja estava atrasada e o e-mail nao
+        saiu. Aqui a conta e feita com a planilha ainda na tela.
+        """
+        sem = sorted({str(t).strip() for t in (transportadoras or [])
+                      if str(t).strip()
+                      and not self.emails_da_transportadora(t, filial)})
+        if not sem:
+            return 0
+        amostra = ", ".join(sem[:4]) + (f" e mais {len(sem) - 4}" if len(sem) > 4 else "")
+        self.log(f"⚠️ {len(sem)} transportadora(s) com pendência e sem e-mail: {amostra}.")
+        self.log("   Cadastre em Gestão de Contatos — o filtro “Sem contato” lista todas.")
+        return len(sem)
+
+    def emails_do_time(self, sigla):
+        """Contatos do time da filial - destino de quem "cobra a unidade".
+
+        Transportadora marcada assim nao tem contato externo a cobrar: e o
+        "Cliente Retira | FOB", os Correios, o transporte proprio da Fotus.
+        Quem responde pela entrega e a unidade que despachou, entao a
+        cobranca vai para o time dela em vez de ser engolida em silencio.
+        """
+        return self.tratar_emails(self.config_times.get(str(sigla or ""), ""))
 
     def recarregar_indice_unidade(self):
         """Reconstroi o indice de busca apos alterar os contatos por unidade."""
         self.indice_transp_unidade = imp_transp.construir_indice(
             self.dados_transportadoras_unidade
         )
+        self.invalidar_grupos_transp()
+
+    def invalidar_grupos_transp(self):
+        """Manda recalcular o agrupamento do cadastro na proxima consulta."""
+        self._grupos_transp = None
+
+    def grupos_transportadoras(self):
+        """Cadastro agrupado por destino de cobranca, calculado sob demanda.
+
+        Montar os grupos compara cada nome com as oito unidades. Refazer isso
+        a cada tecla digitada na busca deixava a lista travada, entao o
+        resultado fica guardado ate alguem mexer no cadastro.
+        """
+        if getattr(self, "_grupos_transp", None) is None:
+            self._grupos_transp = cad_transp.agrupar(
+                self.dados_transportadoras.keys(),
+                self.dados_transportadoras,
+                indice=self.indice_transp_unidade,
+            )
+        return self._grupos_transp
 
     def tratar_emails(self, texto):
         if not texto: return ""
         return ";".join([e.strip() for e in str(texto).replace(",", ";").replace("\n", ";").split(";") if e.strip()])
 
-    def _adicionar_destinatarios(self, mail, emails_str, tipo=1):
-        """ tipo 1 = To, 2 = CC """
+    def _adicionar_destinatarios(self, mail, emails_str, tipo=1, evitar=None):
+        """ tipo 1 = To, 2 = CC
+
+        evitar sao enderecos ja usados no e-mail. Passando o "para" ao montar
+        a copia, ninguem aparece duas vezes na mesma mensagem - o que
+        acontecia sempre que a cobranca ia para a propria unidade, ja que o
+        time da filial tambem entra em copia por padrao.
+        """
         if not emails_str: return
-        emails = [e.strip() for e in str(emails_str).split(";") if e.strip()]
-        for e in emails:
+        usados = {e.strip().lower()
+                  for e in str(evitar or "").split(";") if e.strip()}
+        for e in [e.strip() for e in str(emails_str).split(";") if e.strip()]:
+            if e.lower() in usados:
+                continue
+            usados.add(e.lower())
             recipient = mail.Recipients.Add(e)
             recipient.Type = tipo
 
@@ -1214,6 +1304,7 @@ class AppLogistica(ctk.CTk):
             self.log(f"Dados de {self.filial_atual} salvos.")
             self.btn_disparar.configure(state="normal")
             self.btn_disparar_individual.configure(state="normal")
+            self._avisar_sem_contato(pendentes)
             # Confirmacao no proprio passo 1: o log fica no rodape e o usuario
             # precisa saber ali mesmo que o arquivo entrou e qual filial saiu.
             if hasattr(self, "lbl_arquivo"):
@@ -1564,7 +1655,7 @@ class AppLogistica(ctk.CTk):
                     outlook = win32.Dispatch('Outlook.Application')
                     mail = outlook.CreateItem(0)
                     self._adicionar_destinatarios(mail, email_to, 1)
-                    self._adicionar_destinatarios(mail, email_cc, 2)
+                    self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
                     mail.Subject = f"Pendência de Entrega - {t} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
                     logo_path = resource_path("logo_fotus_branca.png")
                     if os.path.exists(logo_path):
@@ -1608,7 +1699,8 @@ class AppLogistica(ctk.CTk):
             outlook = win32.Dispatch('Outlook.Application')
             mail = outlook.CreateItem(0)
             self._adicionar_destinatarios(mail, email_to, 1)
-            self._adicionar_destinatarios(mail, self.tratar_emails(self.entry_cc.get()), 2)
+            self._adicionar_destinatarios(mail, self.tratar_emails(self.entry_cc.get()), 2,
+                                          evitar=email_to)
             mail.Subject = f"Pendência de Entrega - {target} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
             logo_path = resource_path("logo_fotus_branca.png")
             if os.path.exists(logo_path):
@@ -1964,7 +2056,7 @@ class AppLogistica(ctk.CTk):
                     outlook = win32.Dispatch('Outlook.Application')
                     mail = outlook.CreateItem(0)
                     self._adicionar_destinatarios(mail, email_to, 1)
-                    self._adicionar_destinatarios(mail, email_cc, 2)
+                    self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
                     mail.Subject = f"Acompanhamento Preventivo - {t} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
                     mail.HTMLBody = self.gerar_html_preventivo(t, df_t)
                     mail.Send()
@@ -1993,7 +2085,7 @@ class AppLogistica(ctk.CTk):
             outlook = win32.Dispatch('Outlook.Application')
             mail = outlook.CreateItem(0)
             self._adicionar_destinatarios(mail, email_to, 1)
-            self._adicionar_destinatarios(mail, email_cc, 2)
+            self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
             mail.Subject = f"Acompanhamento Preventivo - {target} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
             mail.HTMLBody = self.gerar_html_preventivo(target, df_t)
             mail.Display()
@@ -2595,13 +2687,39 @@ class AppLogistica(ctk.CTk):
         fig2.tight_layout()
         FigureCanvasTkAgg(fig2, master=tabview.tab("Ranking Geral")).get_tk_widget().pack(fill="both", expand=True)
 
+    # Rotulos do filtro de situacao da lista de contatos.
+    TODAS_SITUACOES = "Todas"
+    # Escolha de destino da cobranca no painel de edicao.
+    DESTINO_CONTATOS = "E-mails cadastrados"
+    DESTINO_TIME = "Time da unidade remetente"
+    # Acima disso a lista fica lenta de montar e ninguem le ate o fim: o
+    # filtro e a busca existem justamente para chegar antes.
+    LIMITE_LISTA_TRANSP = 400
+
+    def _opcoes_situacao(self):
+        """Valores do filtro, cada um com quantas transportadoras tem."""
+        contagem = cad_transp.contar(self.grupos_transportadoras())
+        opcoes = [f"{self.TODAS_SITUACOES} ({contagem['total']})"]
+        for s in cad_transp.ORDEM_SITUACAO:
+            opcoes.append(f"{cad_transp.ROTULO_SITUACAO[s]} ({contagem[s]})")
+        return opcoes
+
+    def _situacao_escolhida(self):
+        """Situacao por tras do rotulo escolhido, ou None para "Todas"."""
+        rotulo = str(self.var_situacao_transp.get() or "").split(" (")[0]
+        for s, texto in cad_transp.ROTULO_SITUACAO.items():
+            if texto == rotulo:
+                return s
+        return None
+
     def show_cadastro(self):
         self.limpar_main_frame()
         self.lbl_page_title.configure(text="Gest\u00e3o de Contatos")
         self.sincronizar_contatos_e_historico()
 
-        # A lista nao ganha nada em ficar mais larga; a area de edicao sim.
-        self.main_frame.grid_columnconfigure(0, weight=0, minsize=320)
+        # A lista precisa caber "ACCERT TRANSPORTES E LOGISTICA" sem cortar no
+        # meio; o resto da largura vai para a area de edicao.
+        self.main_frame.grid_columnconfigure(0, weight=0, minsize=362)
         self.main_frame.grid_columnconfigure(1, weight=1)
         self.main_frame.grid_rowconfigure(0, weight=1)
 
@@ -2619,10 +2737,29 @@ class AppLogistica(ctk.CTk):
         busca.pack(fill="x", padx=14, pady=(0, 8))
         busca.bind("<KeyRelease>", self.filtrar_lista_transp)
 
+        # Filtro por situacao do contato: e por aqui que se chega a lista de
+        # quem ainda nao tem e-mail, que antes so aparecia no disparo, ja
+        # tarde demais.
+        opcoes = self._opcoes_situacao()
+        self.var_situacao_transp.set(opcoes[0])
+        self.opt_situacao_transp = ctk.CTkOptionMenu(
+            f_left, variable=self.var_situacao_transp, values=opcoes,
+            command=self.filtrar_lista_transp, height=34, font=FONTE_CORPO,
+            fg_color="#44546F", button_color="#374661", dynamic_resizing=False)
+        self.opt_situacao_transp.pack(fill="x", padx=14, pady=(0, 6))
+
+        self.lbl_resumo_transp = ctk.CTkLabel(
+            f_left, text="", font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+            anchor="w", justify="left", wraplength=316)
+        self.lbl_resumo_transp.pack(fill="x", padx=16, pady=(0, 8))
+
         # Importacao em massa dos contatos a partir da planilha por unidade.
         self.botao_secundario(f_left, "Importar planilha por unidade",
                               self.acao_importar_planilha_contatos).pack(
-            fill="x", padx=14, pady=(0, 10))
+            fill="x", padx=14, pady=(0, 6))
+        self.btn_unificar_transp = self.botao_secundario(
+            f_left, "Unificar nomes semelhantes", self.abrir_unificacao_transp)
+        self.btn_unificar_transp.pack(fill="x", padx=14, pady=(0, 10))
 
         ctk.CTkFrame(f_left, height=1, fg_color=COLOR_BORDA).pack(fill="x")
 
@@ -2638,7 +2775,15 @@ class AppLogistica(ctk.CTk):
         self.lbl_sel_transp = ctk.CTkLabel(
             c_tr, text="Selecione na lista ao lado...", font=FONTE_SECAO,
             text_color=COLOR_TEXTO_SUAVE, anchor="w", wraplength=480)
-        self.lbl_sel_transp.pack(fill="x", pady=(0, 12))
+        self.lbl_sel_transp.pack(fill="x", pady=(0, 2))
+
+        # As outras grafias do mesmo cadastro. Sem isto, quem edita nao tem
+        # como saber que a carga pode chegar escrita de outro jeito e ainda
+        # assim cair neste mesmo contato.
+        self.lbl_variantes_transp = ctk.CTkLabel(
+            c_tr, text="", font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+            anchor="w", justify="left", wraplength=520)
+        self.lbl_variantes_transp.pack(fill="x", pady=(0, 12))
 
         # Escopo do contato. Sem isto, editar uma transportadora que ja tem
         # contato de unidade gravaria no cadastro global e a alteracao seria
@@ -2657,9 +2802,23 @@ class AppLogistica(ctk.CTk):
             wraplength=520, justify="left", anchor="w")
         self.lbl_escopo_info.pack(fill="x", pady=(0, 8))
 
-        ctk.CTkLabel(c_tr, text="E-mails, separados por ponto e v\u00edrgula",
-                     font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
-                     anchor="w").pack(fill="x")
+        # "Cliente Retira | FOB", Correios e o transporte proprio da Fotus
+        # nunca terao um contato externo a cobrar. Em vez de ficarem para
+        # sempre na lista de pendencias, a cobranca deles vai para o time da
+        # unidade que despachou - que e quem responde pela entrega.
+        ctk.CTkLabel(c_tr, text="Para onde vai a cobran\u00e7a", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(fill="x")
+        self.var_destino_transp.set(self.DESTINO_CONTATOS)
+        ctk.CTkOptionMenu(c_tr, variable=self.var_destino_transp,
+                          values=[self.DESTINO_CONTATOS, self.DESTINO_TIME],
+                          command=self.trocar_destino_transp, height=34,
+                          font=FONTE_CORPO, fg_color="#44546F",
+                          button_color="#374661").pack(fill="x", pady=(4, 10))
+
+        self.lbl_email_transp = ctk.CTkLabel(
+            c_tr, text="E-mails, separados por ponto e v\u00edrgula",
+            font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE, anchor="w")
+        self.lbl_email_transp.pack(fill="x")
         self.txt_email_transp = ctk.CTkTextbox(
             c_tr, height=95, font=FONTE_CORPO, fg_color=COLOR_SUPERFICIE,
             text_color=COLOR_TEXTO, border_width=1, border_color=COLOR_BORDA)
@@ -2692,30 +2851,73 @@ class AppLogistica(ctk.CTk):
         self.render_lista_lateral()
         self.carregar_emails_time(self.opt_filial_edit.get())
 
-    def filtrar_lista_transp(self, event):
-        termo = self.var_busca_transp.get().lower()
-        self.render_lista_lateral(termo)
+    def filtrar_lista_transp(self, _evento=None):
+        self.render_lista_lateral(self.var_busca_transp.get().lower())
 
     def render_lista_lateral(self, filtro=""):
+        """Uma linha por transportadora, com a situacao do contato a vista.
+
+        A lista mostra grupos, nao grafias: "ALLY TRANSPORTES" e "Ally
+        Transportes" sao um destino so para o disparo e viravam duas linhas
+        aqui, dando a entender que havia dois cadastros a manter.
+        """
         for w in self.scroll_cad.winfo_children():
             w.destroy()
+
+        grupos = self.grupos_transportadoras()
+        contagem = cad_transp.contar(grupos)
+        unidas = contagem["grafias"] - contagem["total"]
+        resumo = f"{contagem['total']} transportadoras"
+        if unidas:
+            resumo += f" · {unidas} grafias repetidas unidas"
+        if contagem[cad_transp.SEM_CONTATO]:
+            resumo += f"\n⚠️ {contagem[cad_transp.SEM_CONTATO]} sem e-mail cadastrado"
+        self.lbl_resumo_transp.configure(text=resumo)
+
+        visiveis = cad_transp.filtrar(grupos, filtro, self._situacao_escolhida())
         selecionada = getattr(self, "transp_selecionada", None)
-        achou = 0
-        for t in sorted(self.dados_transportadoras.keys()):
-            if filtro not in t.lower():
-                continue
-            marcada = t == selecionada
+
+        for grupo in visiveis[:self.LIMITE_LISTA_TRANSP]:
+            nome = grupo["nome"]
+            situacao = grupo["situacao"]
+            marcada = nome == selecionada
+            # Corta com reticencias em vez de truncar seco: sem o sinal,
+            # "ACCERT TRANSPORTES E LOGISTICA" vira "ACCERT TRANSPORTES E
+            # LOGISTICA" cortado e parece outro cadastro.
+            curto = nome if len(nome) <= 28 else nome[:27] + "…"
+            rotulo = f" {cad_transp.MARCA_SITUACAO[situacao]}  {curto}"
+            if len(grupo["variantes"]) > 1:
+                rotulo += f"  ({len(grupo['variantes'])}×)"
+            # So o que exige acao ganha cor: pintar as quatro situacoes
+            # deixaria a lista inteira colorida e nada saltaria aos olhos.
+            if marcada:
+                cor = COLOR_SIDEBAR
+            elif situacao == cad_transp.SEM_CONTATO:
+                cor = COLOR_ERROR
+            else:
+                cor = COLOR_TEXTO
             ctk.CTkButton(
-                self.scroll_cad, text=f"  {t[:34]}", font=FONTE_CORPO, height=32,
+                self.scroll_cad, text=rotulo, font=FONTE_CORPO, height=32,
                 anchor="w", corner_radius=8,
                 fg_color=COLOR_SUPERFICIE if marcada else "transparent",
-                text_color=COLOR_SIDEBAR if marcada else COLOR_TEXTO,
-                hover_color=COLOR_SUPERFICIE,
-                command=lambda x=t: self.selecionar_transp(x)).pack(fill="x", pady=1)
-            achou += 1
-        if achou == 0:
+                text_color=cor, hover_color=COLOR_SUPERFICIE,
+                command=lambda x=nome: self.selecionar_transp(x)).pack(fill="x", pady=1)
+
+        if not visiveis:
             ctk.CTkLabel(self.scroll_cad, text="Nenhum resultado.", font=FONTE_APOIO,
                          text_color=COLOR_TEXTO_SUAVE).pack(pady=14)
+        elif len(visiveis) > self.LIMITE_LISTA_TRANSP:
+            ctk.CTkLabel(
+                self.scroll_cad,
+                text=f"+{len(visiveis) - self.LIMITE_LISTA_TRANSP} não exibidas.\nUse a busca.",
+                font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE).pack(pady=10)
+
+    def _grupo_de(self, nome):
+        """Grupo a que uma grafia pertence."""
+        for grupo in self.grupos_transportadoras():
+            if nome == grupo["nome"] or nome in grupo["variantes"]:
+                return grupo
+        return None
 
     def selecionar_transp(self, nome):
         self.transp_selecionada = nome
@@ -2740,23 +2942,55 @@ class AppLogistica(ctk.CTk):
         _emails, casado, _conf = imp_transp.resolver(nome, sigla, self.indice_transp_unidade)
         return casado if casado and casado in por_nome else None
 
+    def trocar_destino_transp(self, _valor=None):
+        """Liga ou desliga a caixa de e-mails conforme o destino escolhido."""
+        time_da_unidade = self.var_destino_transp.get() == self.DESTINO_TIME
+        if time_da_unidade:
+            self.txt_email_transp.delete("0.0", "end")
+            self.txt_email_transp.configure(state="disabled")
+            self.lbl_email_transp.configure(
+                text="A cobrança vai para o time da filial que despachou, "
+                     "cadastrado em “Time da filial” abaixo.")
+        else:
+            self.txt_email_transp.configure(state="normal")
+            self.lbl_email_transp.configure(
+                text="E-mails, separados por ponto e vírgula")
+
     def carregar_emails_transp(self):
         """Mostra os e-mails do escopo escolhido e diz qual vale no disparo."""
         nome = self.lbl_sel_transp.cget("text")
+        self.txt_email_transp.configure(state="normal")
         self.txt_email_transp.delete("0.0", "end")
         if "Selecione" in nome:
             self.lbl_escopo_info.configure(text="")
+            self.lbl_variantes_transp.configure(text="")
+            self.var_destino_transp.set(self.DESTINO_CONTATOS)
+            self.trocar_destino_transp()
             return
+
+        grupo = self._grupo_de(nome)
+        outras = [v for v in (grupo["variantes"] if grupo else []) if v != nome]
+        self.lbl_variantes_transp.configure(
+            text=("Também cadastrada como: " + " · ".join(outras)) if outras else "")
 
         escopo = self.var_escopo_transp.get()
         if escopo == ESCOPO_GLOBAL:
             emails = str(self.dados_transportadoras.get(nome) or "")
+            if not cad_transp.enderecos(emails) and not cad_transp.eh_unidade_remetente(emails):
+                # A grafia selecionada pode estar vazia com o contato gravado
+                # numa irma: e esse o contato que o disparo usaria.
+                emails = str((grupo or {}).get("emails") or "")
         else:
             chave = self._entrada_unidade(nome, escopo)
             emails = str((self.dados_transportadoras_unidade.get(escopo) or {}).get(chave) or "") if chave else ""
 
-        if emails:
-            self.txt_email_transp.insert("0.0", emails.replace(",", ";").replace(";", ";\n"))
+        if cad_transp.eh_unidade_remetente(emails):
+            self.var_destino_transp.set(self.DESTINO_TIME)
+        else:
+            self.var_destino_transp.set(self.DESTINO_CONTATOS)
+            if emails:
+                self.txt_email_transp.insert("0.0", emails.replace(",", ";").replace(";", ";\n"))
+        self.trocar_destino_transp()
 
         # Lista as unidades com contato proprio: sao elas que mandam no disparo.
         com_contato = []
@@ -2878,6 +3112,7 @@ class AppLogistica(ctk.CTk):
 
         self._backup_seguranca(ARQUIVO_DB)
         self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
+        self.invalidar_grupos_transp()
 
         # 3) Supabase: e isto que faz os contatos sobreviverem a troca de maquina.
         enviado = False
@@ -2959,10 +3194,19 @@ class AppLogistica(ctk.CTk):
         raw = self.txt_email_transp.get("0.0", "end").replace("\n", "").strip()
         # Limpa espaços extras
         clean_emails = ";".join([x.strip() for x in raw.split(";") if x.strip()])
+        if self.var_destino_transp.get() == self.DESTINO_TIME:
+            clean_emails = cad_transp.DESTINO_UNIDADE
         escopo = self.var_escopo_transp.get()
         if escopo == ESCOPO_GLOBAL:
-            self.dados_transportadoras[nm] = clean_emails
+            # A edicao vale para todas as grafias do grupo. Gravar so na
+            # selecionada separaria de novo o que a tela mostra unido, e a
+            # carga que chegasse com a outra grafia ficaria sem contato.
+            grupo = self._grupo_de(nm)
+            alvos = list(grupo["variantes"]) if grupo else [nm]
+            for alvo in alvos:
+                self.dados_transportadoras[alvo] = clean_emails
             self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
+            self.invalidar_grupos_transp()
         else:
             # Atualiza a entrada que o disparo ja encontra nessa unidade; se
             # ainda nao existir, cadastra sob o nome como veio das cargas.
@@ -2984,6 +3228,157 @@ class AppLogistica(ctk.CTk):
                 messagebox.showwarning("Salvo Localmente", f"Salvo localmente, mas falhou ao enviar ao Supabase:\n{self.supabase.last_error}")
         else:
             messagebox.showinfo("Sucesso", "Salvo localmente!")
+
+    def abrir_unificacao_transp(self):
+        """Propoe unir grafias que parecem a mesma empresa.
+
+        Nada e aplicado sozinho. O cadastro real tem pares com nota alta que
+        sao empresas diferentes - "CTNL CENTRAL NORTE LOGISTICA" e "NORTE
+        TRANSPORTES LTDA", "ELO TRANSPORTES LTDA" e "Elo Forte" - e uni-los
+        mandaria a cobranca de um para a caixa do outro. Por isso as
+        propostas por semelhanca vem desmarcadas: so entram as que alguem
+        leu e confirmou.
+        """
+        grupos = self.grupos_transportadoras()
+        propostas = cad_transp.sugerir_unificacoes(grupos, self.dados_transportadoras)
+        if not propostas:
+            messagebox.showinfo(
+                "Nada a unificar",
+                "Nenhum nome repetido sobrou no cadastro.\n\n"
+                "As grafias que o disparo já trata como uma só foram unidas "
+                "automaticamente e aparecem numa linha só na lista.")
+            return
+
+        top = Toplevel(self)
+        top.title("Unificar nomes semelhantes")
+        top.configure(bg=COLOR_BG_MAIN)
+        top.minsize(820, 560)
+        self._centralizar_modal(top, 900, 640)
+        top.transient(self)
+        top.grab_set()
+
+        cabecalho = ctk.CTkFrame(top, fg_color=COLOR_CARD, corner_radius=0)
+        cabecalho.pack(fill="x")
+        ctk.CTkLabel(cabecalho, text="Unificar nomes semelhantes", font=FONTE_TITULO,
+                     text_color=COLOR_TEXTO, anchor="w").pack(
+            fill="x", padx=22, pady=(16, 2))
+        ctk.CTkLabel(
+            cabecalho, anchor="w", justify="left", font=FONTE_APOIO,
+            text_color=COLOR_TEXTO_SUAVE, wraplength=680,
+            text="Unificar faz as grafias passarem a usar o mesmo destino de "
+                 "cobrança — nenhum cadastro é apagado. Depois disso elas "
+                 "aparecem numa linha só na lista.\n"
+                 "⚠️ Confira cada marcação: nome parecido nem sempre é a mesma "
+                 "empresa, e unir duas diferentes manda a cobrança de uma para "
+                 "a caixa da outra.").pack(fill="x", padx=22, pady=(0, 16))
+
+        corpo = ctk.CTkScrollableFrame(top, fg_color="transparent")
+        corpo.pack(fill="both", expand=True, padx=16, pady=12)
+
+        escolhas = []
+        for proposta in propostas:
+            cartao = ctk.CTkFrame(corpo, fg_color=COLOR_CARD, corner_radius=10,
+                                  border_width=1, border_color=COLOR_BORDA)
+            cartao.pack(fill="x", pady=(0, 8))
+
+            # As fortes tem o mesmo nucleo de nome e ja vem marcadas; as
+            # fracas sao palpite por semelhanca e exigem leitura.
+            marcada = ctk.BooleanVar(value=proposta["forte"])
+            escolhas.append((marcada, proposta))
+
+            selo = ("Mesma empresa em grafias diferentes" if proposta["forte"]
+                    else f"Parecidos ({int(proposta['nota'] * 100)}%) — confira")
+            # O CTkCheckBox nao quebra linha: nome longo demais sairia
+            # cortado na borda sem aviso.
+            titulo = proposta["sugerido"]
+            if len(titulo) > 52:
+                titulo = titulo[:51] + "…"
+            ctk.CTkCheckBox(
+                cartao, text=titulo, variable=marcada,
+                font=FONTE_SECAO, text_color=COLOR_TEXTO,
+                fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER).pack(
+                fill="x", padx=16, pady=(14, 4))
+            ctk.CTkLabel(cartao, text=selo, font=FONTE_APOIO, anchor="w",
+                         text_color=COLOR_SUCCESS if proposta["forte"] else COLOR_ACCENT
+                         ).pack(fill="x", padx=42, pady=(0, 6))
+
+            for nome in proposta["nomes"]:
+                sit = proposta["situacoes"].get(nome)
+                ctk.CTkLabel(
+                    cartao, anchor="w", justify="left", font=FONTE_APOIO,
+                    text_color=COLOR_TEXTO_SUAVE, wraplength=700,
+                    text=f"{cad_transp.MARCA_SITUACAO.get(sit, '')}  {nome}"
+                         f"   ·   {cad_transp.ROTULO_SITUACAO.get(sit, '')}").pack(
+                    fill="x", padx=42)
+
+            destino = ("Passa a cobrar a unidade remetente"
+                       if any(cad_transp.eh_unidade_remetente(
+                           self.dados_transportadoras.get(n))
+                           for g in grupos if g["nome"] in proposta["nomes"]
+                           for n in g["variantes"])
+                       else (f"{len(proposta['emails'])} e-mail(s) reunidos"
+                             if proposta["emails"] else "Nenhum e-mail a reunir"))
+            ctk.CTkLabel(cartao, text=destino, font=FONTE_APOIO, anchor="w",
+                         text_color=COLOR_INFO).pack(fill="x", padx=42, pady=(6, 14))
+
+        rodape = ctk.CTkFrame(top, fg_color=COLOR_CARD, corner_radius=0)
+        rodape.pack(fill="x")
+        ctk.CTkButton(rodape, text="Unificar selecionados", font=FONTE_CORPO,
+                      height=38, fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
+                      command=lambda: self._aplicar_unificacoes(escolhas, grupos, top)
+                      ).pack(side="right", padx=16, pady=14)
+        self.botao_secundario(rodape, "Cancelar", top.destroy, largura=120).pack(
+            side="right", pady=14)
+
+    def _aplicar_unificacoes(self, escolhas, grupos, janela):
+        """Grava as unificacoes marcadas e devolve a lista ja agrupada."""
+        marcadas = [p for var, p in escolhas if var.get()]
+        if not marcadas:
+            messagebox.showinfo("Nada selecionado",
+                                "Marque ao menos uma proposta para unificar.",
+                                parent=janela)
+            return
+
+        mudancas = {}
+        for proposta in marcadas:
+            mudancas.update(cad_transp.aplicar_unificacao(
+                proposta, grupos, self.dados_transportadoras))
+
+        if not mudancas:
+            messagebox.showinfo(
+                "Nada a mudar",
+                "As grafias selecionadas não têm e-mail a compartilhar.\n"
+                "Cadastre o contato numa delas e unifique depois.",
+                parent=janela)
+            return
+
+        self._backup_seguranca(ARQUIVO_DB)
+        self.dados_transportadoras.update(mudancas)
+        self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
+        self.invalidar_grupos_transp()
+
+        enviado = True
+        if self.supabase.is_configured():
+            enviado = self.supabase.migrar_transportadoras(self.dados_transportadoras)
+            self._atualizar_status_supabase()
+
+        janela.destroy()
+        self.render_lista_lateral(self.var_busca_transp.get().lower())
+        self.opt_situacao_transp.configure(values=self._opcoes_situacao())
+        self.var_situacao_transp.set(self._opcoes_situacao()[0])
+
+        self.log(f"🔗 {len(marcadas)} unificação(ões) aplicada(s) a "
+                 f"{len(mudancas)} grafia(s).")
+        if enviado:
+            messagebox.showinfo(
+                "Unificado",
+                f"{len(marcadas)} grupo(s) unificado(s), "
+                f"{len(mudancas)} grafia(s) atualizada(s).")
+        else:
+            messagebox.showwarning(
+                "Salvo localmente",
+                "Unificado localmente, mas falhou ao enviar ao Supabase:\n"
+                f"{self.supabase.last_error}")
 
     def carregar_emails_time(self, filial):
         self.txt_email_time.delete("0.0", "end")
@@ -3655,8 +4050,9 @@ class AppLogistica(ctk.CTk):
 
             self.btn_disparar_xml_lote.configure(state="normal")
             self.btn_disparar_individual_xml.configure(state="normal")
-            
+
             self.log(f"✅ Planilha de XML carregada: {len(df)} registros. Filial detectada: {self.filial_xml}.")
+            self._avisar_sem_contato(transps, self.filial_xml)
             # Confirmacao no proprio passo 1, como no painel de disparo: o log
             # fica no rodape e o usuario precisa ver ali que o arquivo entrou.
             if hasattr(self, "lbl_arquivo_xml"):
@@ -3759,7 +4155,7 @@ class AppLogistica(ctk.CTk):
                 mail = outlook.CreateItem(0)
                 self._adicionar_destinatarios(mail, email_to, 1)
                 if email_cc:
-                    self._adicionar_destinatarios(mail, email_cc, 2)
+                    self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
                 mail.Subject = f"Pendência de Arquivo XML (CTE) - {t} ({self.filial_xml}) - {datetime.now().strftime('%d/%m/%Y')}"
                 
                 logo_path = resource_path("logo_fotus_branca.png")
@@ -3807,7 +4203,7 @@ class AppLogistica(ctk.CTk):
             outlook = win32.Dispatch('Outlook.Application')
             mail = outlook.CreateItem(0)
             self._adicionar_destinatarios(mail, email_to, 1)
-            if email_cc: self._adicionar_destinatarios(mail, email_cc, 2)
+            if email_cc: self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
             mail.Subject = f"Pendência de Arquivo XML (CTE) - {target} ({self.filial_xml}) - {datetime.now().strftime('%d/%m/%Y')}"
             
             logo_path = resource_path("logo_fotus_branca.png")
