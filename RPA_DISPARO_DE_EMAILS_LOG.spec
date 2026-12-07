@@ -30,6 +30,8 @@ a = Analysis(
         # Importador da planilha de contatos por unidade
         'importador_transportadoras',
         'openpyxl',
+        # Apuracao da tela de Contabilizacao de Envios
+        'contabilizacao',
         # Atualizacao automatica do proprio executavel
         'atualizador',
         'requests',

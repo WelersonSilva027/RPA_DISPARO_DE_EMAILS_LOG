@@ -54,7 +54,13 @@ o histórico aparecem automaticamente.
 3. Dispare para uma transportadora pelo botão individual, ou em lote.
 
 O app registra cada envio e não repete a mesma transportadora no mesmo dia,
-mesmo que outra pessoa já tenha disparado de outra máquina.
+mesmo que outra pessoa já tenha disparado de outra máquina. A trava é por
+**unidade e por tipo**: o disparo do ES não cancela o de GO para a mesma
+transportadora (são contatos regionais e notas diferentes), e uma cobrança de
+XML CTE pela manhã não impede a cobrança de atraso da tarde. Até a 35.6 a
+trava olhava só o nome, e as pendências da segunda filial do dia ficavam sem
+cobrança — o log apenas dizia "já enviado". Tudo o que sai aparece em
+**Contabilização** (ver 3.2).
 
 ### 3.1. Fechar o dia: o relatório de entregas
 
@@ -81,6 +87,41 @@ o que se compara é emissão contra entrega. A exportação do Datafrete traz du
 colunas `Dt. emi.`: a da nota fiscal e a do CTRC. Só a posição as distingue (a
 do CTRC vem logo depois da coluna `CTRC`), e é essa que vale. Sem as colunas
 `CTRC` e a emissão dela, a imagem sai sem esse número e a tela avisa o motivo.
+
+### 3.2. Mostrar resultado: a contabilização de envios
+
+**Contabilização** apura quanto a operação cobrou no período. Os registros
+ficam no Supabase, não na máquina: quem abrir o app em qualquer computador vê
+os mesmos números.
+
+Recorte por **período** (este mês, últimos 3 meses, este ano, tudo), por
+**unidade** e por **tipo de disparo**. A tela mostra notas, disparos,
+transportadoras acionadas e dias com envio, a evolução mês a mês, o ranking
+por transportadora e a lista dos disparos. **Relatório HTML** grava exatamente
+o recorte que está na tela e abre no navegador — de lá, imprimir em PDF ou
+colar num slide.
+
+Três tipos entram na conta, separados:
+
+| Tipo | De onde vem |
+|---|---|
+| Cobrança de atraso | Painel de Disparo |
+| Cobrança XML CTE | Cobrança XML CTE |
+| Acompanhamento preventivo | Gestão Preventiva |
+
+Dois detalhes que a tela mostra como são:
+
+- **Sem unidade** — os registros anteriores à 35.0 não guardavam a filial.
+  São 355 dos 383 disparos até dezembro de 2026, e não dá para recuperar. Todo
+  disparo novo já grava a unidade.
+- O mesmo nome escrito de formas diferentes (`Transportador Fotus` e
+  `TRANSPORTADOR FOTUS`) conta como **uma** transportadora. Nomes de fato
+  diferentes seguem separados: juntar empresas distintas seria pior do que
+  deixá-las em duas linhas.
+
+Se o Supabase estiver fora do ar na hora do disparo, o registro fica guardado
+aqui, marcado, e sobe sozinho na sincronização seguinte. Enquanto isso a tela
+avisa quantos disparos ainda estão só nesta máquina.
 
 ### 4. Cadastrar um contato que falta
 
@@ -125,8 +166,11 @@ python teste_importador.py
 ```
 
 Cobre o casamento de nomes de transportadora, o mapa de filiais, o
-atualizador, a leitura do `.env` pelo publicador e a apuração do relatório
-diário de entregas (inclusive o desenho da imagem). Rode antes de publicar.
+atualizador, a leitura do `.env` pelo publicador, a apuração do relatório
+diário de entregas (inclusive o desenho da imagem) e a contabilização de
+envios — leitura dos três formatos de registro que convivem no histórico,
+recorte por período, o que acontece quando o banco ainda não tem as colunas
+novas e o que acontece quando ele está fora do ar. Rode antes de publicar.
 
 Os testes conferem o **texto** do script de troca; eles não trocam executável
 nenhum. A troca de verdade só aparece rodando os dois binários numa pasta
@@ -258,6 +302,13 @@ seguinte. Não crie políticas de INSERT ou UPDATE para `anon` nessa tabela.
 `supabase_schema.sql` é idempotente — rode no SQL Editor a cada mudança de
 schema. As tabelas de valor não aceitam DELETE para `anon` de propósito: com a
 chave do app ninguém consegue apagar contatos ou histórico.
+
+**A 35.7 acrescentou `tipo` e `data_ref` a `historico_envios`**, mais o UPDATE
+que tira o sufixo `(XML CTE)` do nome da transportadora. Rode o arquivo no SQL
+Editor — os `UPDATE` de migração precisam disso, porque `anon` não tem (e não
+deve ter) permissão de UPDATE nessa tabela. O app funciona dos dois lados:
+antes da migração ele detecta a coluna ausente, volta ao formato antigo e lê o
+tipo pelo sufixo do nome. Depois da migração, nada muda para quem usa.
 
 ### Contatos das transportadoras
 

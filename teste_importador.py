@@ -646,6 +646,336 @@ _rel.desenhar(dict(_es, dactes_mes=None), _destino)
 checar("desenha sem o cartao de DACTEs", _os.path.getsize(_destino) > 10000, True)
 
 
+# ---------------------------------------------------------------------------
+# Contabilizacao de envios
+#
+# O historico e o unico registro de que um e-mail de cobranca saiu. Tres riscos
+# guardados aqui:
+#
+#  - o mesmo disparo tem duas caras (ate a 35.6 o tipo vinha colado no nome,
+#    "BRASPRESS (XML CTE)"). Ler errado duplica a transportadora no ranking, e
+#    comparar errado duplica o registro no banco a cada sincronizacao;
+#  - um disparo gravado com o Supabase fora do ar so existe na maquina de quem
+#    disparou. Se a sincronizacao seguinte adotar a lista remota antes de
+#    subi-lo, ele some;
+#  - o banco pode nao ter recebido a migracao das colunas tipo/data_ref. O app
+#    precisa continuar gravando, e nao desistir do registro.
+# ---------------------------------------------------------------------------
+import contabilizacao as contab
+from datetime import date as _date
+
+print("contabilizacao: leitura de um registro")
+_xml = contab.normalizar({"transportadora": "BRASPRESS (XML CTE)",
+                          "data": "04/12/2026", "qtd_notas": 7})
+checar("sufixo antigo vira tipo", _xml["tipo"], contab.TIPO_XML)
+checar("e sai do nome da transportadora", _xml["transportadora"], "BRASPRESS")
+
+# O caso perigoso: o ALTER TABLE cria tipo com DEFAULT 'cobranca', entao num
+# banco sem o UPDATE de migracao as linhas de XML dizem "cobranca". Acreditar
+# na coluna contaria cobranca de XML como cobranca de atraso.
+_misto = contab.normalizar({"transportadora": "BRASPRESS (XML CTE)",
+                            "tipo": "cobranca", "data": "04/12/2026"})
+checar("sufixo no nome vence a coluna com valor padrao", _misto["tipo"], contab.TIPO_XML)
+checar("coluna vale quando o nome esta limpo",
+       contab.normalizar({"transportadora": "BRASPRESS", "tipo": "preventivo"})["tipo"],
+       contab.TIPO_PREVENTIVO)
+checar("tipo desconhecido nao derruba a leitura",
+       contab.normalizar({"transportadora": "X", "tipo": "sei la"})["tipo"],
+       contab.TIPO_COBRANCA)
+
+checar("filial vira sigla", contab.sigla_unidade("ES - Espírito Santo"), "ES")
+checar("filial vazia tem nome proprio, nao string vazia",
+       contab.sigla_unidade(""), contab.SEM_UNIDADE)
+checar("data_ref tem precedencia sobre o texto",
+       contab.normalizar({"data": "01/01/2020", "data_ref": "2026-12-04"})["dia"],
+       _date(2026, 12, 4))
+checar("sem data_ref le o texto dd/mm/aaaa",
+       contab.normalizar({"data": "04/12/2026"})["dia"], _date(2026, 12, 4))
+checar("data ilegivel vira None, nao a data de hoje",
+       contab.normalizar({"data": "sem data"})["dia"], None)
+checar("qtd_notas invalida vira zero",
+       contab.normalizar({"qtd_notas": "N/A"})["qtd_notas"], 0)
+
+print("contabilizacao: recorte")
+_base = contab.normalizar_lista([
+    {"data": "04/12/2026", "hora": "10:00", "transportadora": "A", "qtd_notas": 5,
+     "filial": "ES - Espírito Santo", "tipo": "cobranca"},
+    {"data": "20/11/2026", "hora": "09:00", "transportadora": "B", "qtd_notas": 3,
+     "filial": "GO - Goiás", "tipo": "preventivo"},
+    {"data": "sem data", "hora": "", "transportadora": "C", "qtd_notas": 9,
+     "filial": "", "tipo": "cobranca"},
+])
+checar("lista vem do mais recente para o mais antigo",
+       [e["transportadora"] for e in _base], ["A", "B", "C"])
+checar("periodo recorta",
+       [e["transportadora"] for e in
+        contab.recorte(_base, _date(2026, 12, 1), _date(2026, 12, 31))], ["A"])
+checar("registro sem data fica fora quando ha periodo",
+       "C" in [e["transportadora"] for e in
+               contab.recorte(_base, _date(2020, 1, 1), _date(2030, 1, 1))], False)
+checar("e entra quando nao ha periodo",
+       len(contab.recorte(_base)), 3)
+checar("unidade recorta",
+       [e["transportadora"] for e in contab.recorte(_base, unidade="GO")], ["B"])
+checar("tipo recorta",
+       [e["transportadora"] for e in
+        contab.recorte(_base, tipos=(contab.TIPO_PREVENTIVO,))], ["B"])
+
+print("contabilizacao: trava de disparo repetido no dia")
+# A mesma transportadora atende varias filiais, com contato regional proprio.
+# Ate a 35.6 a trava olhava so o nome: o disparo do ES pela manha cancelava o
+# de GO a tarde, e as pendencias de GO ficavam sem cobranca naquele dia.
+_hoje = contab.normalizar_lista([
+    {"data": "04/12/2026", "transportadora": "Braspress Transportes",
+     "filial": "ES - Espírito Santo", "tipo": "cobranca"},
+])
+checar("mesma empresa, mesma unidade, mesmo tipo: bloqueia",
+       contab.ja_enviado(_hoje, "BRASPRESS TRANSPORTES", contab.TIPO_COBRANCA, "ES"),
+       True)
+checar("OUTRA unidade nao e bloqueada",
+       contab.ja_enviado(_hoje, "BRASPRESS TRANSPORTES", contab.TIPO_COBRANCA, "GO"),
+       False)
+checar("outro tipo de disparo nao e bloqueado",
+       contab.ja_enviado(_hoje, "BRASPRESS TRANSPORTES", contab.TIPO_XML, "ES"),
+       False)
+checar("outra transportadora nao e bloqueada",
+       contab.ja_enviado(_hoje, "KR TRANSPORTES", contab.TIPO_COBRANCA, "ES"), False)
+# Registro anterior a 35.0 nao sabe de qual filial saiu: mantem o
+# comportamento antigo e bloqueia qualquer unidade.
+_antigo_sem_filial = contab.normalizar_lista([
+    {"data": "04/12/2026", "transportadora": "BRASPRESS", "filial": ""},
+])
+checar("registro sem unidade bloqueia qualquer unidade",
+       contab.ja_enviado(_antigo_sem_filial, "BRASPRESS", contab.TIPO_COBRANCA, "GO"),
+       True)
+checar("dia sem disparo nenhum nao bloqueia",
+       contab.ja_enviado([], "BRASPRESS", contab.TIPO_COBRANCA, "ES"), False)
+
+print("contabilizacao: apuracao")
+_resumo = contab.apurar(_base)
+checar("soma as notas", _resumo["notas"], 17)
+checar("conta os disparos", _resumo["disparos"], 3)
+checar("conta os dias distintos com envio", _resumo["dias"], 2)
+checar("unidade sem nome nao conta como unidade", _resumo["unidades"], 2)
+
+# As duas grafias sao a MESMA transportadora. Contar duas vezes inflaria o
+# numero que vai para a apresentacao de resultados.
+_duplicada = contab.normalizar_lista([
+    {"data": "01/12/2026", "transportadora": "BRASPRESS", "qtd_notas": 4},
+    {"data": "02/12/2026", "transportadora": "BRASPRESS (XML CTE)", "qtd_notas": 6},
+])
+_res_dup = contab.apurar(_duplicada)
+checar("mesma transportadora em duas grafias conta uma vez",
+       _res_dup["transportadoras"], 1)
+checar("mas os tipos continuam separados", len(_res_dup["por_tipo"]), 2)
+checar("e as notas somam", _res_dup["notas"], 10)
+
+# As planilhas de origem escrevem o mesmo nome de jeitos diferentes. Contar
+# "Transportador Fotus" e "TRANSPORTADOR FOTUS" como duas empresas parte o
+# volume da maior transportadora ao meio no slide de resultados.
+_grafias = contab.apurar(contab.normalizar_lista([
+    {"data": "01/12/2026", "transportadora": "Transportador Fotus", "qtd_notas": 854},
+    {"data": "04/12/2026", "transportadora": "TRANSPORTADOR FOTUS", "qtd_notas": 444},
+    {"data": "02/12/2026", "transportadora": "Lastro Transportes e Logística", "qtd_notas": 10},
+    {"data": "03/12/2026", "transportadora": "LASTRO TRANSPORTES E LOGISTICA", "qtd_notas": 5},
+]))
+checar("caixa e acento nao criam transportadora nova",
+       _grafias["transportadoras"], 2)
+checar("e o volume soma na mesma linha",
+       _grafias["por_transportadora"][0][2], 1298)
+checar("a grafia exibida e a do disparo mais recente",
+       _grafias["por_transportadora"][0][0], "TRANSPORTADOR FOTUS")
+# O limite do agrupamento: nomes de fato diferentes seguem separados, porque
+# juntar empresas distintas mandaria cobranca para a errada.
+checar("nomes realmente diferentes continuam separados",
+       contab.apurar(contab.normalizar_lista([
+           {"data": "01/12/2026", "transportadora": "KR TRANSPORTES"},
+           {"data": "01/12/2026", "transportadora": "WBA TRANSPORTES"},
+       ]))["transportadoras"], 2)
+
+_meses = contab.apurar(contab.normalizar_lista([
+    {"data": "10/12/2026", "transportadora": "A", "qtd_notas": 1},
+    {"data": "10/01/2026", "transportadora": "A", "qtd_notas": 2},
+]))["por_mes"]
+checar("meses saem em ordem cronologica", [m[0] for m in _meses], ["jan/26", "dez/26"])
+
+print("contabilizacao: periodos")
+checar("este mes comeca no dia 1",
+       contab.periodo(contab.PERIODO_MES, _date(2026, 12, 7)),
+       (_date(2026, 12, 1), _date(2026, 12, 7)))
+checar("tres meses atravessam a virada do ano",
+       contab.periodo(contab.PERIODO_TRIMESTRE, _date(2026, 1, 15)),
+       (_date(2025, 11, 1), _date(2026, 1, 15)))
+checar("este ano comeca em janeiro",
+       contab.periodo(contab.PERIODO_ANO, _date(2026, 12, 7))[0], _date(2026, 1, 1))
+checar("tudo nao tem limite", contab.periodo(contab.PERIODO_TUDO), (None, None))
+checar("milhar com ponto", contab.numero(7834), "7.834")
+
+print("contabilizacao: relatorio HTML")
+_html = contab.montar_html(
+    contab.apurar(contab.normalizar_lista([
+        {"data": "04/12/2026", "transportadora": "TRANSPORTES <script>", "qtd_notas": 5},
+        {"data": "04/12/2026", "transportadora": "OUTRA", "qtd_notas": 2,
+         "pendente": True},
+    ])),
+    "Contabilização de Envios", "Todo o histórico", versao="35.7")
+checar("o nome da transportadora e escapado", "<script>" in _html, False)
+checar("e aparece escapado", "&lt;script&gt;" in _html, True)
+checar("traz o total de notas", ">7<" in _html, True)
+checar("avisa que ha disparo fora do banco", "ainda não chegaram ao banco" in _html, True)
+checar("nao sobrou marcador de formatacao", "%(azul)s" in _html, False)
+checar("fecha o documento", _html.rstrip().endswith("</html>"), True)
+
+# ---------------------------------------------------------------------------
+# Supabase: historico
+# ---------------------------------------------------------------------------
+import supabase_sync
+
+
+class _Banco(supabase_sync.SupabaseSync):
+    """Supabase de mentira: responde do roteiro e guarda o que recebeu.
+
+    Uma resposta str no roteiro significa erro (vira last_error e devolve None),
+    qualquer outra coisa e o corpo da resposta.
+    """
+
+    def __init__(self, roteiro):
+        self.roteiro = list(roteiro)
+        self.chamadas = []
+        super().__init__(config_path=os.path.join(tempfile.mkdtemp(), "cfg.json"))
+        self.url, self.key = "https://exemplo.invalid", "chave"
+
+    def _request(self, method, tabela, params=None, json_body=None, extra_headers=None):
+        self.chamadas.append({"metodo": method, "params": params or {},
+                              "corpo": json_body})
+        resposta = self.roteiro.pop(0) if self.roteiro else []
+        if isinstance(resposta, str):
+            self.last_error, self.online = resposta, False
+            return None
+        self.last_error, self.online = "", True
+        return resposta
+
+
+_ERRO_COLUNA = 'HTTP 400: {"code":"42703","message":"column historico_envios.tipo does not exist"}'
+_ERRO_CACHE = "HTTP 400: {\"code\":\"PGRST204\",\"message\":\"Could not find the 'tipo' column in the schema cache\"}"
+_ERRO_REDE = "HTTPSConnectionPool: Max retries exceeded (Connection aborted)"
+
+print("supabase: coluna ausente x queda de rede")
+_b = _Banco([])
+_b.last_error = _ERRO_COLUNA
+checar("reconhece 42703", _b._coluna_ausente(), True)
+_b.last_error = _ERRO_CACHE
+checar("reconhece PGRST204", _b._coluna_ausente(), True)
+_b.last_error = _ERRO_REDE
+checar("NAO confunde queda de rede com coluna ausente", _b._coluna_ausente(), False)
+
+print("supabase: leitura do historico")
+_linha_nova = {"data_envio": "04/12/2026", "hora_envio": "14:40",
+               "transportadora": "ALMAKS", "qtd_notas": 5,
+               "filial": "ES - Espírito Santo", "usuario": "fulano",
+               "tipo": "xml_cte", "data_ref": "2026-12-04"}
+_b = _Banco([[_linha_nova]])
+_lido = _b.carregar_historico()
+checar("le com as colunas novas", _lido[0]["tipo"], "xml_cte")
+checar("marca o banco como migrado", _b.historico_estendido, True)
+checar("pediu tipo e data_ref", "tipo" in _b.chamadas[0]["params"]["select"], True)
+
+_b = _Banco([_ERRO_COLUNA, [{"data_envio": "04/12/2026", "hora_envio": "14:40",
+                             "transportadora": "ALMAKS (XML CTE)", "qtd_notas": 5,
+                             "filial": "", "usuario": "fulano"}]])
+_lido = _b.carregar_historico()
+checar("banco sem migracao cai para as colunas antigas", len(_lido), 1)
+checar("e nao pede mais as colunas novas",
+       "tipo" in _b.chamadas[1]["params"]["select"], False)
+checar("marca o banco como nao migrado", _b.historico_estendido, False)
+
+_b = _Banco([_ERRO_REDE])
+checar("queda de rede devolve None (o cache local segue valendo)",
+       _b.carregar_historico(), None)
+checar("e nao tenta o formato antigo por engano", len(_b.chamadas), 1)
+checar("nem conclui nada sobre o banco", _b.historico_estendido, None)
+
+print("supabase: gravacao do historico")
+_evento = {"data": "04/12/2026", "hora": "14:40", "transportadora": "ALMAKS",
+           "qtd_notas": 5, "filial": "ES - Espírito Santo", "usuario": "fulano",
+           "tipo": "xml_cte", "data_ref": "2026-12-04"}
+
+_b = _Banco([[]])
+checar("grava com as colunas novas", _b.registrar_historico(_evento), True)
+checar("mandou o tipo", _b.chamadas[0]["corpo"][0]["tipo"], "xml_cte")
+
+_b = _Banco([_ERRO_CACHE, []])
+checar("banco sem migracao ainda grava o disparo",
+       _b.registrar_historico(_evento), True)
+checar("na segunda tentativa manda so as colunas antigas",
+       "tipo" in _b.chamadas[1]["corpo"][0], False)
+checar("sem perder a quantidade de notas",
+       _b.chamadas[1]["corpo"][0]["qtd_notas"], 5)
+
+_b = _Banco([_ERRO_REDE])
+checar("queda de rede devolve falha", _b.registrar_historico(_evento), False)
+checar("e NAO repete o INSERT (gravaria em dobro)", len(_b.chamadas), 1)
+
+print("supabase: o mesmo disparo nas duas grafias")
+_antigo = {"data": "04/12/2026", "hora": "14:40",
+           "transportadora": "ALMAKS (XML CTE)", "qtd_notas": 5,
+           "filial": "", "usuario": "fulano", "tipo": ""}
+_novo = {"data": "04/12/2026", "hora": "14:40", "transportadora": "ALMAKS",
+         "qtd_notas": 5, "filial": "", "usuario": "fulano", "tipo": "xml_cte"}
+checar("registro antigo e novo tem a mesma identidade",
+       supabase_sync.SupabaseSync._chave_historico(_antigo),
+       supabase_sync.SupabaseSync._chave_historico(_novo))
+
+# Com a chave crua, o GET devolveria "ALMAKS (XML CTE)", o pendente diria
+# "ALMAKS", e o app reenviaria o mesmo disparo em toda sincronizacao.
+_b = _Banco([[{"data_envio": "04/12/2026", "hora_envio": "14:40",
+               "transportadora": "ALMAKS (XML CTE)", "qtd_notas": 5,
+               "filial": "", "usuario": "fulano"}]])
+checar("nao reenvia o que ja esta no banco", _b.migrar_historico([_novo]), True)
+checar("e nao chega a fazer o INSERT",
+       [c["metodo"] for c in _b.chamadas], ["GET"])
+
+_b = _Banco([[], []])
+checar("envia o que falta", _b.migrar_historico([_novo]), True)
+checar("com um INSERT", [c["metodo"] for c in _b.chamadas], ["GET", "POST"])
+checar("levando o tipo certo", _b.chamadas[1]["corpo"][0]["tipo"], "xml_cte")
+
+_b = _Banco([_ERRO_REDE])
+checar("sem conseguir ler o banco, nao envia nada no escuro",
+       _b.migrar_historico([_novo]), False)
+
+print("fila de pendentes no aplicativo")
+# O app nao pode ser importado aqui (puxa tkinter, matplotlib e o Outlook),
+# entao a garantia e lida no fonte. A ORDEM e o ponto: subir os pendentes
+# depois de adotar a lista remota apagaria o disparo que so existe nesta
+# maquina - o unico registro de que o e-mail saiu.
+_fonte_app = open("app_logistica.py", encoding="utf-8").read()
+_sinc = _fonte_app[_fonte_app.index("def sincronizar_contatos_e_historico"):]
+_sinc = _sinc[:_sinc.index("def sincronizar_com_supabase")]
+checar("a sincronizacao sobe os pendentes",
+       "migrar_historico(pendentes)" in _sinc, True)
+checar("ANTES de adotar a lista remota",
+       _sinc.index("migrar_historico(pendentes)")
+       < _sinc.index("self.historico_envios = pendentes + hist"), True)
+
+_reg = _fonte_app[_fonte_app.index("def registrar_historico"):]
+_reg = _reg[:_reg.index("def registrar_audit_hist")]
+checar("o disparo que nao chegou ao banco fica marcado",
+       'evento["pendente"] = True' in _reg, True)
+checar("e e gravado no cache local do mesmo jeito",
+       "self.historico_envios.insert(0, evento)" in _reg, True)
+checar("o preventivo passou a ser contabilizado",
+       _fonte_app.count("tipo=contab.TIPO_PREVENTIVO"), 2)
+_trava = _fonte_app[_fonte_app.index("def verificar_envio_hoje"):]
+_trava = _trava[:_trava.index("def log(")]
+checar("a trava do dia considera a unidade", "sigla_unidade" in _trava, True)
+checar("e normaliza so os disparos de hoje",
+       _trava.index('ev.get("data") == hoje') > _trava.index("contab.normalizar(ev)"),
+       True)
+checar("e a cobranca de XML nao suja mais o nome da transportadora",
+       '(XML CTE)"' in _fonte_app, False)
+
+
 print()
 if _falhas:
     print(f"{len(_falhas)} FALHA(S): " + "; ".join(_falhas))

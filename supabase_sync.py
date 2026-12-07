@@ -9,6 +9,13 @@ import requests
 from dotenv import load_dotenv
 
 import caminhos
+import contabilizacao
+
+# Colunas do historico. A dupla (tipo, data_ref) so existe depois da migracao
+# descrita em supabase_schema.sql; num banco que ainda nao a recebeu, as
+# consultas caem automaticamente no conjunto antigo. Ver _coluna_ausente.
+CAMPOS_HISTORICO = "data_envio,hora_envio,transportadora,qtd_notas,filial,usuario"
+CAMPOS_HISTORICO_NOVO = CAMPOS_HISTORICO + ",tipo,data_ref"
 
 
 def _pasta_do_app():
@@ -47,6 +54,9 @@ class SupabaseSync:
         self.key = ""
         self.online = False
         self.last_error = ""
+        # None = ainda nao se sabe se o banco tem as colunas tipo/data_ref.
+        # True/False depois da primeira consulta ao historico.
+        self.historico_estendido = None
         self.session = requests.Session()
         self.recarregar_config()
 
@@ -67,6 +77,9 @@ class SupabaseSync:
         self.key = key
         self.online = False
         self.last_error = ""
+        # Trocar de projeto e trocar de banco: o que valia para o anterior
+        # nao vale para este.
+        self.historico_estendido = None
 
     def salvar_config(self, url, key):
         """Persiste URL e chave localmente e atualiza a configuracao ativa."""
@@ -145,6 +158,18 @@ class SupabaseSync:
                 break
             offset += page_size
         return todos
+
+    def _coluna_ausente(self):
+        """O ultimo erro foi "essa coluna nao existe" - e nao rede ou permissao?
+
+        Importa distinguir: diante de coluna ausente vale repetir a operacao no
+        formato antigo, mas diante de uma queda de rede repetir so dobraria a
+        espera e, no caso de um INSERT, poderia gravar o registro duas vezes.
+        O PostgREST devolve 42703 no SELECT e PGRST204 no INSERT.
+        """
+        erro = (self.last_error or "").lower()
+        return ("42703" in erro or "pgrst204" in erro
+                or "does not exist" in erro or "schema cache" in erro)
 
     def testar_conexao(self):
         """Valida conectividade e acesso as tabelas principais no Supabase."""
@@ -340,18 +365,95 @@ class SupabaseSync:
         return res is not None
 
     # --- HISTORICO DE ENVIOS ---
-    def carregar_historico(self, limit=500):
-        rows = self._request(
-            "GET",
-            "historico_envios",
-            params={
-                "select": "data_envio,hora_envio,transportadora,qtd_notas,filial,usuario",
-                "order": "id.desc",
-                "limit": str(limit),
-            },
-        )
+    #
+    # Este e o registro de quantos e-mails a operacao disparou, e e o que
+    # sustenta a tela de Contabilizacao de Envios. Duas regras valem aqui:
+    #
+    #  - a tabela e append-only para a chave do app (sem UPDATE nem DELETE no
+    #    RLS), entao corrigir um registro gravado errado exige o painel do
+    #    Supabase. Melhor gravar certo na primeira vez;
+    #  - a leitura nao tem teto. Antes havia limit=500 e o app sobrescrevia o
+    #    cache local com a lista truncada, apagando daqui os disparos mais
+    #    antigos sem avisar ninguem.
+    def _buscar_historico(self, campos, limite=None):
+        if limite:
+            return self._request(
+                "GET",
+                "historico_envios",
+                params={"select": campos, "order": "id.desc", "limit": str(limite)},
+            )
+        return self._get_paginado("historico_envios", campos, order="id.desc")
+
+    def _linha_historico(self, evento, estendido):
+        """Evento do app -> linha da tabela, com ou sem as colunas novas."""
+        linha = {
+            "data_envio": str(evento.get("data") or ""),
+            "hora_envio": str(evento.get("hora") or ""),
+            "transportadora": str(evento.get("transportadora") or ""),
+            "qtd_notas": int(evento.get("qtd_notas") or 0),
+            "filial": str(evento.get("filial") or ""),
+            "usuario": str(evento.get("usuario") or self.usuario_atual()),
+        }
+        if estendido:
+            linha["tipo"] = str(evento.get("tipo") or contabilizacao.TIPO_COBRANCA)
+            if evento.get("data_ref"):
+                linha["data_ref"] = str(evento["data_ref"])[:10]
+        return linha
+
+    def _inserir_historico(self, linhas):
+        for i in range(0, len(linhas), 200):
+            res = self._request(
+                "POST",
+                "historico_envios",
+                json_body=linhas[i:i + 200],
+                extra_headers={"Prefer": "return=minimal"},
+            )
+            if res is None:
+                return False
+        return True
+
+    def _gravar_historico(self, eventos):
+        """Insere tentando as colunas novas e caindo para as antigas se faltarem."""
+        if self.historico_estendido is not False:
+            if self._inserir_historico([self._linha_historico(e, True) for e in eventos]):
+                self.historico_estendido = True
+                return True
+            if not self._coluna_ausente():
+                return False
+            self.historico_estendido = False
+        return self._inserir_historico([self._linha_historico(e, False) for e in eventos])
+
+    @staticmethod
+    def _chave_historico(evento):
+        """Identidade de um disparo, na forma canonica.
+
+        Precisa passar pela normalizacao porque o mesmo disparo tem duas caras:
+        no banco antigo o tipo vinha colado no nome ("X (XML CTE)") e aqui vem
+        em campo proprio. Comparar os dicionarios crus acharia que sao eventos
+        diferentes e duplicaria o historico a cada sincronizacao.
+        """
+        pronto = contabilizacao.normalizar(evento)
+        return (pronto["data"], pronto["hora"], pronto["chave"],
+                pronto["qtd_notas"], pronto["tipo"])
+
+    def carregar_historico(self, limite=None):
+        """Historico inteiro, do mais recente para o mais antigo, ou None se falhar.
+
+        None e lista vazia significam coisas diferentes: None e falha de rede
+        (o app mantem o cache local), [] e banco realmente sem historico.
+        """
+        rows = None
+        if self.historico_estendido is not False:
+            rows = self._buscar_historico(CAMPOS_HISTORICO_NOVO, limite)
+            if rows is not None:
+                self.historico_estendido = True
+            elif self._coluna_ausente():
+                self.historico_estendido = False
+        if rows is None and self.historico_estendido is False:
+            rows = self._buscar_historico(CAMPOS_HISTORICO, limite)
         if rows is None:
             return None
+
         return [
             {
                 "data": str(r.get("data_envio") or ""),
@@ -360,71 +462,37 @@ class SupabaseSync:
                 "qtd_notas": int(r.get("qtd_notas") or 0),
                 "filial": str(r.get("filial") or ""),
                 "usuario": str(r.get("usuario") or ""),
+                "tipo": str(r.get("tipo") or ""),
+                "data_ref": str(r.get("data_ref") or ""),
             }
             for r in rows
         ]
 
     def registrar_historico(self, evento):
-        payload = [
-            {
-                "data_envio": str(evento.get("data") or ""),
-                "hora_envio": str(evento.get("hora") or ""),
-                "transportadora": str(evento.get("transportadora") or ""),
-                "qtd_notas": int(evento.get("qtd_notas") or 0),
-                "filial": str(evento.get("filial") or ""),
-                "usuario": str(evento.get("usuario") or self.usuario_atual()),
-            }
-        ]
-        res = self._request(
-            "POST",
-            "historico_envios",
-            json_body=payload,
-            extra_headers={"Prefer": "return=minimal"},
-        )
-        return res is not None
+        return self._gravar_historico([evento])
 
     def migrar_historico(self, eventos):
-        """Envia historico local evitando duplicar registros ja existentes no Supabase."""
-        existentes = self.carregar_historico(limit=5000)
+        """Envia eventos locais que ainda nao estao no banco, sem duplicar."""
+        eventos = list(eventos or [])
+        if not eventos:
+            return True
+
+        existentes = self.carregar_historico()
         if existentes is None:
             return False
 
-        chaves_existentes = {
-            (e["data"], e["hora"], e["transportadora"], int(e["qtd_notas"]))
-            for e in existentes
-        }
-
+        chaves = {self._chave_historico(e) for e in existentes}
         novos = []
         for ev in reversed(eventos):
-            chave = (
-                str(ev.get("data") or ""),
-                str(ev.get("hora") or ""),
-                str(ev.get("transportadora") or ""),
-                int(ev.get("qtd_notas") or 0),
-            )
-            if chave not in chaves_existentes:
-                chaves_existentes.add(chave)
-                novos.append(
-                    {
-                        "data_envio": chave[0],
-                        "hora_envio": chave[1],
-                        "transportadora": chave[2],
-                        "qtd_notas": chave[3],
-                        "filial": str(ev.get("filial") or ""),
-                        "usuario": str(ev.get("usuario") or self.usuario_atual()),
-                    }
-                )
+            chave = self._chave_historico(ev)
+            if chave in chaves:
+                continue
+            chaves.add(chave)
+            novos.append(ev)
 
-        for i in range(0, len(novos), 200):
-            res = self._request(
-                "POST",
-                "historico_envios",
-                json_body=novos[i:i + 200],
-                extra_headers={"Prefer": "return=minimal"},
-            )
-            if res is None:
-                return False
-        return True
+        if not novos:
+            return True
+        return self._gravar_historico(novos)
 
     # --- DADOS DAS FILIAIS ---
     def listar_filiais(self):

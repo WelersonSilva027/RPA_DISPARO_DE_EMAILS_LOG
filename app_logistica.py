@@ -17,6 +17,7 @@ from PIL import Image
 from supabase_sync import SupabaseSync
 import importador_transportadoras as imp_transp
 import relatorio_entregas as rel_entregas
+import contabilizacao as contab
 import atualizador
 import caminhos
 import threading
@@ -186,6 +187,7 @@ PASTA_DADOS = os.path.join(DIR_DADOS, "dados_filiais")
 PASTA_BACKUP = os.path.join(DIR_DADOS, "backups_locais")
 ARQUIVO_UNIDADES = os.path.join(DIR_DADOS, "db_unidades.json")
 PASTA_RELATORIOS = os.path.join(DIR_DADOS, "relatorios_entregas")
+PASTA_RELATORIOS_ENVIOS = os.path.join(DIR_DADOS, "relatorios_envios")
 MAX_BACKUPS = 10
 
 # Cidade que aparece no cabecalho do relatorio diario. So as tres ja usadas
@@ -276,6 +278,13 @@ class AppLogistica(ctk.CTk):
         for sigla, cidade in CIDADES_PADRAO.items():
             self.cidades_unidades.setdefault(sigla, cidade)
         
+        # Recorte da tela de Contabilização de Envios. Começa no mês corrente
+        # porque é o que a operação olha no dia a dia; o histórico inteiro está
+        # a um clique de distância no seletor de período.
+        self.var_envios_periodo = ctk.StringVar(value=contab.PERIODO_MES)
+        self.var_envios_unidade = ctk.StringVar(value=self.TODAS_UNIDADES)
+        self.var_envios_tipo = ctk.StringVar(value=self.TODOS_TIPOS)
+
         self.var_force_send = ctk.BooleanVar(value=False)
         self.var_dash_view = ctk.StringVar(value="Visão Individual")
         self.var_busca_transp = ctk.StringVar() # Variável para busca de contatos
@@ -366,11 +375,15 @@ class AppLogistica(ctk.CTk):
         self.btn_prev = self.criar_btn_menu("⏳   Gestão Preventiva", self.show_preventivo, master=self.menu_scroll)
         self.btn_sla = self.criar_btn_menu("📈   Detalhes SLA", self.show_sla, master=self.menu_scroll)
         self.btn_audit = self.criar_btn_menu("🔍   Auditoria", self.show_auditoria, master=self.menu_scroll)
+        # Saiu de CADASTROS: deixou de ser uma lista de registros e passou a ser
+        # a apuracao de quanto a operacao cobrou no periodo. O rotulo e curto
+        # porque "Contabilizacao de Envios" nao cabe na largura da barra - o
+        # titulo da tela traz o nome inteiro.
+        self.btn_hist = self.criar_btn_menu("🧾   Contabilização", self.show_contabilizacao, master=self.menu_scroll)
 
         self._secao_menu("CADASTROS")
         self.btn_cad = self.criar_btn_menu("👥   Gestão Contatos", self.show_cadastro, master=self.menu_scroll)
         self.btn_modelos = self.criar_btn_menu("📚   Modelos de Planilha", self.show_modelos, master=self.menu_scroll)
-        self.btn_hist = self.criar_btn_menu("📜   Histórico", self.show_historico, master=self.menu_scroll)
 
         # --- CONTEÚDO ---
         self.content_area = ctk.CTkFrame(self, corner_radius=0, fg_color=COLOR_BG_MAIN)
@@ -568,12 +581,28 @@ class AppLogistica(ctk.CTk):
 
         hist = self.supabase.carregar_historico()
         if hist is not None:
+            # Primeiro sobe o que ficou para tras, depois adota a lista remota.
+            # Nesta ordem um disparo gravado com o banco fora do ar entra no
+            # historico compartilhado; na ordem inversa ele seria sobrescrito.
+            pendentes = [ev for ev in self.historico_envios if ev.get("pendente")]
+            if pendentes and self.supabase.migrar_historico(pendentes):
+                self.log(f"☁️ {len(pendentes)} disparo(s) pendente(s) enviados ao Supabase.")
+                # So desmarca os pendentes se a releitura der certo. Se a rede
+                # cair entre o envio e a releitura, eles continuam na lista:
+                # na proxima sincronizacao o migrar_historico reconhece que ja
+                # estao no banco e nao duplica nada.
+                atualizado = self.supabase.carregar_historico()
+                if atualizado is not None:
+                    hist, pendentes = atualizado, []
+
             if not hist and self.historico_envios:
                 if self.supabase.migrar_historico(self.historico_envios):
                     self.log(f"☁️ Supabase sem histórico: {len(self.historico_envios)} registros locais enviados.")
             else:
                 self._backup_seguranca(ARQUIVO_HISTORICO)
-                self.historico_envios = hist
+                # O que ainda nao subiu continua na frente da lista, marcado,
+                # ate conseguir subir. A tela avisa quando ha pendencia.
+                self.historico_envios = pendentes + hist
                 self.salvar_json(ARQUIVO_HISTORICO, self.historico_envios)
             ok_algum = True
 
@@ -751,20 +780,35 @@ class AppLogistica(ctk.CTk):
             except Exception as e:
                 messagebox.showerror("Erro", str(e))
 
-    def registrar_historico(self, transp, qtd, filial=""):
+    def registrar_historico(self, transp, qtd, filial="", tipo=contab.TIPO_COBRANCA):
+        """Grava um disparo no banco e no cache local.
+
+        O que nao chegou ao banco fica marcado como pendente. Sem essa marca a
+        sincronizacao seguinte trocaria o cache local pela lista remota - que
+        nao contem o disparo - e o envio feito com o Supabase fora do ar
+        desapareceria da contabilizacao sem deixar rastro.
+        """
+        agora = datetime.now()
         evento = {
-            "data": datetime.now().strftime("%d/%m/%Y"), 
-            "hora": datetime.now().strftime("%H:%M"), 
-            "transportadora": transp, 
+            "data": agora.strftime("%d/%m/%Y"),
+            "hora": agora.strftime("%H:%M"),
+            "transportadora": str(transp).strip(),
             "qtd_notas": int(qtd),
             "filial": filial or self.filial_atual,
             "usuario": self.supabase.usuario_atual(),
+            "tipo": tipo,
+            "data_ref": agora.strftime("%Y-%m-%d"),
         }
+
+        gravado = False
+        if self.supabase.is_configured():
+            gravado = self.supabase.registrar_historico(evento)
+            self._atualizar_status_supabase()
+        if not gravado:
+            evento["pendente"] = True
+
         self.historico_envios.insert(0, evento)
         self.salvar_json(ARQUIVO_HISTORICO, self.historico_envios)
-        if self.supabase.is_configured():
-            self.supabase.registrar_historico(evento)
-            self._atualizar_status_supabase()
 
     def registrar_audit_hist(self, filial, qtd_erros):
         hoje = datetime.now().strftime("%d/%m/%Y")
@@ -783,12 +827,20 @@ class AppLogistica(ctk.CTk):
         self.historico_auditoria.append(novo_registro)
         self.salvar_json(ARQUIVO_AUDIT_HIST, self.historico_auditoria)
 
-    def verificar_envio_hoje(self, transp):
+    def verificar_envio_hoje(self, transp, tipo=contab.TIPO_COBRANCA, filial=None):
+        """Esta transportadora ja recebeu hoje este disparo, por esta unidade?
+
+        A regra esta em contabilizacao.ja_enviado, que explica o porque de cada
+        criterio. Aqui fica so o recorte do dia.
+        """
         hoje = datetime.now().strftime("%d/%m/%Y")
-        for ev in self.historico_envios:
-            if ev.get('data') == hoje and ev.get('transportadora') == transp:
-                return True
-        return False
+        # Filtra pela data crua ANTES de normalizar: assim so os disparos de
+        # hoje pagam o custo da normalizacao, e nao o historico inteiro - que
+        # agora vem completo do banco, sem teto.
+        do_dia = [contab.normalizar(ev) for ev in self.historico_envios
+                  if ev.get("data") == hoje]
+        return contab.ja_enviado(do_dia, transp, tipo,
+                                 contab.sigla_unidade(filial or self.filial_atual))
 
     def log(self, mensagem):
         if hasattr(self, 'txt_log_operacoes') and self.txt_log_operacoes.winfo_exists():
@@ -1916,6 +1968,7 @@ class AppLogistica(ctk.CTk):
                     mail.Subject = f"Acompanhamento Preventivo - {t} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
                     mail.HTMLBody = self.gerar_html_preventivo(t, df_t)
                     mail.Send()
+                    self.registrar_historico(t, len(df_t), tipo=contab.TIPO_PREVENTIVO)
                     count += 1
                     self.update()
                     time.sleep(5)
@@ -1944,6 +1997,7 @@ class AppLogistica(ctk.CTk):
             mail.Subject = f"Acompanhamento Preventivo - {target} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
             mail.HTMLBody = self.gerar_html_preventivo(target, df_t)
             mail.Display()
+            self.registrar_historico(target, len(df_t), tipo=contab.TIPO_PREVENTIVO)
             messagebox.showinfo("Sucesso", f"Preventivo enviado para {target}!")
         except Exception as e: messagebox.showerror("Erro", str(e))
 
@@ -2953,9 +3007,6 @@ class AppLogistica(ctk.CTk):
         else:
             messagebox.showinfo("Sucesso", "Time Salvo localmente!")
 
-    COLUNAS_HISTORICO = (("Data", 1, "w"), ("Transportadora", 3, "w"),
-                         ("Notas", 1, "center"))
-
     def show_sla(self):
         self.limpar_main_frame()
         self.lbl_page_title.configure(text="SLA Detalhado")
@@ -3056,25 +3107,340 @@ class AppLogistica(ctk.CTk):
         FigureCanvasTkAgg(fig, master=f).get_tk_widget().pack(
             fill="both", expand=True, padx=16, pady=16)
 
-    def show_historico(self):
-        self.limpar_main_frame()
-        self.lbl_page_title.configure(text="Hist\u00f3rico de Envios")
-        self.sincronizar_contatos_e_historico()
+    # --- TELA: CONTABILIZAÇÃO DE ENVIOS ---
+    #
+    # Substituiu a antiga tela de Histórico, que listava um disparo por linha
+    # sem total, sem período e sem corte por unidade. O registro sempre esteve
+    # no Supabase; o que faltava era ler o histórico inteiro e somá-lo.
+    COLUNAS_RANKING_ENVIOS = (("Transportadora", 4, "w"), ("Disparos", 2, "e"),
+                              ("Notas", 2, "e"), ("Participação", 3, "w"),
+                              ("Último envio", 2, "e"))
 
-        if not self.historico_envios:
-            self.aviso_vazio(self.main_frame, "Nenhum disparo registrado",
-                             "O hist\u00f3rico come\u00e7a a ser gravado no primeiro envio.")
+    COLUNAS_DETALHE_ENVIOS = (("Data", 2, "w"), ("Hora", 1, "w"),
+                              ("Transportadora", 4, "w"), ("Tipo", 3, "w"),
+                              ("Unidade", 2, "w"), ("Notas", 1, "e"),
+                              ("Responsável", 3, "w"))
+
+    LIMITE_RANKING_ENVIOS = 20
+    LIMITE_DETALHE_ENVIOS = 80
+    TODAS_UNIDADES = "Todas as unidades"
+    TODOS_TIPOS = "Todos os tipos"
+
+    def show_contabilizacao(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="Contabilização de Envios")
+        self.sincronizar_contatos_e_historico()
+        self._render_contabilizacao()
+
+    def _recarregar_contabilizacao(self):
+        self.sincronizar_contatos_e_historico()
+        self._render_contabilizacao()
+
+    def _render_contabilizacao(self, _valor=None):
+        """Redesenha a tela com o recorte atual. Chamada a cada troca de filtro."""
+        self.limpar_main_frame()
+        eventos = contab.normalizar_lista(self.historico_envios)
+        if not eventos:
+            self.aviso_vazio(
+                self.main_frame, "Nenhum disparo registrado",
+                "O histórico começa no primeiro envio e fica no banco: "
+                "quem abrir o app em outra máquina vê os mesmos números.")
             return
 
         scroll = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
         scroll.pack(fill="both", expand=True)
 
-        quadro = self.moldura_tabela(scroll)
-        self.cabecalho_tabela(quadro, self.COLUNAS_HISTORICO)
-        for ev in self.historico_envios:
-            self.linha_tabela(quadro, self.COLUNAS_HISTORICO,
-                              [ev['data'], ev['transportadora'], ev['qtd_notas']],
-                              cores={2: COLOR_SUCCESS}, destaque=(2,))
+        inicio, fim = contab.periodo(self.var_envios_periodo.get())
+        unidade = self.var_envios_unidade.get()
+        unidade = None if unidade == self.TODAS_UNIDADES else unidade
+        rotulo_tipo = self.var_envios_tipo.get()
+        tipos = None
+        if rotulo_tipo != self.TODOS_TIPOS:
+            tipos = tuple(t for t in contab.TIPOS if contab.ROTULO_TIPO[t] == rotulo_tipo)
+
+        recorte = contab.recorte(eventos, inicio, fim, unidade, tipos)
+        resumo = contab.apurar(recorte)
+        # Guardados para o relatório HTML, que exporta exatamente o que a tela
+        # está mostrando - e não o histórico inteiro.
+        self._resumo_envios = resumo
+        self._periodo_envios = (inicio, fim)
+
+        self._filtros_envios(scroll, eventos, resumo, inicio, fim)
+        if not recorte:
+            self.aviso_vazio(scroll, "Nenhum disparo neste recorte",
+                             "Troque o período, a unidade ou o tipo de disparo.")
+            return
+
+        self._kpis_envios(scroll, resumo)
+        self._graficos_envios(scroll, resumo)
+        self._tabelas_envios(scroll, resumo, recorte)
+
+    def _filtros_envios(self, master, eventos, resumo, inicio, fim):
+        barra = self.barra(master)
+        barra.pack(fill="x", pady=(0, 12))
+
+        linha = ctk.CTkFrame(barra, fg_color="transparent")
+        linha.pack(fill="x", padx=18, pady=(12, 2))
+
+        def seletor(rotulo, valores, variavel, largura):
+            ctk.CTkLabel(linha, text=rotulo, font=FONTE_ROTULO,
+                         text_color=COLOR_TEXTO_SUAVE).pack(side="left", padx=(0, 8))
+            ctk.CTkOptionMenu(linha, values=valores, variable=variavel,
+                              width=largura, height=32, font=FONTE_CORPO,
+                              fg_color=COLOR_SIDEBAR, button_color=COLOR_BTN_HOVER,
+                              command=self._render_contabilizacao).pack(
+                side="left", padx=(0, 18))
+
+        unidades = [self.TODAS_UNIDADES] + sorted({ev["unidade"] for ev in eventos})
+        if self.var_envios_unidade.get() not in unidades:
+            self.var_envios_unidade.set(self.TODAS_UNIDADES)
+        tipos = [self.TODOS_TIPOS] + [contab.ROTULO_TIPO[t] for t in contab.TIPOS]
+
+        seletor("Período", list(contab.PERIODOS), self.var_envios_periodo, 150)
+        seletor("Unidade", unidades, self.var_envios_unidade, 150)
+        seletor("Tipo", tipos, self.var_envios_tipo, 190)
+
+        rodape = ctk.CTkFrame(barra, fg_color="transparent")
+        rodape.pack(fill="x", padx=18, pady=(0, 12))
+        # Botões empacotados antes do texto: assim quem encolhe quando a janela
+        # é estreita é a legenda, e não a ação.
+        self.botao_secundario(rodape, "Relatório HTML",
+                              self.acao_relatorio_envios, 140).pack(side="right")
+        self.botao_secundario(rodape, "Atualizar do banco",
+                              self._recarregar_contabilizacao, 150).pack(
+            side="right", padx=(0, 8))
+        ctk.CTkLabel(rodape, text=self._legenda_envios(resumo, inicio, fim),
+                     font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+                     anchor="w").pack(side="left", fill="x", expand=True)
+
+        if resumo["pendentes"]:
+            aviso = ctk.CTkFrame(barra, fg_color="#FDF3E3", corner_radius=8)
+            aviso.pack(fill="x", padx=18, pady=(0, 12))
+            ctk.CTkLabel(
+                aviso, font=FONTE_APOIO, text_color="#8A5A10", anchor="w",
+                text=(f"⚠️  {resumo['pendentes']} disparo(s) ainda não chegaram ao banco "
+                      "e estão contados só nesta máquina. Sobem sozinhos na "
+                      "próxima sincronização.")).pack(fill="x", padx=12, pady=8)
+
+    def _legenda_envios(self, resumo, inicio, fim):
+        partes = [contab.texto_periodo(inicio, fim)]
+        if resumo["disparos"]:
+            partes.append(f"{contab.numero(resumo['disparos'])} disparos")
+            partes.append(f"média de {resumo['media_notas']:.1f} notas por disparo")
+            if resumo["ultimo"]:
+                partes.append(f"último em {contab.texto_data(resumo['ultimo'])}")
+        return "  ·  ".join(partes)
+
+    def _kpis_envios(self, master, resumo):
+        quadro = ctk.CTkFrame(master, fg_color="transparent")
+        quadro.pack(fill="x", pady=(0, 12))
+        cartoes = (
+            ("Notas nos e-mails", resumo["notas"], COLOR_SIDEBAR),
+            ("Disparos", resumo["disparos"], COLOR_INFO),
+            ("Transportadoras", resumo["transportadoras"], COLOR_SUCCESS),
+            ("Dias com envio", resumo["dias"], COLOR_ACCENT),
+        )
+        ultimo = len(cartoes) - 1
+        for i, (titulo, valor, cor) in enumerate(cartoes):
+            pad = (0, 6) if i == 0 else ((6, 0) if i == ultimo else 6)
+            self.create_kpi_card(quadro, titulo, contab.numero(valor), cor).pack(
+                side="left", fill="x", expand=True, padx=pad)
+
+    def _grafico_envios(self, master, linha, coluna, titulo, rotulos, valores, cor):
+        cartao = self.cartao_grafico(master)
+        cartao.grid(row=linha, column=coluna, padx=5, pady=5, sticky="nsew")
+        if not rotulos:
+            ctk.CTkLabel(cartao, text=f"{titulo}\n\nsem dados no recorte",
+                         font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE).pack(
+                expand=True, pady=50)
+            return
+        fig = Figure(figsize=(4.6, 2.7), dpi=90, facecolor=COLOR_CARD)
+        ax = fig.add_subplot(111)
+        ax.set_facecolor(COLOR_CARD)
+        barras = ax.bar(rotulos, valores, color=cor, width=0.55)
+        self.estilo_eixo(ax, titulo, n_barras=len(rotulos))
+        ax.tick_params(labelsize=7)
+        fig.subplots_adjust(left=0.14, right=0.97, top=0.85, bottom=0.22)
+        for barra, valor in zip(barras, valores):
+            if valor:
+                ax.text(barra.get_x() + barra.get_width() / 2, barra.get_height(),
+                        contab.numero(valor), ha="center", va="bottom",
+                        fontsize=7, fontweight="bold")
+        FigureCanvasTkAgg(fig, master=cartao).get_tk_widget().pack(
+            fill="both", expand=True, padx=5, pady=5)
+
+    def _graficos_envios(self, master, resumo):
+        grade = ctk.CTkFrame(master, fg_color="transparent")
+        grade.pack(fill="x", pady=(0, 6))
+        grade.grid_columnconfigure(0, weight=1, uniform="envios")
+        grade.grid_columnconfigure(1, weight=1, uniform="envios")
+
+        meses = resumo["por_mes"][-12:]
+        self._grafico_envios(grade, 0, 0, "Notas por mês",
+                             [m[0] for m in meses], [m[2] for m in meses],
+                             COLOR_SIDEBAR)
+
+        topo = resumo["por_transportadora"][:5]
+        self._grafico_envios(grade, 0, 1, "Top 5 transportadoras (notas)",
+                             self.rotulos_curtos([t[0] for t in topo], 10),
+                             [t[2] for t in topo], COLOR_INFO)
+
+        unidades = resumo["por_unidade"][:8]
+        self._grafico_envios(grade, 1, 0, "Notas por unidade",
+                             [u[0] for u in unidades], [u[2] for u in unidades],
+                             COLOR_SUCCESS)
+
+        tipos = resumo["por_tipo"]
+        self._grafico_envios(grade, 1, 1, "Notas por tipo de disparo",
+                             [contab.ROTULO_CURTO.get(t[0], t[0]) for t in tipos],
+                             [t[2] for t in tipos],
+                             [contab.COR_TIPO.get(t[0], COLOR_SIDEBAR) for t in tipos])
+
+    def _titulo_secao(self, master, texto, apoio=""):
+        quadro = ctk.CTkFrame(master, fg_color="transparent")
+        quadro.pack(fill="x", pady=(10, 6))
+        ctk.CTkLabel(quadro, text=texto, font=FONTE_SECAO, text_color=COLOR_TEXTO,
+                     anchor="w").pack(fill="x")
+        if apoio:
+            ctk.CTkLabel(quadro, text=apoio, font=FONTE_APOIO,
+                         text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(fill="x")
+
+    CELULAS_BARRA = 18
+
+    @classmethod
+    def _barra_texto(cls, parte, maior, pct):
+        """Barra proporcional ao primeiro colocado, com a fatia do total ao lado.
+
+        A barra nao e escalada pela fatia do total de proposito: o lider leva
+        28% e a cauda fica abaixo de 1%, entao a coluna inteira viraria vinte
+        linhas com um quadradinho so. Escalada pelo lider, a distribuicao se le.
+        O percentual ao lado continua sendo a fatia do total.
+        """
+        cheios = 0
+        if parte > 0 and maior > 0:
+            cheios = max(1, round(parte / maior * cls.CELULAS_BARRA))
+        return ("█" * cheios + " " * (cls.CELULAS_BARRA - cheios)
+                + f" {pct:.1f}%")
+
+    def _tabelas_envios(self, master, resumo, eventos):
+        total = resumo["notas"] or 1
+        ranking = resumo["por_transportadora"][:self.LIMITE_RANKING_ENVIOS]
+        resto = len(resumo["por_transportadora"]) - len(ranking)
+        self._titulo_secao(
+            master, "Ranking por transportadora",
+            f"+ {resto} fora do top {self.LIMITE_RANKING_ENVIOS}." if resto > 0 else "")
+
+        quadro = self.moldura_tabela(master)
+        self.cabecalho_tabela(quadro, self.COLUNAS_RANKING_ENVIOS)
+        maior = ranking[0][2] if ranking else 0
+        for nome, disparos, notas, ultimo in ranking:
+            self.linha_tabela(
+                quadro, self.COLUNAS_RANKING_ENVIOS,
+                [nome, contab.numero(disparos), contab.numero(notas),
+                 self._barra_texto(notas, maior, notas / total * 100),
+                 contab.texto_data(ultimo)],
+                cores={2: COLOR_SIDEBAR, 3: COLOR_INFO}, destaque=(2,))
+
+        mostrados = eventos[:self.LIMITE_DETALHE_ENVIOS]
+        sobra = len(eventos) - len(mostrados)
+        self._titulo_secao(
+            master, "Disparos do recorte",
+            f"Os {len(mostrados)} mais recentes de {contab.numero(len(eventos))}."
+            if sobra > 0 else "")
+
+        detalhe = self.moldura_tabela(master)
+        self.cabecalho_tabela(detalhe, self.COLUNAS_DETALHE_ENVIOS)
+        for ev in mostrados:
+            self.linha_tabela(
+                detalhe, self.COLUNAS_DETALHE_ENVIOS,
+                [("⚠️ " if ev["pendente"] else "") + ev["data"], ev["hora"],
+                 ev["transportadora"], contab.ROTULO_TIPO.get(ev["tipo"], ev["tipo"]),
+                 ev["unidade"], contab.numero(ev["qtd_notas"]), ev["usuario"]],
+                cores={5: COLOR_SUCCESS}, destaque=(5,))
+
+    # --- RELATÓRIO HTML DA CONTABILIZAÇÃO ---
+    def _figura_envios_base64(self, titulo, rotulos, valores, cor, horizontal=False):
+        if not rotulos:
+            return ""
+        fig = Figure(figsize=(8, 4.2), dpi=100, facecolor=COLOR_CARD)
+        ax = fig.add_subplot(111)
+        ax.set_facecolor(COLOR_CARD)
+        if horizontal:
+            posicoes = np.arange(len(valores))
+            ax.barh(posicoes, valores, color=cor, height=0.6)
+            ax.set_yticks(posicoes)
+            ax.set_yticklabels(rotulos, fontsize=9)
+            ax.invert_yaxis()
+            ax.grid(axis="x", color=COLOR_BORDA, linewidth=0.8)
+            for i, valor in enumerate(valores):
+                ax.text(valor, i, f"  {contab.numero(valor)}", va="center",
+                        fontsize=9, fontweight="bold")
+        else:
+            barras = ax.bar(rotulos, valores, color=cor, width=0.55)
+            ax.grid(axis="y", color=COLOR_BORDA, linewidth=0.8)
+            for barra, valor in zip(barras, valores):
+                ax.text(barra.get_x() + barra.get_width() / 2, barra.get_height(),
+                        contab.numero(valor), ha="center", va="bottom",
+                        fontsize=9, fontweight="bold")
+        ax.set_title(titulo, fontsize=11, fontweight="bold", color=COLOR_TEXTO, pad=12)
+        for lado in ("top", "right"):
+            ax.spines[lado].set_visible(False)
+        for lado in ("left", "bottom"):
+            ax.spines[lado].set_color(COLOR_BORDA)
+        ax.tick_params(colors=COLOR_TEXTO_SUAVE, length=0)
+        ax.set_axisbelow(True)
+        fig.tight_layout()
+        return self.gerar_grafico_base64(fig)
+
+    def _graficos_envios_base64(self, resumo):
+        meses = resumo["por_mes"][-12:]
+        topo = resumo["por_transportadora"][:10]
+        unidades = resumo["por_unidade"][:8]
+        tipos = resumo["por_tipo"]
+        return {
+            "mes": self._figura_envios_base64(
+                "Notas por mês", [m[0] for m in meses], [m[2] for m in meses],
+                COLOR_SIDEBAR),
+            "transportadoras": self._figura_envios_base64(
+                "Top 10 transportadoras (notas)", [t[0][:28] for t in topo],
+                [t[2] for t in topo], COLOR_INFO, horizontal=True),
+            "unidades": self._figura_envios_base64(
+                "Notas por unidade", [u[0] for u in unidades],
+                [u[2] for u in unidades], COLOR_SUCCESS),
+            "tipos": self._figura_envios_base64(
+                "Notas por tipo de disparo",
+                [contab.ROTULO_CURTO.get(t[0], t[0]) for t in tipos],
+                [t[2] for t in tipos],
+                [contab.COR_TIPO.get(t[0], COLOR_SIDEBAR) for t in tipos]),
+        }
+
+    def acao_relatorio_envios(self):
+        """Grava o relatório do recorte atual e abre no navegador."""
+        resumo = getattr(self, "_resumo_envios", None)
+        if not resumo or not resumo["disparos"]:
+            messagebox.showwarning("Aviso", "Sem disparos no recorte escolhido.")
+            return
+
+        legenda = [contab.texto_periodo(*getattr(self, "_periodo_envios", (None, None)))]
+        if self.var_envios_unidade.get() != self.TODAS_UNIDADES:
+            legenda.append(self.var_envios_unidade.get())
+        if self.var_envios_tipo.get() != self.TODOS_TIPOS:
+            legenda.append(self.var_envios_tipo.get())
+
+        try:
+            pagina = contab.montar_html(
+                resumo, "Contabilização de Envios", " · ".join(legenda),
+                self._graficos_envios_base64(resumo), versao=VERSAO_APP)
+            if not os.path.exists(PASTA_RELATORIOS_ENVIOS):
+                os.makedirs(PASTA_RELATORIOS_ENVIOS)
+            caminho = os.path.join(
+                PASTA_RELATORIOS_ENVIOS,
+                f"Envios_{datetime.now().strftime('%Y%m%d_%H%M%S')}.html")
+            with open(caminho, "w", encoding="utf-8") as arquivo:
+                arquivo.write(pagina)
+            os.startfile(caminho)
+        except Exception as erro:
+            messagebox.showerror("Erro", f"Falha ao gerar o relatório: {erro}")
 
     COLUNAS_TRACKING = (
         ("Transportadora", "Nome da transportadora, usado para agrupar os e-mails."),
@@ -3403,7 +3769,7 @@ class AppLogistica(ctk.CTk):
                     
                 mail.HTMLBody = corpo
                 mail.Send()
-                self.registrar_historico(f"{t} (XML CTE)", len(df_t))
+                self.registrar_historico(t, len(df_t), tipo=contab.TIPO_XML)
                 self.log(f"✅ E-mail XML enviado para {t}.")
                 count += 1
                 self.update()
@@ -3451,7 +3817,7 @@ class AppLogistica(ctk.CTk):
                 
             mail.HTMLBody = corpo
             mail.Display()
-            self.registrar_historico(f"{target} (XML CTE)", len(df_target))
+            self.registrar_historico(target, len(df_target), tipo=contab.TIPO_XML)
             self.log(f"✅ E-mail XML individual enviado para {target}.")
             messagebox.showinfo("Sucesso", f"Enviado para {target}!")
         except Exception as e:

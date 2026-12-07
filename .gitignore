@@ -33,5 +33,8 @@ dados_filiais/
 # Imagens do relatorio diario: volume e desempenho real por
 # transportadora, uma por unidade. Ficam so na maquina de quem gerou.
 relatorios_entregas/
+# Relatorios da contabilizacao de envios: trazem o nome de cada transportadora,
+# quanto foi cobrado de cada uma e quem disparou. Mesmo motivo.
+relatorios_envios/
 E-mails Transportadores por Unidade.xlsx
 *.xlsx
