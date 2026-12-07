@@ -210,7 +210,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "35.7"
+VERSAO_APP = "35.8"
 
 # --- MAPA DE FILIAIS OFICIAL ---
 MAPA_FILIAIS = {
