@@ -44,10 +44,10 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 import requests
 
@@ -130,15 +130,49 @@ def ler_url_projeto():
 
 
 def compactar(pasta):
-    """Compacta a pasta do build num ZIP temporario e devolve o caminho.
+    """Compacta a pasta do build num ZIP temporario, com o .exe por ULTIMO.
 
     O ZIP carrega a pasta inteira, com o nome dela na raiz: e assim que o
     aplicativo a extrai e a poe no lugar da instalacao anterior.
+
+    A ORDEM das entradas importa, e nao e detalhe. O Explorer do Windows
+    extrai na ordem em que o arquivo foi escrito, e o shutil.make_archive
+    deixava o executavel como segunda entrada de 2090: um segundo depois de
+    comecar a extracao o icone ja estava la, com o _internal ainda pela
+    metade. Quem clicasse nele nesse intervalo recebia
+
+        "O Windows nao pode acessar o dispositivo, caminho ou arquivo
+         especificado."
+
+    que e o que o Windows responde quando o executavel existe mas a DLL de
+    que ele depende - python312.dll, entrada 77 - ainda nao foi gravada. A
+    mensagem aponta para o .exe e nao diz nada sobre a DLL, entao parece
+    arquivo corrompido ou bloqueio de antivirus, e nao e nem um nem outro.
+
+    Escrito por ultimo, o .exe so aparece quando todo o resto ja esta em
+    disco: ver o icone passa a significar que da para clicar.
     """
     pasta = os.path.abspath(pasta.rstrip("/").rstrip(os.sep))
     raiz, nome = os.path.dirname(pasta), os.path.basename(pasta)
-    destino = os.path.join(tempfile.gettempdir(), f"{nome}_publicacao")
-    return shutil.make_archive(destino, "zip", raiz, nome)
+    destino = os.path.join(tempfile.gettempdir(), f"{nome}_publicacao.zip")
+    if os.path.exists(destino):
+        os.remove(destino)
+
+    itens = []
+    for atual, _subpastas, arquivos in os.walk(pasta):
+        for arquivo in arquivos:
+            completo = os.path.join(atual, arquivo)
+            interno = os.path.relpath(completo, raiz).replace(os.sep, "/")
+            itens.append((completo, interno))
+
+    # sort estavel: os .exe recebem chave 1 e vao para o fim; todo o resto
+    # mantem a ordem natural da pasta.
+    itens.sort(key=lambda par: par[1].lower().endswith(".exe"))
+
+    with zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as z:
+        for completo, interno in itens:
+            z.write(completo, interno)
+    return destino
 
 
 def repositorio_do_git():

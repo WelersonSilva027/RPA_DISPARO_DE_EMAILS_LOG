@@ -436,6 +436,48 @@ with tempfile.TemporaryDirectory() as tmp:
            {"TESTE_SIMPLES", "TESTE_COM_SET"}.issubset(set(chaves)), True)
 
 
+print("ordem das entradas no pacote publicado")
+# O Explorer do Windows extrai na ordem em que o ZIP foi escrito. Com o .exe
+# no comeco, o icone aparece segundos antes das DLLs de que ele depende, e
+# quem clicar nesse intervalo recebe "O Windows nao pode acessar o
+# dispositivo, caminho ou arquivo especificado" - mensagem que aponta para o
+# executavel e nao diz uma palavra sobre a DLL que falta. Foi o que aconteceu
+# na 35.7. O .exe tem de ser a ULTIMA entrada.
+with tempfile.TemporaryDirectory() as tmp:
+    pasta = os.path.join(tmp, "APP_FICTICIO")
+    os.makedirs(os.path.join(pasta, "_internal", "fundo"))
+    arquivos = {
+        "APP_FICTICIO.exe": b"executavel",
+        "leia-me.txt": b"texto",
+        "_internal/python312.dll": b"biblioteca",
+        "_internal/fundo/dado.pyd": b"modulo",
+    }
+    for interno, conteudo in arquivos.items():
+        with open(os.path.join(pasta, interno.replace("/", os.sep)), "wb") as f:
+            f.write(conteudo)
+
+    pacote = publicar_versao.compactar(pasta)
+    try:
+        with zipfile.ZipFile(pacote) as z:
+            nomes = z.namelist()
+            lidos = {n: z.read(n) for n in nomes}
+
+        checar("o .exe e a ultima entrada do ZIP",
+               nomes[-1], "APP_FICTICIO/APP_FICTICIO.exe")
+        checar("a DLL e gravada antes do .exe",
+               nomes.index("APP_FICTICIO/_internal/python312.dll")
+               < nomes.index("APP_FICTICIO/APP_FICTICIO.exe"), True)
+        # Reordenar nao pode perder nem alterar arquivo: o pacote tem de
+        # entregar a pasta inteira, com a pasta na raiz.
+        checar("o pacote leva todos os arquivos", len(nomes), len(arquivos))
+        checar("o conteudo chega intacto",
+               lidos, {"APP_FICTICIO/" + k: v for k, v in arquivos.items()})
+        checar("a pasta do app fica na raiz do ZIP",
+               all(n.startswith("APP_FICTICIO/") for n in nomes), True)
+    finally:
+        os.remove(pacote)
+
+
 print("relatorio diario de entregas")
 # O erro caro aqui e contar como entrega do dia o que nao foi entregue - ou
 # contar a entrega na unidade errada. O relatorio vai para a diretoria.

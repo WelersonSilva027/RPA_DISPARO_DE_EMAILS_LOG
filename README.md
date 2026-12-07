@@ -249,6 +249,28 @@ atualização em andamento seria recusada por divergência.
 Nada no README precisa ser editado a cada publicação — o `latest` do GitHub
 resolve sozinho para a Release mais recente.
 
+#### O `.exe` é a última entrada do pacote
+
+O Explorer do Windows extrai o ZIP **na ordem em que ele foi escrito**. Até a
+35.7 o pacote era montado com `shutil.make_archive`, que varre a pasta de cima
+para baixo e deixava o executável como segunda entrada de 1955 — ou seja, o
+ícone do app aparecia na pasta cerca de um segundo depois do início de uma
+extração de 49 MB, com o `_internal` ainda pela metade. Quem clicasse nele
+nesse intervalo recebia:
+
+> O Windows não pode acessar o dispositivo, caminho ou arquivo especificado.
+> Talvez você não tenha as permissões adequadas para acessar o item.
+
+É a resposta do Windows quando o executável existe mas a DLL de que ele
+depende — a `python312.dll` — ainda não foi gravada. A mensagem aponta para o
+`.exe` e não diz uma palavra sobre a DLL, então parece arquivo corrompido,
+bloqueio de antivírus ou falta de permissão, e não é nenhum dos três. Reinstalar
+"resolvia" porque a segunda extração terminava antes do clique.
+
+O `compactar()` agora monta o ZIP entrada a entrada e empurra todo `.exe` para
+o fim. Ver o ícone passou a significar que dá para clicar. Há teste para isso
+em `teste_importador.py` ("ordem das entradas no pacote publicado").
+
 Use `--dry-run` para revisar sem enviar, e `--obrigatoria` para uma correção
 crítica que não deve ser adiada.
 
