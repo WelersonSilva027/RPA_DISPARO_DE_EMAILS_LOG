@@ -88,6 +88,32 @@ colunas `Dt. emi.`: a da nota fiscal e a do CTRC. Só a posição as distingue (
 do CTRC vem logo depois da coluna `CTRC`), e é essa que vale. Sem as colunas
 `CTRC` e a emissão dela, a imagem sai sem esse número e a tela avisa o motivo.
 
+### 3.1.1. Pedir os comprovantes de entrega
+
+**Comprovantes** cobra da transportadora o canhoto assinado das entregas que já
+foram concluídas. A planilha é a mesma da tela de Entregas do Dia — se ela já
+estiver carregada lá, a tela aproveita e não pede o arquivo de novo.
+
+O passo 2 escolhe de quanto tempo para cá: 7, 15, 30 ou 60 dias. O padrão é
+**15 dias**, que dá tempo de a transportadora digitalizar o canhoto e ainda é
+recente o bastante para a cobrança fazer sentido.
+
+Entram só as linhas que a planilha dá como **entregues** e que têm número de
+CT-e. Fica de fora o que ainda está em trânsito, o que está fora da janela e o
+que não tem documento — sem número não há o que pedir.
+
+**Cada canhoto é pedido uma vez só.** Ao enviar, cada CT-e cobrado vira um
+registro no Supabase, e a leva seguinte pula esses documentos. Como o registro
+fica no banco e não no computador, a cobrança feita por uma pessoa vale para as
+outras: ninguém pede duas vezes o mesmo canhoto.
+
+O passo 3 lista o que vai sair, com a coluna **Contato** marcando em vermelho
+quem está sem e-mail cadastrado — essas ficam de fora do disparo, e o motivo
+aparece no log. O envio entra na Contabilização como "Comprovante de entrega",
+separado das outras cobranças.
+
+A transportadora responde ao próprio e-mail com os comprovantes em anexo.
+
 ### 3.2. Mostrar resultado: a contabilização de envios
 
 **Contabilização** apura quanto a operação cobrou no período. Os registros
@@ -464,3 +490,34 @@ Os quatro gráficos custam cerca de 0,7s cada. Eles são desenhados em
 no tamanho certos, e só o desenho de dentro fica para o instante seguinte. O
 resultado final é idêntico; o que sai é o congelamento. Se o usuário trocar de
 tela antes do desenho sair, `winfo_exists()` cancela o trabalho.
+
+### Comprovantes de entrega: por que um documento não é cobrado duas vezes
+
+A chave de um documento é `NOME NORMALIZADO|NÚMERO DO CT-e`, em
+[comprovantes.py](comprovantes.py). As duas metades existem por um motivo
+medido, não por precaução:
+
+- **O número sozinho não basta.** O CT-e é sequencial de cada transportadora,
+  então duas empresas têm o CT-e 1234 ao mesmo tempo. Cobrar pelo número
+  apagaria a cobrança de uma delas.
+- **O zero à esquerda cai.** A mesma planilha traz `01234` numa exportação e
+  `1234` na seguinte, conforme a coluna venha como texto ou como número. Sem
+  isso o mesmo canhoto seria pedido de novo toda semana.
+- **O nome é normalizado.** "BRASPRESS" e "Braspress " são a mesma empresa e
+  precisam receber um e-mail só. É a mesma lição do cadastro, onde
+  "KR Transportes" e "KR TRANSPORTES" conviviam.
+
+A unidade **não** entra na chave: ela é consequência do CT-e, não parte da
+identidade. Uma planilha que resolva a unidade de outro jeito na semana
+seguinte faria o mesmo documento ser cobrado de novo.
+
+O registro é gravado **depois** do envio, nunca antes. Marcar antes faria uma
+falha do Outlook esconder a cobrança para sempre, porque a leva seguinte
+pularia documentos que nunca foram pedidos. O preço dessa ordem é o inverso: se
+o Outlook enviar e a gravação falhar, o canhoto é pedido de novo — o que
+incomoda, mas não perde nada.
+
+A tabela `comprovantes_solicitados` não aceita DELETE, como as demais: apagar
+um registro faria o canhoto já cobrado voltar para a próxima leva. A consulta
+corta em `VALIDADE_COMPROVANTES` (120 dias) de data de entrega, mais do que a
+maior janela da tela, para não crescer sem limite.

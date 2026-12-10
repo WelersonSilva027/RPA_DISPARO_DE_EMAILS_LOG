@@ -295,6 +295,49 @@ CREATE POLICY "app_versoes_select" ON public.app_versoes
     FOR SELECT TO anon, authenticated USING (true);
 
 -- ----------------------------------------------------------------------------
+-- comprovantes_solicitados: quais canhotos ja foram pedidos
+--
+-- A tela de Comprovantes de Entrega cobra o canhoto das entregas concluidas na
+-- janela escolhida. Sem esta tabela, a mesma transportadora receberia a mesma
+-- lista toda semana ate a entrega sair da janela.
+--
+-- A chave e "NOME NORMALIZADO|NUMERO DO CTE". O numero do CTe e sequencial de
+-- cada transportadora, entao so o par identifica o documento. Como a chave e a
+-- PRIMARY KEY, regravar a mesma cobranca nao duplica linha - o que torna o
+-- registro seguro de repetir quando a rede cai no meio de um disparo em lote.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.comprovantes_solicitados (
+    chave TEXT PRIMARY KEY,
+    transportadora TEXT NOT NULL DEFAULT '',
+    ctrc TEXT NOT NULL DEFAULT '',
+    unidade TEXT NOT NULL DEFAULT '',
+    entrega DATE,
+    usuario TEXT NOT NULL DEFAULT '',
+    solicitado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- A consulta da tela filtra por data de entrega.
+CREATE INDEX IF NOT EXISTS comprovantes_solicitados_entrega_idx
+    ON public.comprovantes_solicitados (entrega);
+
+-- --- comprovantes_solicitados: leitura / insercao / atualizacao ---
+-- Sem DELETE, como nas demais: apagar um registro faria o canhoto ja cobrado
+-- voltar para a proxima leva.
+ALTER TABLE public.comprovantes_solicitados ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "comprovantes_select" ON public.comprovantes_solicitados;
+CREATE POLICY "comprovantes_select" ON public.comprovantes_solicitados
+    FOR SELECT TO anon, authenticated USING (true);
+
+DROP POLICY IF EXISTS "comprovantes_insert" ON public.comprovantes_solicitados;
+CREATE POLICY "comprovantes_insert" ON public.comprovantes_solicitados
+    FOR INSERT TO anon, authenticated WITH CHECK (true);
+
+DROP POLICY IF EXISTS "comprovantes_update" ON public.comprovantes_solicitados;
+CREATE POLICY "comprovantes_update" ON public.comprovantes_solicitados
+    FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
+
+-- ----------------------------------------------------------------------------
 -- Storage: bucket publico com os executaveis
 --
 -- Publico apenas para LEITURA. O envio de um novo build e feito pelo painel do

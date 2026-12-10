@@ -28,13 +28,15 @@ import importador_transportadoras as _nomes
 TIPO_COBRANCA = "cobranca"
 TIPO_XML = "xml_cte"
 TIPO_PREVENTIVO = "preventivo"
+TIPO_COMPROVANTE = "comprovante"
 
-TIPOS = (TIPO_COBRANCA, TIPO_XML, TIPO_PREVENTIVO)
+TIPOS = (TIPO_COBRANCA, TIPO_XML, TIPO_PREVENTIVO, TIPO_COMPROVANTE)
 
 ROTULO_TIPO = {
     TIPO_COBRANCA: "Cobrança de atraso",
     TIPO_XML: "Cobrança XML CTE",
     TIPO_PREVENTIVO: "Acompanhamento preventivo",
+    TIPO_COMPROVANTE: "Comprovante de entrega",
 }
 
 # Versao curta, para rotulo de eixo de grafico, onde o nome inteiro empilharia
@@ -43,6 +45,7 @@ ROTULO_CURTO = {
     TIPO_COBRANCA: "Cobrança",
     TIPO_XML: "XML CTE",
     TIPO_PREVENTIVO: "Preventivo",
+    TIPO_COMPROVANTE: "Comprovante",
 }
 
 # Marca que a versao antiga colava no nome da transportadora. Continua sendo
@@ -327,6 +330,7 @@ COR_TIPO = {
     TIPO_COBRANCA: _AZUL,
     TIPO_XML: _ROXO,
     TIPO_PREVENTIVO: _LARANJA,
+    TIPO_COMPROVANTE: _VERDE,
 }
 
 _ESTILO = """

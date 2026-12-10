@@ -34,6 +34,8 @@ a = Analysis(
         'cadastro_transportadoras',
         # Apuracao da tela de Contabilizacao de Envios
         'contabilizacao',
+        # Recorte da tela de Comprovantes de Entrega
+        'comprovantes',
         # Atualizacao automatica do proprio executavel
         'atualizador',
         'requests',

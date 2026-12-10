@@ -3,6 +3,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, Toplevel
 import pandas as pd
 import json
+import html
 import os
 import re
 from datetime import datetime, date, timedelta
@@ -18,6 +19,7 @@ from PIL import Image
 from supabase_sync import SupabaseSync
 import importador_transportadoras as imp_transp
 import cadastro_transportadoras as cad_transp
+import comprovantes as comp
 import relatorio_entregas as rel_entregas
 import contabilizacao as contab
 import atualizador
@@ -185,6 +187,7 @@ ARQUIVO_DB_UNIDADE = os.path.join(DIR_DADOS, "db_transportadoras_unidade.json")
 ARQUIVO_HISTORICO = os.path.join(DIR_DADOS, "db_historico.json")
 ARQUIVO_AUDIT_HIST = os.path.join(DIR_DADOS, "db_auditoria_hist.json")
 ARQUIVO_CONFIG = os.path.join(DIR_DADOS, "db_config_times.json")
+ARQUIVO_COMPROVANTES = os.path.join(DIR_DADOS, "db_comprovantes.json")
 PASTA_DADOS = os.path.join(DIR_DADOS, "dados_filiais")
 PASTA_BACKUP = os.path.join(DIR_DADOS, "backups_locais")
 ARQUIVO_UNIDADES = os.path.join(DIR_DADOS, "db_unidades.json")
@@ -211,7 +214,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "35.9"
+VERSAO_APP = "36.0"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -247,6 +250,7 @@ ESTILO_EMAIL = (
 AREA_COBRANCA = "Monitoramento de Performance &amp; SLA"
 AREA_XML = "Auditoria de Controle e Tracking"
 AREA_PREVENTIVO = "Gestão Preventiva de Entregas"
+AREA_COMPROVANTE = "Documentação Fiscal e Comprovação de Entrega"
 
 # Imagem embutida no cabecalho. O HTML aponta para "cid:logo_fotus"; sem o
 # anexo correspondente o transportador recebe um quadrado quebrado no topo.
@@ -310,6 +314,9 @@ class AppLogistica(ctk.CTk):
         # Relatorio diario de entregas: a planilha do dia, o que foi apurado
         # dela e as imagens ja gravadas em disco.
         self.df_entregas = None
+        self.df_comprovantes = None
+        self.comprovantes_solicitados = self.carregar_json(
+            ARQUIVO_COMPROVANTES, is_list=True)
         self.origem_entregas = ""
         self.relatorios_entregas = []
         self.imagens_entregas = {}
@@ -415,6 +422,7 @@ class AppLogistica(ctk.CTk):
         self.btn_painel = self.criar_btn_menu("🚀   Painel de Disparo", self.show_painel, master=self.menu_scroll)
         self.btn_xml = self.criar_btn_menu("📄   Cobrança XML CTE", self.show_painel_xml, master=self.menu_scroll)
         self.btn_entregas = self.criar_btn_menu("📦   Entregas do Dia", self.show_relatorio_entregas, master=self.menu_scroll)
+        self.btn_comprov = self.criar_btn_menu("📝   Comprovantes", self.show_comprovantes, master=self.menu_scroll)
 
         self._secao_menu("ANÁLISE")
         self.btn_dash = self.criar_btn_menu("📊   Relatório Gerencial", self.show_dashboard, master=self.menu_scroll)
@@ -615,6 +623,10 @@ class AppLogistica(ctk.CTk):
             pass
 
     VALIDADE_SINC = 60
+    # Quantos dias de entregas passadas interessam ao controle de
+    # canhotos ja cobrados. Maior do que a maior janela da tela (60),
+    # para a consulta nao crescer sem limite nem perder registro util.
+    VALIDADE_COMPROVANTES = 120
 
     def invalidar_sinc(self):
         """Faz a proxima sincronizacao ir ao banco, mesmo se for logo em seguida."""
@@ -672,6 +684,23 @@ class AppLogistica(ctk.CTk):
                 self.recarregar_indice_unidade()
                 total = sum(len(v) for v in por_unidade.values())
                 self.log(f"☁️ Contatos por unidade sincronizados: {total} em {len(por_unidade)} unidades.")
+            ok_algum = True
+
+        # Canhotos ja cobrados. Sem isto, a segunda maquina recobraria tudo o
+        # que a primeira ja pediu. So entra o que ainda pode cair na janela da
+        # tela; sem o corte a consulta cresceria para sempre.
+        corte = (datetime.now() - timedelta(days=self.VALIDADE_COMPROVANTES)
+                 ).strftime("%Y-%m-%d")
+        pedidos = self.supabase.carregar_comprovantes_solicitados(desde=corte)
+        if pedidos is not None:
+            if not pedidos and self.comprovantes_solicitados:
+                if self.supabase.registrar_comprovantes(self.comprovantes_solicitados):
+                    self.log(f"☁️ Supabase sem comprovantes cobrados: "
+                             f"{len(self.comprovantes_solicitados)} enviados do cache local.")
+            else:
+                self._backup_seguranca(ARQUIVO_COMPROVANTES)
+                self.comprovantes_solicitados = pedidos
+                self.salvar_json(ARQUIVO_COMPROVANTES, pedidos)
             ok_algum = True
 
         times = self.supabase.carregar_config_times()
@@ -3696,6 +3725,397 @@ class AppLogistica(ctk.CTk):
 
         FigureCanvasTkAgg(fig, master=f).get_tk_widget().pack(
             fill="both", expand=True, padx=16, pady=16)
+
+    # --- TELA: COMPROVANTES DE ENTREGA ---
+    #
+    # A planilha de entregas diz o que foi entregue e quando. O canhoto
+    # assinado, porem, fica com a transportadora ate alguem pedir - e pedir a
+    # mao, uma transportadora por vez, era o que ninguem fazia. Esta tela le a
+    # mesma planilha da tela de Entregas do Dia, separa as entregas concluidas
+    # na janela escolhida e manda uma cobranca por transportadora.
+    #
+    # O que ja foi pedido nao volta na leva seguinte: cada documento cobrado
+    # vira um registro em comprovantes_solicitados, no banco, para a cobranca
+    # feita numa maquina valer para as outras.
+
+    ROTULO_JANELA = {7: "Últimos 7 dias", 15: "Últimos 15 dias",
+                     30: "Últimos 30 dias", 60: "Últimos 60 dias"}
+
+    def _janela_escolhida(self):
+        rotulo = self.var_janela_comprov.get()
+        for dias, texto in self.ROTULO_JANELA.items():
+            if texto == rotulo:
+                return dias
+        return comp.JANELA_PADRAO
+
+    def show_comprovantes(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="Comprovantes de Entrega")
+
+        self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_rowconfigure(0, weight=1)
+
+        passos = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
+        passos.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
+
+        # --- 1. planilha ---
+        c1 = self.cartao(passos, 1, "Carregar as entregas realizadas",
+                         "A mesma planilha da tela de Entregas do Dia. "
+                         "Se ela já estiver carregada lá, é aproveitada aqui.")
+        linha1 = ctk.CTkFrame(c1, fg_color="transparent")
+        linha1.pack(fill="x")
+        ctk.CTkButton(
+            linha1, text="📂  Escolher arquivo...", font=FONTE_CORPO,
+            height=38, width=200, fg_color=COLOR_SIDEBAR,
+            hover_color=COLOR_BTN_HOVER,
+            command=self.acao_importar_comprovantes).pack(side="left")
+        self.lbl_arquivo_comprov = ctk.CTkLabel(
+            linha1, text="Nenhuma planilha carregada.", font=FONTE_APOIO,
+            text_color=COLOR_TEXTO_SUAVE, anchor="w")
+        self.lbl_arquivo_comprov.pack(side="left", padx=14)
+
+        # A planilha da tela de Entregas serve: e a mesma leitura e as mesmas
+        # colunas. Reaproveitar evita escolher o arquivo duas vezes.
+        if self.df_comprovantes is None and self.df_entregas is not None:
+            self.df_comprovantes = self.df_entregas
+            self.origem_comprovantes = getattr(self, "origem_entregas", "Entregas do Dia")
+
+        # --- 2. recorte ---
+        c2 = self.cartao(passos, 2, "Escolher o período e a cópia",
+                         "Entregas já cobradas não voltam: cada canhoto é "
+                         "pedido uma vez só.")
+        grade = ctk.CTkFrame(c2, fg_color="transparent")
+        grade.pack(fill="x")
+        grade.grid_columnconfigure(0, weight=0)
+        grade.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(grade, text="Entregas de", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").grid(
+            row=0, column=0, sticky="w", pady=(0, 4))
+        ctk.CTkLabel(grade, text="E-mails em cópia", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").grid(
+            row=0, column=1, sticky="w", padx=(12, 0), pady=(0, 4))
+
+        self.var_janela_comprov = ctk.StringVar(
+            value=self.ROTULO_JANELA[comp.JANELA_PADRAO])
+        ctk.CTkOptionMenu(
+            grade, values=[self.ROTULO_JANELA[d] for d in comp.JANELAS],
+            variable=self.var_janela_comprov, width=200, height=34,
+            font=FONTE_CORPO, fg_color=COLOR_SIDEBAR,
+            button_color=COLOR_BTN_HOVER,
+            command=lambda _v: self.atualizar_previa_comprovantes()).grid(
+            row=1, column=0, sticky="w")
+        self.entry_cc_comprov = ctk.CTkEntry(
+            grade, placeholder_text="nome@empresa.com.br; outro@empresa.com.br",
+            height=34, font=FONTE_CORPO, border_color=COLOR_BORDA)
+        self.entry_cc_comprov.grid(row=1, column=1, sticky="ew", padx=(12, 0))
+
+        # --- 3. previa ---
+        c3 = self.cartao(passos, 3, "Conferir o que será cobrado")
+        self.lbl_resumo_comprov = ctk.CTkLabel(
+            c3, text="Carregue a planilha para ver.", font=FONTE_CORPO,
+            text_color=COLOR_TEXTO_SUAVE, anchor="w")
+        self.lbl_resumo_comprov.pack(fill="x", pady=(0, 8))
+        self.quadro_previa_comprov = ctk.CTkFrame(c3, fg_color="transparent")
+        self.quadro_previa_comprov.pack(fill="x")
+
+        # --- 4. disparo ---
+        c4 = self.cartao(passos, 4, "Solicitar os comprovantes",
+                         "Um e-mail por transportadora, com os documentos dela.")
+        self.btn_comprov_lote = ctk.CTkButton(
+            c4, text="📝  Solicitar de todas as transportadoras",
+            font=("Segoe UI Semibold", 14), height=44,
+            fg_color=COLOR_SUCCESS, hover_color="#1E8449",
+            state="disabled", command=self.acao_disparar_comprovantes)
+        self.btn_comprov_lote.pack(fill="x")
+
+        ctk.CTkFrame(c4, height=1, fg_color=COLOR_BORDA).pack(fill="x", pady=16)
+
+        linha4 = ctk.CTkFrame(c4, fg_color="transparent")
+        linha4.pack(fill="x")
+        self.opt_transp_comprov = ctk.CTkOptionMenu(
+            linha4, values=["Carregue a planilha..."], width=320, height=38,
+            font=FONTE_CORPO, fg_color=COLOR_SIDEBAR,
+            button_color=COLOR_BTN_HOVER)
+        self.opt_transp_comprov.pack(side="left")
+        ctk.CTkButton(
+            linha4, text="Solicitar apenas desta", font=FONTE_CORPO, height=38,
+            fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
+            command=self.acao_disparar_individual_comprovante).pack(
+            side="left", padx=10)
+
+        self.atualizar_previa_comprovantes()
+
+    def acao_importar_comprovantes(self):
+        arquivos = filedialog.askopenfilenames(
+            title="Planilha de entregas realizadas",
+            filetypes=[("Planilhas", "*.xlsx *.xls *.csv"), ("Todos", "*.*")])
+        if not arquivos:
+            return
+        try:
+            df = rel_entregas.ler_planilhas(list(arquivos))
+        except Exception as e:
+            messagebox.showerror("Erro", f"Não consegui ler a planilha:\n{e}")
+            return
+        self.df_comprovantes = df
+        self.origem_comprovantes = (os.path.basename(arquivos[0])
+                                    if len(arquivos) == 1 else f"{len(arquivos)} arquivos")
+        self.atualizar_previa_comprovantes()
+
+    def _linhas_comprovantes(self):
+        """Converte a planilha nas linhas simples que o modulo puro espera.
+
+        A deteccao de colunas e a mesma da tela de Entregas do Dia, inclusive a
+        guarda que impede usar a data PREVISTA de entrega no lugar da realizada
+        - erro que cobraria canhoto de carga que ainda esta na estrada.
+        """
+        df = self.df_comprovantes
+        if df is None or df.empty:
+            return []
+        cols = rel_entregas.detectar_colunas(df)
+        col_transp, col_sit = cols.get("transportadora"), cols.get("situacao")
+        col_entrega, col_ctrc = cols.get("entrega"), cols.get("ctrc")
+        if not (col_transp and col_sit and col_entrega and col_ctrc):
+            return None  # planilha sem o que e preciso; quem chama avisa
+
+        datas = rel_entregas.para_data(df[col_entrega])
+        col_atraso, col_remet = cols.get("atraso"), cols.get("remetente")
+        linhas = []
+        for pos, (_, row) in enumerate(df.iterrows()):
+            quando = datas.iloc[pos]
+            classe = rel_entregas.classificar(
+                row.get(col_sit), row.get(col_atraso) if col_atraso else None)
+            unidade = None
+            if col_remet:
+                unidade = rel_entregas.resolver_unidade(row.get(col_remet), MAPA_FILIAIS)
+            linhas.append({
+                "transportadora": row.get(col_transp),
+                "ctrc": row.get(col_ctrc),
+                "entrega": None if pd.isna(quando) else quando.to_pydatetime(),
+                "classe": classe,
+                "unidade": unidade or "",
+            })
+        return linhas
+
+    def _grupos_comprovantes(self):
+        """{transportadora: linhas} do recorte atual, ou None se faltar coluna."""
+        linhas = self._linhas_comprovantes()
+        if linhas is None:
+            return None
+        selecionadas, _repetidas = comp.selecionar(
+            linhas, dias=self._janela_escolhida(),
+            ja_cobrados=comp.chaves_cobradas(self.comprovantes_solicitados))
+        return comp.agrupar(selecionadas)
+
+    def atualizar_previa_comprovantes(self, _valor=None):
+        if not hasattr(self, "quadro_previa_comprov") or \
+                not self.quadro_previa_comprov.winfo_exists():
+            return
+        for w in self.quadro_previa_comprov.winfo_children():
+            w.destroy()
+
+        if self.df_comprovantes is None:
+            self.lbl_arquivo_comprov.configure(
+                text="Nenhuma planilha carregada.", text_color=COLOR_TEXTO_SUAVE)
+            self.btn_comprov_lote.configure(state="disabled")
+            return
+
+        self.lbl_arquivo_comprov.configure(
+            text=f"{len(self.df_comprovantes)} linhas · "
+                 f"{getattr(self, 'origem_comprovantes', 'planilha')}",
+            text_color=COLOR_SUCCESS)
+
+        grupos = self._grupos_comprovantes()
+        if grupos is None:
+            self.lbl_resumo_comprov.configure(
+                text="A planilha não tem as colunas de transportadora, situação, "
+                     "data de entrega e CTe. Confira o arquivo.",
+                text_color=COLOR_ERROR)
+            self.btn_comprov_lote.configure(state="disabled")
+            self.opt_transp_comprov.configure(values=["Carregue a planilha..."])
+            self.opt_transp_comprov.set("Carregue a planilha...")
+            return
+
+        self._grupos_comprov_atual = grupos
+        resumo = comp.resumir(grupos)
+        if not grupos:
+            self.lbl_resumo_comprov.configure(
+                text="Nenhuma entrega a cobrar neste período — ou os comprovantes "
+                     "já foram solicitados.", text_color=COLOR_TEXTO_SUAVE)
+            self.btn_comprov_lote.configure(state="disabled")
+            self.opt_transp_comprov.configure(values=["Nada a cobrar"])
+            self.opt_transp_comprov.set("Nada a cobrar")
+            return
+
+        self.lbl_resumo_comprov.configure(
+            text=f"{resumo['documentos']} comprovante(s) a pedir de "
+                 f"{resumo['transportadoras']} transportadora(s).",
+            text_color=COLOR_TEXTO)
+        self.btn_comprov_lote.configure(state="normal")
+
+        nomes = [n for n, _ in resumo["por_transportadora"]]
+        self.opt_transp_comprov.configure(values=nomes)
+        self.opt_transp_comprov.set(nomes[0])
+
+        quadro = self.moldura_tabela(self.quadro_previa_comprov)
+        colunas = (("Transportadora", 4, "w"), ("Comprovantes", 2, "e"),
+                   ("Unidades", 3, "w"), ("Contato", 2, "w"))
+        self.cabecalho_tabela(quadro, colunas)
+        for nome, qtd in resumo["por_transportadora"][:self.LIMITE_PREVIA_COMPROV]:
+            unidades = comp.unidades_do_grupo(grupos[nome])
+            tem = bool(self.emails_da_transportadora(nome, unidades[0] if unidades else ""))
+            self.linha_tabela(
+                quadro, colunas,
+                [nome, contab.numero(qtd), ", ".join(unidades),
+                 "ok" if tem else "sem e-mail"],
+                cores={1: COLOR_SIDEBAR, 3: COLOR_SUCCESS if tem else COLOR_ERROR},
+                destaque=(1,))
+        sobra = len(resumo["por_transportadora"]) - self.LIMITE_PREVIA_COMPROV
+        if sobra > 0:
+            ctk.CTkLabel(self.quadro_previa_comprov,
+                         text=f"+ {sobra} transportadora(s) não listada(s) aqui, "
+                              f"mas incluída(s) no disparo.",
+                         font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+                         anchor="w").pack(fill="x", pady=(6, 0))
+
+    LIMITE_PREVIA_COMPROV = 40
+
+    def gerar_html_comprovante(self, transportadora, linhas):
+        """Corpo do e-mail que pede os canhotos de uma transportadora."""
+        unidades = comp.unidades_do_grupo(linhas)
+        corpo = ["<tr><th>Unidade remetente</th><th>CT-e</th>"
+                 "<th>Data da entrega</th></tr>"]
+        for linha in sorted(linhas, key=lambda l: l["entrega"]):
+            # Escapado porque vem da planilha: um nome com & ou < quebraria a
+            # tabela no Outlook. O resto do texto e montado aqui.
+            corpo.append(
+                "<tr>"
+                f"<td>{html.escape(str(linha.get('unidade') or comp.SEM_UNIDADE))}</td>"
+                f"<td>{html.escape(comp.texto_documento(linha))}</td>"
+                f"<td>{linha['entrega'].strftime('%d/%m/%Y')}</td>"
+                "</tr>")
+        tabela = "<table>" + "".join(corpo) + "</table>"
+
+        paragrafos = [
+            f"Prezados(as), <b>{html.escape(str(transportadora))}</b>,",
+            "As entregas abaixo constam como <b>concluídas</b> em nosso "
+            "rastreamento, e ainda não recebemos o comprovante de entrega "
+            "(canhoto assinado) de cada uma.",
+            "Pedimos a gentileza de <b>enviar os comprovantes em resposta a "
+            "este e-mail</b>, em PDF ou imagem legível, identificando o número "
+            "do CT-e correspondente.",
+            "O comprovante é o documento que encerra a entrega para efeito "
+            "fiscal e de auditoria. Caso algum CT-e da lista já tenha sido "
+            "enviado, por favor nos informe na resposta.",
+        ]
+        filial = unidades[0] if len(unidades) == 1 else "Unidades diversas"
+        return self.montar_email_transportadora(
+            f"Solicitação de Comprovante de Entrega — {len(linhas)} CT-e(s)",
+            paragrafos, tabela, filial, AREA_COMPROVANTE)
+
+    def _marcar_comprovantes(self, transportadora, linhas):
+        """Grava os documentos cobrados, no banco e no cache local.
+
+        Chamado DEPOIS do envio: marcar antes faria um erro do Outlook esconder
+        a cobranca para sempre, porque a proxima leva pularia esses documentos.
+        """
+        registros = comp.registros_para_marcar(transportadora, linhas)
+        if not registros:
+            return
+        gravado = False
+        if self.supabase.is_configured():
+            gravado = self.supabase.registrar_comprovantes(registros)
+        if not gravado:
+            for r in registros:
+                r["pendente"] = True
+        conhecidas = comp.chaves_cobradas(self.comprovantes_solicitados)
+        self.comprovantes_solicitados.extend(
+            r for r in registros if r["chave"] not in conhecidas)
+        self.salvar_json(ARQUIVO_COMPROVANTES, self.comprovantes_solicitados)
+
+    def _enviar_comprovante(self, transportadora, linhas, email_cc):
+        """Monta e envia um pedido. Devolve True se saiu."""
+        unidades = comp.unidades_do_grupo(linhas)
+        filial = unidades[0] if unidades else self.filial_atual
+        email_to = self.emails_da_transportadora(transportadora, filial)
+        if not email_to:
+            self.log(f"⚠️ Pulei {transportadora}: Sem e-mail cadastrado.")
+            return False
+        outlook = win32.Dispatch('Outlook.Application')
+        mail = outlook.CreateItem(0)
+        self._adicionar_destinatarios(mail, email_to, 1)
+        if email_cc:
+            self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
+        mail.Subject = (f"Solicitação de Comprovante de Entrega - {transportadora} "
+                        f"- {datetime.now().strftime('%d/%m/%Y')}")
+        self.anexar_logo(mail)
+        mail.HTMLBody = self.gerar_html_comprovante(transportadora, linhas)
+        mail.Send()
+        self.registrar_historico(transportadora, len(linhas), filial=filial,
+                                 tipo=contab.TIPO_COMPROVANTE)
+        self._marcar_comprovantes(transportadora, linhas)
+        return True
+
+    def acao_disparar_comprovantes(self):
+        grupos = getattr(self, "_grupos_comprov_atual", None)
+        if not grupos:
+            return
+        if not messagebox.askyesno(
+                "Confirmar solicitação em lote",
+                f"Pedir o comprovante de entrega a TODAS as {len(grupos)} "
+                f"transportadoras do recorte?"):
+            return
+
+        # Antes de disparar, o historico tem de estar quente: a contabilizacao
+        # e a marca do que ja foi pedido vem do banco compartilhado.
+        if self.sincronizar_contatos_e_historico():
+            self.log("☁️ Contatos sincronizados em tempo real via Supabase.")
+
+        email_cc = self.tratar_emails(self.entry_cc_comprov.get())
+        enviados = 0
+        for transportadora, linhas in grupos.items():
+            try:
+                if self._enviar_comprovante(transportadora, linhas, email_cc):
+                    self.log(f"✅ Comprovantes solicitados a {transportadora} "
+                             f"({len(linhas)} CT-e).")
+                    enviados += 1
+                    self.update()
+                    time.sleep(5)
+            except Exception as e:
+                self.log(f"❌ Falha ao solicitar de {transportadora}: {e}")
+        self.log(f"🚀 Solicitação em lote concluída. {enviados} e-mails enviados.")
+        messagebox.showinfo("Solicitação concluída",
+                            f"{enviados} e-mail(s) de comprovante enviado(s).")
+        self.atualizar_previa_comprovantes()
+
+    def acao_disparar_individual_comprovante(self):
+        grupos = getattr(self, "_grupos_comprov_atual", None)
+        alvo = self.opt_transp_comprov.get()
+        if not grupos or alvo not in grupos:
+            return
+        linhas = grupos[alvo]
+        if not messagebox.askyesno(
+                "Confirmar solicitação",
+                f"Pedir o comprovante de {len(linhas)} CT-e(s) apenas "
+                f"para {alvo}?"):
+            return
+
+        if self.sincronizar_contatos_e_historico():
+            self.log("☁️ Contatos sincronizados em tempo real via Supabase.")
+
+        email_cc = self.tratar_emails(self.entry_cc_comprov.get())
+        try:
+            if self._enviar_comprovante(alvo, linhas, email_cc):
+                self.log(f"✅ Comprovantes solicitados a {alvo} ({len(linhas)} CT-e).")
+                messagebox.showinfo("Enviado",
+                                    f"Solicitação enviada para {alvo}.")
+            else:
+                messagebox.showwarning("Aviso",
+                                       "Transportador sem e-mail cadastrado.")
+        except Exception as e:
+            self.log(f"❌ Falha ao solicitar de {alvo}: {e}")
+            messagebox.showerror("Erro", f"Falha ao enviar:\n{e}")
+        self.atualizar_previa_comprovantes()
 
     # --- TELA: CONTABILIZAÇÃO DE ENVIOS ---
     #

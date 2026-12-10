@@ -552,3 +552,50 @@ class SupabaseSync:
             extra_headers={"Prefer": "return=minimal"},
         )
         return res is not None
+
+    # --- COMPROVANTES DE ENTREGA JA SOLICITADOS ---
+    #
+    # Guarda um registro por documento cobrado, para a proxima leva nao pedir o
+    # mesmo canhoto de novo. Fica no banco, e nao so no disco, porque duas
+    # pessoas cobram das mesmas transportadoras: um registro local faria a
+    # segunda maquina recobrar tudo que a primeira ja pediu.
+    def carregar_comprovantes_solicitados(self, desde=None):
+        """Lista os documentos ja cobrados, ou None se a consulta falhar.
+
+        `desde` (AAAA-MM-DD) limita pela data de ENTREGA, nao pela data da
+        cobranca: so interessa o que ainda pode cair na janela da tela, e sem
+        o corte a consulta cresceria para sempre.
+        """
+        params = {"select": "chave,transportadora,ctrc,unidade,entrega"}
+        if desde:
+            params["entrega"] = f"gte.{desde}"
+        rows = self._request("GET", "comprovantes_solicitados", params=params)
+        if rows is None:
+            return None
+        return [r for r in rows if str(r.get("chave") or "").strip()]
+
+    def registrar_comprovantes(self, registros):
+        """Grava os documentos cobrados. A chave e a PK, entao repetir nao duplica."""
+        itens = [r for r in (registros or []) if str(r.get("chave") or "").strip()]
+        if not itens:
+            return True
+        usuario = self.usuario_atual()
+        for i in range(0, len(itens), 200):
+            payload = [{
+                "chave": r["chave"],
+                "transportadora": str(r.get("transportadora") or "").strip(),
+                "ctrc": str(r.get("ctrc") or "").strip(),
+                "unidade": str(r.get("unidade") or "").strip(),
+                "entrega": str(r.get("entrega") or "") or None,
+                "usuario": usuario,
+            } for r in itens[i:i + 200]]
+            res = self._request(
+                "POST",
+                "comprovantes_solicitados",
+                params={"on_conflict": "chave"},
+                json_body=payload,
+                extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+            )
+            if res is None:
+                return False
+        return True

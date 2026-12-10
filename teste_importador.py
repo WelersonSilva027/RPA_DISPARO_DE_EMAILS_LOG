@@ -1281,6 +1281,105 @@ _salvar_json = _salvar_json[:_salvar_json.index("def _backup_seguranca")]
 checar("nao regrava o JSON que nao mudou", "return False" in _salvar_json, True)
 
 
+print("comprovante de entrega: o que entra na cobranca")
+import comprovantes as _cp
+from datetime import date as _date, datetime as _dt, timedelta as _td
+
+_HOJE = _date(2026, 12, 10)
+def _linha(transp, ctrc, dias, classe="no_prazo", unidade="SP - Sao Paulo"):
+    return {"transportadora": transp, "ctrc": ctrc, "classe": classe,
+            "unidade": unidade, "entrega": _HOJE - _td(days=dias)}
+
+_base = [
+    _linha("BRASPRESS", "1234", 2),
+    _linha("BRASPRESS", "1235", 5, classe="fora"),
+    _linha("Braspress ", "01234", 2),          # mesma empresa, mesmo documento
+    _linha("ACCERT", "1234", 9, unidade="GO - Goias"),  # CTe igual, outra empresa
+    _linha("ACCERT", "999", 40, unidade="GO - Goias"),  # fora da janela
+    _linha("XPTO", "77", 3, classe=None),      # ainda em transito
+    _linha("XPTO", "", 3),                     # sem documento para cobrar
+]
+
+_sel, _rep = _cp.selecionar(_base, hoje=_HOJE, dias=15)
+checar("so entra entrega concluida", [l["ctrc"] for l in _sel if l["classe"] is None], [])
+checar("so entra o que tem documento", [l for l in _sel if not l["ctrc"]], [])
+checar("entrega velha fica de fora", "999" in [l["ctrc"] for l in _sel], False)
+checar("e a janela maior a traz de volta",
+       "999" in [l["ctrc"] for l in _cp.selecionar(_base, hoje=_HOJE, dias=60)[0]], True)
+
+# O zero a esquerda e a diferenca de caixa sao a mesma armadilha do cadastro:
+# sem tratar, o mesmo canhoto e pedido de novo toda semana.
+checar("zero a esquerda nao cria documento novo",
+       _cp.chave("BRASPRESS", "01234"), _cp.chave("BRASPRESS", "1234"))
+checar("a planilha repetida nao duplica a cobranca", len(_rep), 1)
+checar("mas o mesmo CTe de outra transportadora e outro documento",
+       _cp.chave("ACCERT", "1234") != _cp.chave("BRASPRESS", "1234"), True)
+
+_grupos = _cp.agrupar(_sel)
+checar("grafia diferente nao vira segundo e-mail", sorted(_grupos), ["ACCERT", "BRASPRESS"])
+checar("e os documentos ficam todos no mesmo grupo", len(_grupos["BRASPRESS"]), 2)
+checar("o resumo conta documento, nao linha",
+       _cp.resumir(_grupos)["documentos"], 3)
+
+# Cobrado uma vez, nao volta - e e o banco que guarda, para valer entre maquinas.
+_marcados = _cp.registros_para_marcar("BRASPRESS", _grupos["BRASPRESS"])
+checar("o registro guarda um por documento", len(_marcados), 2)
+_sel2, _ = _cp.selecionar(_base, hoje=_HOJE, dias=15,
+                          ja_cobrados=_cp.chaves_cobradas(_marcados))
+checar("o que ja foi pedido nao volta",
+       sorted({l["transportadora"] for l in _sel2}), ["ACCERT"])
+checar("e quem nao foi cobrado continua na lista", len(_sel2), 1)
+
+# Uma cobranca pode juntar entregas de mais de uma unidade.
+_multi = [_linha("RODONAVES", "1", 1), _linha("RODONAVES", "2", 2, unidade="PA - Para")]
+checar("as unidades do grupo aparecem na ordem em que surgem",
+       _cp.unidades_do_grupo(_multi), ["SP - Sao Paulo", "PA - Para"])
+checar("datetime da planilha vira data",
+       _cp.selecionar([{"transportadora": "T", "ctrc": "5", "classe": "no_prazo",
+                        "entrega": _dt(2026, 12, 9, 14, 30)}],
+                      hoje=_HOJE, dias=15)[0][0]["entrega"], _date(2026, 12, 9))
+
+print("comprovante de entrega no aplicativo")
+_tela = _fonte_app[_fonte_app.index("def show_comprovantes"):]
+_tela = _tela[:_fonte_app[_fonte_app.index("def show_comprovantes"):].index("# --- TELA: CONTABILIZA")]
+checar("a tela reaproveita a planilha de Entregas do Dia",
+       "self.df_comprovantes = self.df_entregas" in _tela, True)
+checar("a data de entrega sai da deteccao de colunas, nao de um palpite",
+       'cols.get("entrega")' in _tela, True)
+
+# Marcar antes do envio esconderia a cobranca para sempre se o Outlook falhasse.
+_envio = _tela[_tela.index("def _enviar_comprovante"):]
+_envio = _envio[:_envio.index("def acao_disparar_comprovantes")]
+checar("o documento so e marcado depois do envio",
+       _envio.index("mail.Send()") < _envio.index("self._marcar_comprovantes"), True)
+checar("e o disparo entra na contabilizacao",
+       "contab.TIPO_COMPROVANTE" in _envio, True)
+checar("a copia evita quem ja esta no para", "evitar=email_to" in _envio, True)
+checar("transportadora sem e-mail e avisada, nao silenciada",
+       "Sem e-mail cadastrado" in _envio, True)
+
+# O que vem da planilha e escapado: um nome com & quebraria a tabela.
+_html = _tela[_tela.index("def gerar_html_comprovante"):]
+_html = _html[:_html.index("def _marcar_comprovantes")]
+checar("o que vem da planilha e escapado no e-mail",
+       _html.count("html.escape("), 3)
+checar("e o e-mail usa a casca unica da casa",
+       "self.montar_email_transportadora(" in _html, True)
+checar("com a area propria no rodape", "AREA_COMPROVANTE" in _html, True)
+
+# Antes de disparar, o historico compartilhado tem de estar quente.
+for _acao in ("def acao_disparar_comprovantes", "def acao_disparar_individual_comprovante"):
+    _t = _tela[_tela.index(_acao):][:1400]
+    checar(f"{_acao[4:]} vai ao banco antes de enviar",
+           "self.sincronizar_contatos_e_historico()" in _t, True)
+
+checar("o tipo novo tem rotulo, rotulo curto e cor",
+       all(contab.TIPO_COMPROVANTE in d for d in
+           (contab.ROTULO_TIPO, contab.ROTULO_CURTO, contab.COR_TIPO)), True)
+checar("e entra na lista de tipos da contabilizacao",
+       contab.TIPO_COMPROVANTE in contab.TIPOS, True)
+
+
 print()
 if _falhas:
     print(f"{len(_falhas)} FALHA(S): " + "; ".join(_falhas))
