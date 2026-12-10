@@ -1,4 +1,5 @@
 import customtkinter as ctk
+import tkinter as tk
 from tkinter import filedialog, messagebox, Toplevel
 import pandas as pd
 import json
@@ -210,7 +211,47 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "35.8"
+VERSAO_APP = "35.9"
+
+# ---------------------------------------------------------------------------
+# Molde unico dos e-mails que saem para transportadora
+#
+# Os tres disparos - cobranca de atraso, solicitacao de XML de CTE e
+# acompanhamento preventivo - chegam na MESMA caixa de entrada do mesmo
+# transportador. Ate a 35.8 chegavam com tres caras: o preventivo saia sem
+# logo, sem cabecalho e sem rodape, parecendo vir de outra empresa, e o CSS
+# dos outros dois estava copiado em dois lugares - mexer num deixava o outro
+# para tras.
+#
+# A area que assina muda por tipo; o resto e identico, e e isso que faz o
+# transportador reconhecer de quem veio.
+# ---------------------------------------------------------------------------
+ESTILO_EMAIL = (
+    "body{font-family:'Segoe UI',Arial,sans-serif;color:#333;"
+    "background-color:#f9f9f9;padding:20px;}"
+    " .container{max-width:800px;margin:0 auto;background-color:#fff;"
+    "border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,0.1);overflow:hidden;}"
+    " .header{background-color:" + COLOR_SIDEBAR + ";padding:20px;text-align:center;}"
+    " .content{padding:15px;}"
+    " .footer{background-color:#f1f1f1;padding:15px;text-align:center;"
+    "font-size:12px;color:#777;border-top:1px solid #ddd;}"
+    " table{border-collapse:collapse;width:100%;margin-top:10px;}"
+    "th{background-color:" + COLOR_SIDEBAR + ";color:white;padding:2px 4px;"
+    "font-size:11px;text-align:center;}"
+    "td{border:1px solid #eee;padding:2px 4px;font-size:11px;text-align:center;}"
+    "tr:nth-child(even){background-color:#f8f9fa;}"
+    " h2{color:" + COLOR_SIDEBAR + ";margin-top:0;margin-bottom:10px;}"
+    " p{margin:4px 0;font-size:12px;}"
+)
+
+AREA_COBRANCA = "Monitoramento de Performance &amp; SLA"
+AREA_XML = "Auditoria de Controle e Tracking"
+AREA_PREVENTIVO = "Gestão Preventiva de Entregas"
+
+# Imagem embutida no cabecalho. O HTML aponta para "cid:logo_fotus"; sem o
+# anexo correspondente o transportador recebe um quadrado quebrado no topo.
+ARQUIVO_LOGO_EMAIL = "logo_fotus_branca.png"
+CID_LOGO_EMAIL = "logo_fotus"
 
 # --- MAPA DE FILIAIS OFICIAL ---
 MAPA_FILIAIS = {
@@ -291,6 +332,8 @@ class AppLogistica(ctk.CTk):
         self.var_busca_transp = ctk.StringVar() # Variável para busca de contatos
         self.var_escopo_transp = ctk.StringVar(value=ESCOPO_GLOBAL)
         self.var_situacao_transp = ctk.StringVar(value=self.TODAS_SITUACOES)
+        self.invalidar_filiais_do_banco()
+        self.invalidar_sinc()
         self.var_destino_transp = ctk.StringVar(value=self.DESTINO_CONTATOS)
         self._grupos_transp = None
         
@@ -478,8 +521,52 @@ class AppLogistica(ctk.CTk):
         return [] if is_list else {}
 
     def salvar_json(self, f, d):
+        """Grava o JSON, menos quando o arquivo ja tem exatamente esse conteudo.
+
+        A Analise de Filiais espelhava em disco as oito filiais vindas do
+        Supabase a CADA abertura da tela - cerca de 9 MB reescritos sem uma
+        linha de diferenca. Rodando pelo codigo-fonte, com a pasta dentro do
+        OneDrive, cada ida a tela custava de sete a dez segundos so nisso.
+
+        Comparar custa uma leitura; gravar custa a sincronizacao inteira.
+        """
+        texto = json.dumps(d, indent=4)
+        try:
+            with open(f, 'r', encoding='utf-8') as file:
+                if file.read() == texto:
+                    return False
+        except (OSError, ValueError):
+            pass  # nao existe, esta ilegivel ou mudou: grava por cima
         with open(f, 'w', encoding='utf-8') as file:
-            json.dump(d, file, indent=4)
+            file.write(texto)
+        return True
+
+    # Por quantos segundos as filiais baixadas do banco continuam valendo.
+    # Trocar de tela e voltar nao e motivo para baixar de novo 7 mil
+    # registros; importar uma planilha e, e por isso a importacao derruba o
+    # cache em vez de esperar o prazo.
+    VALIDADE_FILIAIS = 90
+
+    def invalidar_filiais_do_banco(self):
+        self._filiais_banco = None
+        self._filiais_banco_em = 0.0
+
+    def filiais_do_banco(self, forcar=False):
+        """Filiais vindas do Supabase, reaproveitadas por um tempo curto.
+
+        A Analise de Filiais baixava tudo de novo a cada abertura. Quem
+        alternava entre telas pagava de um a dois segundos de espera a cada
+        ida, sem nenhum dado novo do outro lado.
+        """
+        agora = time.time()
+        if (not forcar and getattr(self, "_filiais_banco", None) is not None
+                and agora - getattr(self, "_filiais_banco_em", 0) < self.VALIDADE_FILIAIS):
+            return self._filiais_banco
+        dados = self.supabase.carregar_todas_filiais()
+        if dados is not None:
+            self._filiais_banco = dados
+            self._filiais_banco_em = agora
+        return dados
 
     def listar_filiais_salvas(self):
         locais = {f.replace(".json", "") for f in os.listdir(PASTA_DADOS) if f.endswith(".json")}
@@ -527,16 +614,34 @@ class AppLogistica(ctk.CTk):
         except Exception:
             pass
 
-    def sincronizar_contatos_e_historico(self):
+    VALIDADE_SINC = 60
+
+    def invalidar_sinc(self):
+        """Faz a proxima sincronizacao ir ao banco, mesmo se for logo em seguida."""
+        self._sinc_em = 0.0
+
+    def sincronizar_contatos_e_historico(self, forcar=True):
         """Sincroniza transportadoras, times CC e historico de disparos do Supabase.
 
         Protecao anti-perda: uma resposta remota VAZIA nunca sobrescreve um cache
         local populado. Nesse caso o cache local e promovido ao Supabase (seed da
         base compartilhada), evitando que uma base recem-criada zere os dados.
+
+        Com forcar=False a ida ao banco e pulada se a ultima tiver menos de
+        VALIDADE_SINC segundos. Isso e so para ABRIR TELA: trocar de tela varias
+        vezes seguidas nao repete o download, que trava a janela por 1 a 2
+        segundos. Todo caminho que precisa do dado quentinho - disparo de e-mail,
+        botao de atualizar, cadastro de transportadora nova - chama sem o
+        parametro e continua indo ao banco sempre.
         """
         if not hasattr(self, "supabase") or not self.supabase.is_configured():
             self._atualizar_status_supabase()
             return False
+
+        agora = time.time()
+        if not forcar and agora - getattr(self, "_sinc_em", 0.0) < self.VALIDADE_SINC:
+            self._atualizar_status_supabase()
+            return getattr(self, "_sinc_ok", False)
 
         ok_algum = False
         transps = self.supabase.carregar_transportadoras()
@@ -611,6 +716,11 @@ class AppLogistica(ctk.CTk):
                 self.salvar_json(ARQUIVO_HISTORICO, self.historico_envios)
             ok_algum = True
 
+        # Marca a hora mesmo quando deu errado: assim uma rede fora do ar nao
+        # faz cada troca de tela esperar o timeout de novo. Quem precisa do dado
+        # quentinho chama com forcar e passa direto por esta marca.
+        self._sinc_em = time.time()
+        self._sinc_ok = ok_algum
         self._atualizar_status_supabase()
         return ok_algum
 
@@ -635,6 +745,7 @@ class AppLogistica(ctk.CTk):
             registros = json.loads(json_str)
             self.supabase.salvar_filial(filial, registros)
             self._atualizar_status_supabase()
+        self.invalidar_filiais_do_banco()
 
     def _sincronizar_novas_transportadoras(self, transps_planilha):
         """Registra transportadoras novas e devolve quantas seguem sem e-mail.
@@ -794,6 +905,8 @@ class AppLogistica(ctk.CTk):
                 if self.supabase.is_configured():
                     self.supabase.limpar_filiais()
                     self._atualizar_status_supabase()
+                self.invalidar_filiais_do_banco()
+                self.invalidar_sinc()
                 self.opt_filial.configure(values=["Nenhuma"])
                 self.opt_filial.set("Nenhuma")
                 self.df_atual = None
@@ -1554,6 +1667,50 @@ class AppLogistica(ctk.CTk):
         except Exception as e: messagebox.showerror("Erro", str(e))
 
     # --- HTML GENERATORS (RESTAURADOS) ---
+    def montar_email_transportadora(self, titulo, paragrafos, tabela_html,
+                                    filial, area):
+        """Monta o corpo de um e-mail para transportadora no molde da casa.
+
+        paragrafos ja vem com o HTML que cada disparo precisa (negrito, link
+        do EDI). Nada e escapado aqui de proposito: o texto e montado pelo
+        proprio app, nunca digitado por quem recebe.
+        """
+        corpo = "\n                    ".join(f"<p>{p}</p>" for p in paragrafos)
+        return f"""
+        <html><head><style>{ESTILO_EMAIL}</style></head>
+        <body>
+            <div class="container">
+                <div class="header">
+                    <img src="cid:{CID_LOGO_EMAIL}" alt="FOTUS Distribuidora Solar" height="45">
+                </div>
+                <div class="content">
+                    <h2>{titulo}</h2>
+                    {corpo}
+                    {tabela_html}
+                </div>
+                <div class="footer">
+                    <b>Logística FOTUS - {filial}</b><br>
+                    {area}
+                </div>
+            </div>
+        </body></html>
+        """
+
+    def anexar_logo(self, mail):
+        """Embute a logo do cabecalho na mensagem.
+
+        Estava copiado em quatro pontos de disparo e faltava no preventivo,
+        que por isso saia sem cabecalho nenhum.
+        """
+        caminho = resource_path(ARQUIVO_LOGO_EMAIL)
+        if not os.path.exists(caminho):
+            self.log("⚠️ Logo do e-mail não encontrada; o cabeçalho sai sem imagem.")
+            return False
+        anexo = mail.Attachments.Add(caminho)
+        anexo.PropertyAccessor.SetProperty(
+            "http://schemas.microsoft.com/mapi/proptag/0x3712001F", CID_LOGO_EMAIL)
+        return True
+
     def gerar_html_cobranca(self, transportadora, df_pendencias):
         df_sorted = df_pendencias.sort_values(by='Dias em Atraso', ascending=False).copy()
         if 'Prev. entrega' in df_sorted.columns:
@@ -1568,29 +1725,21 @@ class AppLogistica(ctk.CTk):
         
         dias_max = df_sorted['Dias em Atraso'].max() if not df_sorted.empty else 0
         tabela_html = df_sorted[colunas].to_html(index=False)
-        
-        html = f"""
-        <html><head><style>body{{font-family:'Segoe UI',Arial,sans-serif;color:#333;background-color:#f9f9f9;padding:20px;}} .container{{max-width:800px;margin:0 auto;background-color:#fff;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,0.1);overflow:hidden;}} .header{{background-color:{COLOR_SIDEBAR};padding:20px;text-align:center;}} .content{{padding:15px;}} .footer{{background-color:#f1f1f1;padding:15px;text-align:center;font-size:12px;color:#777;border-top:1px solid #ddd;}} table{{border-collapse:collapse;width:100%;margin-top:10px;}}th{{background-color:{COLOR_SIDEBAR};color:white;padding:2px 4px;font-size:11px;text-align:center;}}td{{border:1px solid #eee;padding:2px 4px;font-size:11px;text-align:center;}}tr:nth-child(even){{background-color:#f8f9fa;}} h2{{color:{COLOR_SIDEBAR};margin-top:0;margin-bottom:10px;}} p{{margin:4px 0;font-size:12px;}}</style></head>
-        <body>
-            <div class="container">
-                <div class="header">
-                    <img src="cid:logo_fotus" alt="FOTUS Distribuidora Solar" height="45">
-                </div>
-                <div class="content">
-                    <h2>Pendência de Entrega</h2>
-                    <p>Olá, equipe <b>{transportadora}</b>,</p>
-                    <p>Identificamos que as entregas abaixo constam com status <b style="color:red;">FORA DO PRAZO</b> em nosso sistema, algumas com atrasos críticos (acima de <b>{dias_max} dias</b>).</p>
-                    <p>Essa situação está impactando diretamente os nossos indicadores de nível de serviço (SLA) e a avaliação de performance da <b>{transportadora}</b> conosco.</p>
-                    <p>Precisamos de um status real e uma previsão de entrega imediata para as seguintes notas por gentileza:</p>
-                    {tabela_html}
-                </div>
-                <div class="footer">
-                    Logística FOTUS - {self.filial_atual}<br>Monitoramento de Performance & SLA
-                </div>
-            </div>
-        </body></html>
-        """
-        return html
+
+        return self.montar_email_transportadora(
+            "Pendência de Entrega",
+            [
+                f"Olá, equipe <b>{transportadora}</b>,",
+                "Identificamos que as entregas abaixo constam com status "
+                "<b style=\"color:red;\">FORA DO PRAZO</b> em nosso sistema, "
+                f"algumas com atrasos críticos (acima de <b>{dias_max} dias</b>).",
+                "Essa situação está impactando diretamente os nossos indicadores "
+                "de nível de serviço (SLA) e a avaliação de performance da "
+                f"<b>{transportadora}</b> conosco.",
+                "Precisamos de um status real e uma previsão de entrega imediata "
+                "para as seguintes notas por gentileza:",
+            ],
+            tabela_html, self.filial_atual, AREA_COBRANCA)
 
     def gerar_html_preventivo(self, transportadora, df_prev):
         df_sorted = df_prev.copy()
@@ -1601,12 +1750,21 @@ class AppLogistica(ctk.CTk):
             
         sigla = self.filial_atual.split(" - ")[0]
         df_sorted['Remetente'] = f"FOTUS {sigla}"
-        
-        html = f"""
-        <html><head><style>body{{font-family:Arial,sans-serif;color:#333;}}table{{border-collapse:collapse;width:100%;}}th{{background-color:{COLOR_SIDEBAR};color:white;padding:4px 8px;font-size:11px;text-align:left;}}td{{border:1px solid #ddd;padding:4px 8px;font-size:11px;}}tr:nth-child(even){{background-color:#f2f2f2;}}</style></head>
-        <body><p>Olá, equipe <b>{transportadora}</b>,</p><p>Gostaríamos de confirmar a previsão de entrega para as notas abaixo, que têm prazo de entrega <b>vencendo nos próximos dias</b>.</p><p>Está tudo certo para a entrega no prazo? Há alguma pendência?</p><br>{df_sorted[['Remetente', 'NF', 'Destino', 'Prev. entrega']].to_html(index=False)}<br><p style="color:gray;font-size:11px;">Logística FOTUS - {self.filial_atual}<br>Gestão Preventiva de Entregas</p></body></html>
-        """
-        return html
+
+        colunas = [c for c in ('Remetente', 'NF', 'Destino', 'Prev. entrega')
+                   if c in df_sorted.columns]
+        tabela_html = df_sorted[colunas].to_html(index=False)
+
+        return self.montar_email_transportadora(
+            "Acompanhamento Preventivo de Entrega",
+            [
+                f"Olá, equipe <b>{transportadora}</b>,",
+                "Gostaríamos de confirmar a previsão de entrega para as notas "
+                "abaixo, que têm prazo de entrega "
+                "<b>vencendo nos próximos dias</b>.",
+                "Está tudo certo para a entrega no prazo? Há alguma pendência?",
+            ],
+            tabela_html, self.filial_atual, AREA_PREVENTIVO)
 
     def gerar_html_auditoria(self, df_erros):
         df_copy = df_erros.copy()
@@ -1657,10 +1815,7 @@ class AppLogistica(ctk.CTk):
                     self._adicionar_destinatarios(mail, email_to, 1)
                     self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
                     mail.Subject = f"Pendência de Entrega - {t} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
-                    logo_path = resource_path("logo_fotus_branca.png")
-                    if os.path.exists(logo_path):
-                        attachment = mail.Attachments.Add(logo_path)
-                        attachment.PropertyAccessor.SetProperty("http://schemas.microsoft.com/mapi/proptag/0x3712001F", "logo_fotus")
+                    self.anexar_logo(mail)
                     mail.HTMLBody = corpo
                     mail.Send()
                     self.registrar_historico(t, len(df_t))
@@ -1702,10 +1857,7 @@ class AppLogistica(ctk.CTk):
             self._adicionar_destinatarios(mail, self.tratar_emails(self.entry_cc.get()), 2,
                                           evitar=email_to)
             mail.Subject = f"Pendência de Entrega - {target} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
-            logo_path = resource_path("logo_fotus_branca.png")
-            if os.path.exists(logo_path):
-                attachment = mail.Attachments.Add(logo_path)
-                attachment.PropertyAccessor.SetProperty("http://schemas.microsoft.com/mapi/proptag/0x3712001F", "logo_fotus")
+            self.anexar_logo(mail)
             mail.HTMLBody = corpo
             mail.Display()
             self.registrar_historico(target, len(df_target))
@@ -1779,34 +1931,68 @@ class AppLogistica(ctk.CTk):
                              text_color=cor, hover_color=COLOR_SUPERFICIE,
                              command=comando)
 
-    def _linha_grade(self, master, colunas, fundo):
-        linha = ctk.CTkFrame(master, fg_color=fundo, corner_radius=0)
+    # As tabelas sao feitas com widgets simples do tkinter, nao com CTkLabel.
+    # Motivo: um CTkLabel e, por dentro, tres widgets (moldura + tela de
+    # desenho + rotulo). Numa tabela de 80 linhas x 7 colunas isso vira quase
+    # dois mil widgets, que o Windows leva segundos para criar e mais ainda
+    # para destruir - e era isso que travava a troca de tela. Um tk.Label e um
+    # widget so. A aparencia nao muda: o tema esta fixo em claro, as cores sao
+    # hexadecimais fixas e as fontes sao tuplas comuns, entao nao ha nada do
+    # CustomTkinter em jogo numa celula de texto sobre fundo chapado.
+    ALTURA_CELULA = 28  # altura padrao de um CTkLabel, antes da ampliacao
+
+    def px(self, valor):
+        """Converte uma medida de projeto para pixels da tela atual.
+
+        Os widgets do CustomTkinter ja multiplicam padx, pady e altura pela
+        ampliacao do Windows (125%, 150%...) sozinhos. Os widgets simples do
+        tkinter nao multiplicam nada, entao as tabelas fariam a conta na mao -
+        sem isso elas encolheriam em telas ampliadas.
+        """
+        if getattr(self, "_escala", None) is None:
+            try:
+                self._escala = ctk.ScalingTracker.get_widget_scaling(self)
+            except Exception:
+                self._escala = 1.0
+        return round(valor * self._escala)
+
+    def _linha_grade(self, master, colunas, fundo, respiro):
+        linha = tk.Frame(master, bg=fundo)
         linha.pack(fill="x")
+        # A altura vem da grade, nao do rotulo: assim a linha fica do mesmo
+        # tamanho de sempre, mesmo com um texto curto dentro. O piso cobre a
+        # celula mais o respiro de cima e de baixo, que e como o Tk conta.
+        linha.grid_rowconfigure(
+            0, minsize=self.px(self.ALTURA_CELULA) + 2 * self.px(respiro))
         for i, (_titulo, peso, _ancora) in enumerate(colunas):
             linha.grid_columnconfigure(i, weight=peso, uniform="grade")
         return linha
 
+    def _fio(self, master):
+        """O fio fino que separa duas linhas da tabela."""
+        tk.Frame(master, height=1, bg=COLOR_BORDA).pack(fill="x")
+
     def cabecalho_tabela(self, master, colunas):
         """colunas = [(titulo, peso, ancora), ...]. Mesma grade das linhas."""
-        linha = self._linha_grade(master, colunas, COLOR_SUPERFICIE)
+        linha = self._linha_grade(master, colunas, COLOR_SUPERFICIE, 9)
         for i, (titulo, _peso, ancora) in enumerate(colunas):
-            ctk.CTkLabel(linha, text=titulo, font=FONTE_ROTULO,
-                         text_color=COLOR_TEXTO_SUAVE, anchor=ancora).grid(
-                row=0, column=i, sticky="ew", padx=14, pady=9)
-        ctk.CTkFrame(master, height=1, fg_color=COLOR_BORDA).pack(fill="x")
+            tk.Label(linha, text=titulo, font=FONTE_ROTULO, bg=COLOR_SUPERFICIE,
+                     fg=COLOR_TEXTO_SUAVE, anchor=ancora).grid(
+                row=0, column=i, sticky="ew", padx=self.px(14), pady=self.px(9))
+        self._fio(master)
         return linha
 
     def linha_tabela(self, master, colunas, valores, cores=None, destaque=(),
                      quebra=None):
         """Linha de tabela separada por um fio, em vez de blocos coloridos."""
-        linha = self._linha_grade(master, colunas, COLOR_CARD)
+        linha = self._linha_grade(master, colunas, COLOR_CARD, 8)
         for i, (_titulo, _peso, ancora) in enumerate(colunas):
-            ctk.CTkLabel(linha, text=str(valores[i]), anchor=ancora,
-                         font=FONTE_ROTULO if i in destaque else FONTE_CORPO,
-                         text_color=(cores or {}).get(i, COLOR_TEXTO),
-                         wraplength=quebra or 0).grid(
-                row=0, column=i, sticky="ew", padx=14, pady=8)
-        ctk.CTkFrame(master, height=1, fg_color=COLOR_BORDA).pack(fill="x")
+            tk.Label(linha, text=str(valores[i]), anchor=ancora,
+                     font=FONTE_ROTULO if i in destaque else FONTE_CORPO,
+                     bg=COLOR_CARD, fg=(cores or {}).get(i, COLOR_TEXTO),
+                     wraplength=self.px(quebra) if quebra else 0).grid(
+                row=0, column=i, sticky="ew", padx=self.px(14), pady=self.px(8))
+        self._fio(master)
         return linha
 
     def moldura_tabela(self, master):
@@ -2058,13 +2244,21 @@ class AppLogistica(ctk.CTk):
                     self._adicionar_destinatarios(mail, email_to, 1)
                     self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
                     mail.Subject = f"Acompanhamento Preventivo - {t} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
+                    self.anexar_logo(mail)
                     mail.HTMLBody = self.gerar_html_preventivo(t, df_t)
                     mail.Send()
                     self.registrar_historico(t, len(df_t), tipo=contab.TIPO_PREVENTIVO)
+                    self.log(f"✅ Preventivo enviado: {t} ({len(df_t)} notas)")
                     count += 1
                     self.update()
                     time.sleep(5)
-                except: pass
+                # O "except: pass" que estava aqui engolia a falha inteira: o
+                # e-mail nao saia e ninguem ficava sabendo, nem pelo log.
+                except Exception as e:
+                    self.log(f"❌ Erro ao enviar preventivo para {t}: {e}")
+            else:
+                self.log(f"⚠️ Pulei {t}: Sem e-mail cadastrado.")
+        self.log(f"--- FIM do preventivo: {count} enviados. ---")
         messagebox.showinfo("Sucesso", f"{count} e-mails preventivos enviados!")
 
     def acao_disparar_preventivo_individual(self):
@@ -2087,6 +2281,7 @@ class AppLogistica(ctk.CTk):
             self._adicionar_destinatarios(mail, email_to, 1)
             self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
             mail.Subject = f"Acompanhamento Preventivo - {target} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
+            self.anexar_logo(mail)
             mail.HTMLBody = self.gerar_html_preventivo(target, df_t)
             mail.Display()
             self.registrar_historico(target, len(df_t), tipo=contab.TIPO_PREVENTIVO)
@@ -2114,7 +2309,7 @@ class AppLogistica(ctk.CTk):
 
         all_dfs = []
         if self.supabase.is_configured():
-            remotas = self.supabase.carregar_todas_filiais()
+            remotas = self.filiais_do_banco()
             self._atualizar_status_supabase()
             if remotas:
                 for sigla, regs in remotas.items():
@@ -2715,7 +2910,7 @@ class AppLogistica(ctk.CTk):
     def show_cadastro(self):
         self.limpar_main_frame()
         self.lbl_page_title.configure(text="Gest\u00e3o de Contatos")
-        self.sincronizar_contatos_e_historico()
+        self.sincronizar_contatos_e_historico(forcar=False)
 
         # A lista precisa caber "ACCERT TRANSPORTES E LOGISTICA" sem cortar no
         # meio; o resto da largura vai para a area de edicao.
@@ -3524,10 +3719,11 @@ class AppLogistica(ctk.CTk):
     def show_contabilizacao(self):
         self.limpar_main_frame()
         self.lbl_page_title.configure(text="Contabilização de Envios")
-        self.sincronizar_contatos_e_historico()
+        self.sincronizar_contatos_e_historico(forcar=False)
         self._render_contabilizacao()
 
     def _recarregar_contabilizacao(self):
+        # Botao "Atualizar do banco": aqui o usuario pediu dado novo, sempre vai.
         self.sincronizar_contatos_e_historico()
         self._render_contabilizacao()
 
@@ -3649,20 +3845,33 @@ class AppLogistica(ctk.CTk):
                          font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE).pack(
                 expand=True, pady=50)
             return
-        fig = Figure(figsize=(4.6, 2.7), dpi=90, facecolor=COLOR_CARD)
-        ax = fig.add_subplot(111)
-        ax.set_facecolor(COLOR_CARD)
-        barras = ax.bar(rotulos, valores, color=cor, width=0.55)
-        self.estilo_eixo(ax, titulo, n_barras=len(rotulos))
-        ax.tick_params(labelsize=7)
-        fig.subplots_adjust(left=0.14, right=0.97, top=0.85, bottom=0.22)
-        for barra, valor in zip(barras, valores):
-            if valor:
-                ax.text(barra.get_x() + barra.get_width() / 2, barra.get_height(),
-                        contab.numero(valor), ha="center", va="bottom",
-                        fontsize=7, fontweight="bold")
-        FigureCanvasTkAgg(fig, master=cartao).get_tk_widget().pack(
-            fill="both", expand=True, padx=5, pady=5)
+
+        def desenhar():
+            # O cartao pode ter sumido se o usuario trocou de tela antes do
+            # desenho sair; ai nao ha mais onde desenhar.
+            if not cartao.winfo_exists():
+                return
+            fig = Figure(figsize=(4.6, 2.7), dpi=90, facecolor=COLOR_CARD)
+            ax = fig.add_subplot(111)
+            ax.set_facecolor(COLOR_CARD)
+            barras = ax.bar(rotulos, valores, color=cor, width=0.55)
+            self.estilo_eixo(ax, titulo, n_barras=len(rotulos))
+            ax.tick_params(labelsize=7)
+            fig.subplots_adjust(left=0.14, right=0.97, top=0.85, bottom=0.22)
+            for barra, valor in zip(barras, valores):
+                if valor:
+                    ax.text(barra.get_x() + barra.get_width() / 2,
+                            barra.get_height(), contab.numero(valor),
+                            ha="center", va="bottom", fontsize=7,
+                            fontweight="bold")
+            FigureCanvasTkAgg(fig, master=cartao).get_tk_widget().pack(
+                fill="both", expand=True, padx=5, pady=5)
+
+        # O cartao ja esta na grade, no lugar certo e do tamanho certo; so o
+        # desenho de dentro fica para quando a tela terminar de aparecer. Sao
+        # quatro graficos de quase um segundo cada: feitos aqui mesmo, a janela
+        # congela durante a troca de tela. O resultado final e identico.
+        self.after_idle(desenhar)
 
     def _graficos_envios(self, master, resumo):
         grade = ctk.CTkFrame(master, fg_color="transparent")
@@ -4106,32 +4315,49 @@ class AppLogistica(ctk.CTk):
             df_copy = df_copy.sort_values(by='QUANTIDADE DIAS PENDENTE', ascending=False)
             
         tabela_html = df_copy[colunas_exibir].to_html(index=False)
-        
-        html = f"""
-        <html><head><style>body{{font-family:'Segoe UI',Arial,sans-serif;color:#333;background-color:#f9f9f9;padding:20px;}} .container{{max-width:800px;margin:0 auto;background-color:#fff;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,0.1);overflow:hidden;}} .header{{background-color:{COLOR_SIDEBAR};padding:20px;text-align:center;}} .content{{padding:15px;}} .footer{{background-color:#f1f1f1;padding:15px;text-align:center;font-size:12px;color:#777;border-top:1px solid #ddd;}} table{{border-collapse:collapse;width:100%;margin-top:10px;}}th{{background-color:{COLOR_SIDEBAR};color:white;padding:2px 4px;font-size:11px;text-align:center;}}td{{border:1px solid #eee;padding:2px 4px;font-size:11px;text-align:center;}}tr:nth-child(even){{background-color:#f8f9fa;}} h2{{color:{COLOR_SIDEBAR};margin-top:0;margin-bottom:10px;}} p{{margin:4px 0;font-size:12px;}}</style></head>
-        <body>
-            <div class="container">
-                <div class="header">
-                    <img src="cid:logo_fotus" alt="FOTUS Distribuidora Solar" height="45">
-                </div>
-                <div class="content">
-                    <h2>Solicitação de Arquivos XML (CTEs)</h2>
-                    <p>Olá, equipe <b>{transportadora}</b>,</p>
-                    <p>Gostaríamos de solicitar o envio dos arquivos <b>XML referentes aos CTEs</b> das notas relacionadas abaixo.</p>
-                    <p>Por gentileza, pedimos a padronização e envio dos arquivos diretamente para o nosso e-mail do EDI: <b><a href="mailto:{self.entry_email_edi.get()}">{self.entry_email_edi.get()}</a></b> para que os mesmos sejam devidamente parametrizados em nosso sistema.</p>
-                    {tabela_html}
-                </div>
-                <div class="footer">
-                    <b>Logística FOTUS - {self.filial_xml}</b><br>
-                    Auditoria de Controle e Tracking
-                </div>
-            </div>
-        </body></html>
+        edi = str(self.entry_email_edi.get() or "").strip()
+
+        # Sem o endereco do EDI a frase saia truncada - "para o nosso e-mail
+        # do EDI: para que os mesmos sejam..." - e o transportador ficava sem
+        # saber para onde mandar o XML. O disparo ja barra esse caso; aqui o
+        # texto ainda assim se sustenta sozinho.
+        if edi:
+            destino = ("diretamente para o nosso e-mail do EDI: "
+                       f"<b><a href=\"mailto:{edi}\">{edi}</a></b>")
+        else:
+            destino = "em resposta a este e-mail"
+
+        return self.montar_email_transportadora(
+            "Solicitação de Arquivos XML (CTEs)",
+            [
+                f"Olá, equipe <b>{transportadora}</b>,",
+                "Gostaríamos de solicitar o envio dos arquivos "
+                "<b>XML referentes aos CTEs</b> das notas relacionadas abaixo.",
+                "Por gentileza, pedimos a padronização e envio dos arquivos "
+                f"{destino} para que os mesmos sejam devidamente "
+                "parametrizados em nosso sistema.",
+            ],
+            tabela_html, self.filial_xml, AREA_XML)
+
+    def _edi_preenchido(self):
+        """Barra o disparo de XML sem o endereco do EDI.
+
+        E o unico dado que o e-mail precisa e que nao vem da planilha: sem
+        ele o transportador recebe o pedido sem saber para onde responder.
         """
-        return html
+        if str(self.entry_email_edi.get() or "").strip():
+            return True
+        messagebox.showwarning(
+            "Falta o e-mail do EDI",
+            "Preencha o e-mail do EDI antes de disparar.\n\n"
+            "É o endereço para onde o transportador deve mandar os XMLs; "
+            "sem ele o pedido sai sem destino.")
+        self.log("⛔ Disparo de XML cancelado: e-mail do EDI em branco.")
+        return False
 
     def acao_disparar_xml(self):
         if self.df_xml is None: return
+        if not self._edi_preenchido(): return
         df = self.df_xml
         
         resp = messagebox.askyesno("Confirmar Disparo em Lote", f"Deseja disparar para TODAS as {len(df['Transportador'].unique())} transportadoras?")
@@ -4158,10 +4384,7 @@ class AppLogistica(ctk.CTk):
                     self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
                 mail.Subject = f"Pendência de Arquivo XML (CTE) - {t} ({self.filial_xml}) - {datetime.now().strftime('%d/%m/%Y')}"
                 
-                logo_path = resource_path("logo_fotus_branca.png")
-                if os.path.exists(logo_path):
-                    attachment = mail.Attachments.Add(logo_path)
-                    attachment.PropertyAccessor.SetProperty("http://schemas.microsoft.com/mapi/proptag/0x3712001F", "logo_fotus")
+                self.anexar_logo(mail)
                     
                 mail.HTMLBody = corpo
                 mail.Send()
@@ -4178,6 +4401,7 @@ class AppLogistica(ctk.CTk):
     def acao_disparar_individual_xml(self):
         target = self.opt_transp_individual_xml.get()
         if not target or target == "Carregue a planilha...": return
+        if not self._edi_preenchido(): return
         df = self.df_xml
         df_target = df[df['Transportador'] == target]
         if df_target.empty: return
@@ -4206,10 +4430,7 @@ class AppLogistica(ctk.CTk):
             if email_cc: self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
             mail.Subject = f"Pendência de Arquivo XML (CTE) - {target} ({self.filial_xml}) - {datetime.now().strftime('%d/%m/%Y')}"
             
-            logo_path = resource_path("logo_fotus_branca.png")
-            if os.path.exists(logo_path):
-                attachment = mail.Attachments.Add(logo_path)
-                attachment.PropertyAccessor.SetProperty("http://schemas.microsoft.com/mapi/proptag/0x3712001F", "logo_fotus")
+            self.anexar_logo(mail)
                 
             mail.HTMLBody = corpo
             mail.Display()

@@ -1218,6 +1218,69 @@ checar("e avisa quantas estao sem e-mail",
        "sem e-mail cadastrado" in _render, True)
 
 
+print("troca de tela sem travar")
+# A validade vale SO para abrir tela. Se um disparo passasse a ler cache, a
+# trava que impede cobrar a mesma transportadora duas vezes no mesmo dia
+# poderia deixar duas maquinas dispararem em duplicidade.
+_assinatura = "def sincronizar_contatos_e_historico(self, forcar=True)"
+checar("a sincronizacao vai ao banco por padrao", _assinatura in _fonte_app, True)
+_sinc2 = _fonte_app[_fonte_app.index(_assinatura):]
+_sinc2 = _sinc2[:_sinc2.index("def sincronizar_com_supabase")]
+checar("e pula a ida se foi ha pouco",
+       "not forcar and agora - getattr(self, \"_sinc_em\", 0.0) < self.VALIDADE_SINC" in _sinc2,
+       True)
+checar("marcando a hora mesmo quando deu errado",
+       "self._sinc_em = time.time()" in _sinc2, True)
+
+_relaxados = _fonte_app.count("self.sincronizar_contatos_e_historico(forcar=False)")
+checar("so duas telas aceitam o cache", _relaxados, 2)
+for _tela in ("def show_cadastro", "def show_contabilizacao"):
+    _t = _fonte_app[_fonte_app.index(_tela):][:400]
+    checar(f"{_tela[4:]} abre sem esperar a rede",
+           "sincronizar_contatos_e_historico(forcar=False)" in _t, True)
+
+# Todo caminho que manda e-mail precisa do historico de verdade.
+for _acao in ("def acao_disparar(", "def acao_disparar_individual(",
+              "def acao_disparar_preventivo_geral(", "def acao_disparar_xml(",
+              "def acao_disparar_individual_xml(", "def enviar_email_interno(",
+              "def _recarregar_contabilizacao("):
+    _t = _fonte_app[_fonte_app.index(_acao):][:900]
+    checar(f"{_acao[4:-1]} continua indo ao banco",
+           "sincronizar_contatos_e_historico(forcar=False)" in _t, False)
+
+# Uma celula de tabela e texto chapado: tres widgets viravam um.
+_grade = _fonte_app[_fonte_app.index("def _linha_grade"):]
+_grade = _grade[:_grade.index("def moldura_tabela")]
+checar("as celulas da tabela sao widgets simples",
+       _grade.count("ctk.CTkLabel"), 0)
+checar("e as molduras das linhas tambem", _grade.count("ctk.CTkFrame"), 0)
+checar("a altura da linha vem da grade, nao do texto",
+       "grid_rowconfigure(" in _grade, True)
+# Sem a conta da ampliacao, a tabela encolhe numa tela a 125% ou 150%.
+checar("o espacamento acompanha a ampliacao do Windows",
+       _grade.count("self.px("), 7)
+checar("e nenhuma medida ficou crua",
+       [m for m in ("padx=14", "pady=8", "pady=9") if m in _grade], [])
+
+_px = _fonte_app[_fonte_app.index("    def px(self, valor)"):]
+_px = _px[:_px.index("def _linha_grade")]
+checar("a ampliacao vem do proprio CustomTkinter",
+       "ScalingTracker.get_widget_scaling" in _px, True)
+checar("e nao quebra se ele nao souber responder", "except Exception" in _px, True)
+
+# Os quatro graficos custam ~0,7s cada: feitos na hora, a janela congela.
+_graf = _fonte_app[_fonte_app.index("def _grafico_envios(self"):]
+_graf = _graf[:_graf.index("def _graficos_envios")]
+checar("o grafico e desenhado depois da tela aparecer",
+       "self.after_idle(desenhar)" in _graf, True)
+checar("e desiste se o cartao ja sumiu", "cartao.winfo_exists()" in _graf, True)
+
+# Regravar 9 MB identicos numa pasta sincronizada custava segundos.
+_salvar_json = _fonte_app[_fonte_app.index("def salvar_json"):]
+_salvar_json = _salvar_json[:_salvar_json.index("def _backup_seguranca")]
+checar("nao regrava o JSON que nao mudou", "return False" in _salvar_json, True)
+
+
 print()
 if _falhas:
     print(f"{len(_falhas)} FALHA(S): " + "; ".join(_falhas))

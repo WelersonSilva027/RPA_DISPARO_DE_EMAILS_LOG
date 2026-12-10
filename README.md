@@ -404,3 +404,63 @@ cadastrado à mão. O casamento de nomes é conservador porque o sistema de carg
 escreve a razão social completa onde a planilha usa o nome curto; o que fica
 ambíguo não é alterado, apenas listado em `relatorio_importacao_contatos.txt`
 para conferência.
+
+### Troca de tela: por que travava
+
+A janela congelava de 5 a 13 segundos ao trocar de tela. Medindo tela a tela,
+eram quatro causas, nenhuma delas "o app é pesado":
+
+| Causa | Onde doía | O que mudou |
+| --- | --- | --- |
+| Regravar 9 MB de JSON idêntico numa pasta sincronizada | Análise de Filiais | `salvar_json` compara antes e não grava se não mudou |
+| Rebaixar todas as filiais do banco a cada abertura | Análise de Filiais | `filiais_do_banco` guarda por `VALIDADE_FILIAIS` segundos |
+| Sincronizar o Supabase ao abrir a tela | Contatos, Contabilização | `sincronizar_contatos_e_historico(forcar=False)` respeita `VALIDADE_SINC` |
+| Tabela de 80 linhas feita de `CTkLabel` | Contabilização, Entregas, Auditoria | as células viraram `tk.Label` |
+
+O ganho medido, melhor tempo de cada tela, uma volta pelas onze telas:
+
+| | 35.8 | 35.9 |
+| --- | --- | --- |
+| Análise de Filiais | 12,72s | 1,51s |
+| Gestão de Contatos | 5,78s | 3,32s |
+| Contabilização | 5,01s | 2,17s |
+| **volta inteira** | **25,6s** | **11,8s** |
+
+#### Por que `tk.Label` e não `CTkLabel` nas tabelas
+
+Um `CTkLabel` é, por dentro, três widgets do tkinter: moldura, tela de desenho
+e rótulo. Uma tabela de 80 linhas × 7 colunas vira quase dois mil widgets, que
+o Windows leva segundos para criar e mais ainda para destruir — e destruir é o
+custo que aparece na troca de tela seguinte. A Contabilização caiu de 2319 para
+975 widgets, e sair dela de 5,17s para 2,45s.
+
+A troca é segura **porque esta tela não usa nada do CustomTkinter numa célula
+de texto**: o tema está fixo em claro, as cores são hexadecimais fixas e as
+fontes são tuplas comuns. O que o CustomTkinter fazia sozinho e precisou ser
+feito à mão é a ampliação do Windows (125%, 150%): é o que `App.px()` resolve.
+Sem ela as tabelas encolheriam em telas ampliadas. A altura da linha é imposta
+pela grade (`ALTURA_CELULA`), não pelo texto, para a tabela não ficar mais
+apertada do que sempre foi — conferido pixel a pixel contra a versão anterior.
+
+#### O que continua indo ao banco sempre
+
+A validade de `VALIDADE_SINC` vale **só para abrir tela**. Todo caminho que
+precisa do dado quentinho chama `sincronizar_contatos_e_historico()` sem
+parâmetro e continua baixando tudo: os cinco disparos (cobrança em lote e
+individual, preventivo em lote e individual, XML), o relatório interno de
+auditoria, o botão "Atualizar do banco" da Contabilização, o cadastro de uma
+transportadora nova e a tela de configuração do Supabase. Isso importa porque
+a trava que impede cobrar a mesma transportadora duas vezes no mesmo dia lê o
+histórico compartilhado: se ele viesse de um cache, duas máquinas poderiam
+disparar em duplicidade.
+
+Quando a rede está fora do ar, a hora da tentativa é marcada do mesmo jeito.
+Sem isso cada troca de tela esperaria o tempo limite de novo.
+
+#### Gráficos da Contabilização
+
+Os quatro gráficos custam cerca de 0,7s cada. Eles são desenhados em
+`after_idle`, depois que a tela já apareceu: o cartão entra na grade no lugar e
+no tamanho certos, e só o desenho de dentro fica para o instante seguinte. O
+resultado final é idêntico; o que sai é o congelamento. Se o usuário trocar de
+tela antes do desenho sair, `winfo_exists()` cancela o trabalho.
