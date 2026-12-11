@@ -193,3 +193,49 @@ def dias_disponiveis(linhas, hoje=None, dias=JANELA_PADRAO, ja_cobrados=()):
     for linha in selecionadas:
         contagem[linha["entrega"]] = contagem.get(linha["entrega"], 0) + 1
     return sorted(contagem.items(), reverse=True)
+
+
+def normalizar_destino(texto):
+    """Chave estavel de um destino de e-mail.
+
+    "A@x.com; b@x.com" e "b@x.com;A@X.com" sao o mesmo destino e precisam virar
+    a mesma chave. Sem isso a mesma equipe receberia dois e-mails, um por
+    unidade, so porque o cadastro escreveu os enderecos em outra ordem.
+    """
+    enderecos = {e.strip().lower()
+                 for e in str(texto or "").replace(",", ";").replace("\n", ";").split(";")
+                 if e.strip()}
+    return ";".join(sorted(enderecos))
+
+
+def dividir_por_destino(linhas, destino_de_unidade):
+    """Um envio por destinatario distinto: [{destino, unidades, linhas}].
+
+    Uma transportadora que entregou por duas unidades pode ter uma equipe
+    diferente em cada uma - a Braspress atende o PA com um time e as demais
+    filiais com outro. Resolver o contato so pela primeira unidade do grupo
+    deixava a outra equipe sem receber nada, embora o contato dela estivesse
+    cadastrado, e ainda assim marcava os CT-e dela como ja cobrados.
+
+    Unidades cujo destino resolve igual voltam juntas num envio so: com
+    cadastro global a transportadora continua recebendo um unico e-mail com
+    todos os CT-e. O lote sem destino volta tambem, com `destino` vazio, para
+    quem chama avisar e nao marcar esses documentos como cobrados.
+    """
+    lotes = {}
+    for linha in linhas:
+        unidade = str(linha.get("unidade") or "").strip() or SEM_UNIDADE
+        bruto = destino_de_unidade(unidade)
+        chave_destino = normalizar_destino(bruto)
+        lote = lotes.get(chave_destino)
+        if lote is None:
+            lote = {"destino": str(bruto or "").strip(),
+                    "unidades": [], "linhas": []}
+            lotes[chave_destino] = lote
+        if unidade not in lote["unidades"]:
+            lote["unidades"].append(unidade)
+        lote["linhas"].append(linha)
+    # Quem tem destino sai primeiro; a ordem entre eles e a da unidade, para o
+    # disparo ser sempre o mesmo com a mesma planilha.
+    return sorted(lotes.values(),
+                  key=lambda l: (not l["destino"], l["unidades"][0]))

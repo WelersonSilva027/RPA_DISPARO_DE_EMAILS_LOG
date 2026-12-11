@@ -120,6 +120,54 @@ separado das outras cobranças.
 
 A transportadora responde ao próprio e-mail com os comprovantes em anexo.
 
+#### Um e-mail por destinatário, não por transportadora
+
+A mesma transportadora pode atender mais de uma unidade, e várias têm **equipe
+própria por filial** — a Braspress responde pelo PA com um time e pelas demais
+com outro. A cobrança respeita isso: cada equipe recebe um e-mail **só com os
+CT-e da unidade dela**.
+
+Quando o contato é o mesmo para todas as unidades — o caso do cadastro global —
+sai **um e-mail só**, com todos os documentos juntos. A divisão é por
+destinatário real, não por filial: ninguém recebe duas mensagens iguais porque
+o cadastro repete o endereço.
+
+A coluna **Contato** do passo 3 reflete isso:
+
+| O que aparece | O que significa |
+|---|---|
+| `ok` | todas as unidades têm contato, e sai um e-mail |
+| `ok · 2 e-mails` | duas equipes diferentes, uma mensagem para cada |
+| `3 CT-e sem e-mail (PA - Pará)` | parte das unidades está sem contato |
+| `sem e-mail` | nenhuma unidade tem contato; nada sai |
+
+Os documentos de uma unidade sem contato **continuam pendentes**: não são
+marcados como cobrados, e voltam na próxima leva assim que o contato existir.
+O log diz quantos são e de qual unidade.
+
+> Até a versão 36.2 o destinatário saía da **primeira** unidade da lista, e a
+> lista dependia da ordem das linhas da planilha. A equipe das outras filiais
+> não recebia nada, mesmo cadastrada — e os CT-e dela eram marcados como
+> cobrados assim mesmo, somindo para sempre. Era o que fazia a cobrança
+> "falhar às vezes". Corrigido na 36.3.
+
+#### Quem usa ROUTECH (passo 3)
+
+Parte dos parceiros anexa o canhoto no **ROUTECH**, o sistema de entregas da
+Fotus. Para esses, cobrar por e-mail é pedir de novo um documento que a empresa
+já tem.
+
+A tabela do passo 3 tem a coluna **ROUTECH**, uma caixa por transportadora.
+Quem está marcado **fica de fora do disparo** — some da lista, e um aviso
+embaixo da tabela diz quem ficou de fora e quantos CT-e.
+
+A chave **"Cobrar também de quem usa ROUTECH"**, acima da tabela, traz todos de
+volta. Ela começa desligada porque a rotina é não cobrar; ligá-la é para a
+exceção — o canhoto que não subiu no sistema e precisa ser pedido assim mesmo.
+
+A marca é independente da do SSW: uma transportadora pode usar os dois, um só
+ou nenhum. Como a do SSW, fica no banco e vale para todas as máquinas.
+
 #### Parametrização SSW (passo 4)
 
 Transportadora que usa o sistema **SSW** pode parametrizá-lo para o comprovante
@@ -560,6 +608,34 @@ falha do Outlook esconder a cobrança para sempre, porque a leva seguinte
 pularia documentos que nunca foram pedidos. O preço dessa ordem é o inverso: se
 o Outlook enviar e a gravação falhar, o canhoto é pedido de novo — o que
 incomoda, mas não perde nada.
+
+**E só é marcado o que realmente saiu.** `dividir_por_destino` separa as linhas
+de um grupo por destinatário resolvido, e cada lote é enviado e marcado por
+conta própria. A unidade sem contato volta num lote de destino vazio, que não
+gera e-mail nem registro: esses documentos seguem pendentes. Essa era a falha
+grave da 36.2 — um único `unidades[0]` decidia o destinatário do grupo inteiro,
+e os CT-e das demais unidades eram marcados como cobrados sem nunca terem sido
+pedidos a ninguém.
+
+O agrupamento é pelo **conjunto de endereços**, não pelo texto do cadastro:
+`"a@x; b@x"` e `"B@X;a@x"` são o mesmo destino e rendem um e-mail só. Sem isso,
+caprichos de digitação do cadastro multiplicariam a mensagem.
+
+### SSW e ROUTECH: duas marcas, uma tabela
+
+As duas vivem em `config_app`, com as chaves `ssw_transp:<nome normalizado>` e
+`routech_transp:<nome normalizado>`. Não precisaram de tabela nova: `config_app`
+já é chave/valor. São independentes de propósito — uma transportadora pode usar
+os dois sistemas, um só ou nenhum, e as perguntas que elas respondem são
+diferentes:
+
+| Marca | O que decide |
+|---|---|
+| SSW | se o e-mail leva as instruções de parametrização, e se o time do SSW entra em cópia |
+| ROUTECH | se a transportadora entra no disparo |
+
+Desligar uma marca grava `""`, não apaga a linha: `config_app` também não aceita
+DELETE.
 
 A tabela `comprovantes_solicitados` não aceita DELETE, como as demais: apagar
 um registro faria o canhoto já cobrado voltar para a próxima leva. A consulta

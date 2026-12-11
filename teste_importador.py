@@ -1356,7 +1356,16 @@ checar("e o disparo entra na contabilizacao",
        "contab.TIPO_COMPROVANTE" in _envio, True)
 checar("a copia evita quem ja esta no para", "evitar=email_to" in _envio, True)
 checar("transportadora sem e-mail e avisada, nao silenciada",
-       "Sem e-mail cadastrado" in _envio, True)
+       "sem e-mail cadastrado" in _envio.lower(), True)
+
+# O bug: a mesma transportadora entregando por duas unidades tinha o contato
+# resolvido so pela PRIMEIRA unidade do grupo. A equipe da outra filial, mesmo
+# cadastrada, nao recebia nada - e os CT-e dela eram marcados como cobrados.
+checar("o destinatario sai de todas as unidades, nao so da primeira",
+       "dividir_por_destino" in _envio, True)
+checar("e a unidade sem contato nao e marcada como cobrada",
+       _envio.index('if not lote["destino"]:') < _envio.index("_enviar_lote_comprovante"),
+       True)
 
 # O que vem da planilha e escapado: um nome com & quebraria a tabela.
 _html = _tela[_tela.index("def gerar_html_comprovante"):]
@@ -1458,7 +1467,7 @@ checar("e avisa quando so deu para salvar aqui",
 print("comprovante: quem usa SSW")
 # O time do SSW nao tem o que tratar com quem nao usa SSW, e instrucao de um
 # sistema que a transportadora nao tem e so ruido no e-mail.
-_marca = _fonte_app[_fonte_app.index("def usa_ssw"):]
+_marca = _fonte_app[_fonte_app.index("def _marca_ligada"):]
 _marca = _marca[:_marca.index("def _status_ssw")]
 checar("a marca e por transportadora, pelo nome normalizado",
        "chave_ssw_transportadora(transportadora)" in _marca, True)
@@ -1490,6 +1499,92 @@ _lt = _fonte_app[_fonte_app.index("def linha_tabela"):]
 _lt = _lt[:_lt.index("def moldura_tabela")]
 checar("a tabela aceita um widget numa coluna", "widgets" in _lt, True)
 checar("e as outras colunas seguem texto simples", "tk.Label(linha" in _lt, True)
+
+
+print("comprovante: um e-mail por destinatario")
+# O defeito relatado: "nao copia todos da unidade que importamos e que ja
+# possui o contato salvo". A transportadora que entrega por duas filiais caia
+# num grupo so, e o contato saia da PRIMEIRA unidade da lista - que depende da
+# ordem das linhas da planilha. Dai parecer intermitente.
+_ontem = _date.today() - _td(days=1)
+_ls = [{"transportadora": "BRASPRESS", "ctrc": "1001", "entrega": _ontem,
+        "classe": "Entregue", "unidade": "PA - Para"},
+       {"transportadora": "BRASPRESS", "ctrc": "1002", "entrega": _ontem,
+        "classe": "Entregue", "unidade": "SP - Sao Paulo"},
+       {"transportadora": "BRASPRESS", "ctrc": "1003", "entrega": _ontem,
+        "classe": "Entregue", "unidade": "SP - Sao Paulo"}]
+_sel, _ = _cp.selecionar(_ls, dias=15)
+
+_cad = {"PA - Para": "pa@exemplo.invalido", "SP - Sao Paulo": "sp@exemplo.invalido"}
+_lotes = _cp.dividir_por_destino(_sel, lambda u: _cad.get(u, ""))
+checar("equipe propria por unidade rende um e-mail para cada", len(_lotes), 2)
+checar("e cada uma recebe so os CT-e da sua filial",
+       sorted(len(l["linhas"]) for l in _lotes), [1, 2])
+checar("nenhum documento se perde no caminho",
+       sum(len(l["linhas"]) for l in _lotes), 3)
+
+# Cadastro global: um contato para todas. Dividir aqui mandaria tres e-mails
+# para o mesmo endereco - pior do que o defeito que estamos corrigindo.
+_um = _cp.dividir_por_destino(_sel, lambda u: "central@exemplo.invalido")
+checar("contato unico continua sendo um e-mail so", len(_um), 1)
+checar("com os documentos das duas unidades juntos", len(_um[0]["linhas"]), 3)
+checar("e as duas unidades aparecem na lista", len(_um[0]["unidades"]), 2)
+
+# Mesma equipe escrita noutra ordem ou noutra caixa e a mesma equipe.
+_mesma = _cp.dividir_por_destino(
+    _sel, lambda u: "a@x.invalido;b@x.invalido" if u.startswith("PA")
+    else "B@X.invalido; a@x.invalido")
+checar("ordem e caixa dos enderecos nao duplicam o e-mail", len(_mesma), 1)
+
+# Unidade sem contato nao pode ser marcada como cobrada: era a perda silenciosa.
+_falta = _cp.dividir_por_destino(
+    _sel, lambda u: "" if u.startswith("SP") else "pa@exemplo.invalido")
+_sem = [l for l in _falta if not l["destino"]]
+checar("a unidade sem contato volta num lote a parte", len(_sem), 1)
+checar("com os documentos que nao foram pedidos a ninguem",
+       len(_sem[0]["linhas"]), 2)
+checar("e o lote que tem destino vem primeiro", bool(_falta[0]["destino"]), True)
+
+# Ninguem cadastrado: nada sai, e nada e marcado.
+_nada = _cp.dividir_por_destino(_sel, lambda u: "")
+checar("sem contato nenhum, nada tem destino",
+       [l["destino"] for l in _nada], [""])
+
+
+print("comprovante: quem usa ROUTECH")
+# Quem anexa o canhoto no ROUTECH ja entregou o documento: cobrar por e-mail e
+# pedir de novo o que a Fotus ja tem.
+_rt = _fonte_app[_fonte_app.index("def usa_routech"):]
+_rt = _rt[:_rt.index("def emails_time_ssw")]
+checar("a marca do ROUTECH e separada da do SSW",
+       "chave_routech_transportadora(transportadora)" in _rt, True)
+checar("e tambem vai para o banco", "_gravar_marca" in _rt, True)
+_chave_rt = _fonte_app[_fonte_app.index("def chave_routech_transportadora"):][:200]
+checar("grafia diferente da a mesma marca", "normalizar_nome" in _chave_rt, True)
+checar("as duas marcas nao se misturam na config_app",
+       "routech_transp:" in _fonte_app and "ssw_transp:" in _fonte_app, True)
+
+_grp = _fonte_app[_fonte_app.index("def _grupos_comprovantes"):]
+_grp = _grp[:_grp.index("def _var_ligada")]
+checar("quem usa ROUTECH fica de fora do disparo",
+       "self.usa_routech(nome)" in _grp, True)
+checar("mas da para cobrar assim mesmo pelo interruptor",
+       "var_incluir_routech" in _grp, True)
+checar("e a tela diz quem ficou de fora",
+       "_ocultos_routech" in _grp and "_ocultos_routech" in _fonte_app[
+           _fonte_app.index("def atualizar_previa_comprovantes"):], True)
+
+# O interruptor comeca desligado: a rotina e nao cobrar de quem usa ROUTECH.
+_tela_rt = _fonte_app[_fonte_app.index("var_incluir_routech = ctk.BooleanVar"):][:80]
+checar("o interruptor comeca desligado", "value=False" in _tela_rt, True)
+
+# A coluna Contato olhava so a primeira unidade e dizia "ok" com a outra
+# filial sem e-mail cadastrado.
+_sit = _fonte_app[_fonte_app.index("def _situacao_contato"):]
+_sit = _sit[:_sit.index("def _janela_escolhida")
+            if "def _janela_escolhida" in _sit else 2000]
+checar("a previa confere o contato de todas as unidades",
+       "dividir_por_destino" in _sit, True)
 
 
 print()

@@ -215,7 +215,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "36.2"
+VERSAO_APP = "36.3"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -274,9 +274,19 @@ SSW_TIME = "ssw_time"
 # usa, para "BRASPRESS" e "Braspress " serem a mesma marca.
 PREFIXO_SSW_TRANSP = "ssw_transp:"
 
+# Quais transportadoras usam o ROUTECH, o nosso sistema de entregas. Elas ja
+# anexam o canhoto por la, entao cobrar por e-mail e pedir de novo o que a
+# empresa ja tem: ficam de fora do disparo por padrao. A marca e separada da
+# do SSW de proposito - uma transportadora pode usar os dois, um so ou nenhum.
+PREFIXO_ROUTECH_TRANSP = "routech_transp:"
+
 
 def chave_ssw_transportadora(nome):
     return PREFIXO_SSW_TRANSP + imp_transp.normalizar_nome(str(nome or ""))
+
+
+def chave_routech_transportadora(nome):
+    return PREFIXO_ROUTECH_TRANSP + imp_transp.normalizar_nome(str(nome or ""))
 
 # Imagem embutida no cabecalho. O HTML aponta para "cid:logo_fotus"; sem o
 # anexo correspondente o transportador recebe um quadrado quebrado no topo.
@@ -3886,11 +3896,26 @@ class AppLogistica(ctk.CTk):
         self.quadro_dias_comprov.pack(fill="x")
 
         # --- 3. previa ---
-        c3 = self.cartao(passos, 3, "Conferir o que será cobrado")
+        c3 = self.cartao(passos, 3, "Conferir o que será cobrado",
+                         "Marque quem usa SSW para receber as instruções de "
+                         "parametrização, e quem usa ROUTECH para ficar de fora "
+                         "da cobrança — esses já anexam o canhoto por lá.")
         self.lbl_resumo_comprov = ctk.CTkLabel(
             c3, text="Carregue a planilha para ver.", font=FONTE_CORPO,
             text_color=COLOR_TEXTO_SUAVE, anchor="w")
         self.lbl_resumo_comprov.pack(fill="x", pady=(0, 8))
+
+        # Quem usa ROUTECH sai do disparo por padrao. O interruptor existe
+        # para o caso de o canhoto nao ter subido no sistema e ser preciso
+        # cobrar assim mesmo - e excecao, nao rotina, por isso comeca desligado.
+        linha_rt = ctk.CTkFrame(c3, fg_color="transparent")
+        linha_rt.pack(fill="x", pady=(0, 8))
+        self.var_incluir_routech = ctk.BooleanVar(value=False)
+        ctk.CTkSwitch(linha_rt, text="Cobrar também de quem usa ROUTECH",
+                      variable=self.var_incluir_routech, font=FONTE_CORPO,
+                      text_color=COLOR_TEXTO, progress_color=COLOR_SIDEBAR,
+                      onvalue=True, offvalue=False,
+                      command=self.atualizar_previa_comprovantes).pack(side="left")
         self.quadro_previa_comprov = ctk.CTkFrame(c3, fg_color="transparent")
         self.quadro_previa_comprov.pack(fill="x")
 
@@ -3945,7 +3970,9 @@ class AppLogistica(ctk.CTk):
 
         # --- 5. disparo ---
         c4 = self.cartao(passos, 5, "Solicitar os comprovantes",
-                         "Um e-mail por transportadora, com os documentos dela.")
+                         "Um e-mail por destinatário: quando a transportadora "
+                         "tem equipe própria por unidade, cada uma recebe os "
+                         "CT-e da sua filial.")
         self.btn_comprov_lote = ctk.CTkButton(
             c4, text="📝  Solicitar de todas as transportadoras",
             font=("Segoe UI Semibold", 14), height=44,
@@ -4030,7 +4057,33 @@ class AppLogistica(ctk.CTk):
             linhas, dias=self._janela_escolhida(),
             ja_cobrados=comp.chaves_cobradas(self.comprovantes_solicitados),
             datas=self._dias_marcados())
-        return comp.agrupar(selecionadas)
+        grupos = comp.agrupar(selecionadas)
+
+        # Quem usa ROUTECH ja anexa o canhoto no sistema: cobrar por e-mail e
+        # pedir de novo o que a Fotus ja tem. Fica de fora, a nao ser que o
+        # interruptor do passo 3 mande cobrar assim mesmo.
+        self._ocultos_routech = []
+        if not self._var_ligada("var_incluir_routech"):
+            mantidos = {}
+            for nome, ls in grupos.items():
+                if self.usa_routech(nome):
+                    self._ocultos_routech.append((nome, len(ls)))
+                else:
+                    mantidos[nome] = ls
+            grupos = mantidos
+        return grupos
+
+    def _var_ligada(self, atributo):
+        """True se a variavel de tela existe e esta marcada.
+
+        A tela pode nao estar montada: o disparo e a lista de dias consultam
+        isto antes de o cartao 3 existir.
+        """
+        var = getattr(self, atributo, None)
+        try:
+            return bool(var.get()) if var is not None else False
+        except Exception:
+            return False
 
     def atualizar_previa_comprovantes(self, _valor=None):
         if not hasattr(self, "quadro_previa_comprov") or \
@@ -4084,25 +4137,28 @@ class AppLogistica(ctk.CTk):
 
         quadro = self.moldura_tabela(self.quadro_previa_comprov)
         colunas = (("Transportadora", 4, "w"), ("Comprovantes", 2, "e"),
-                   ("Unidades", 3, "w"), ("Contato", 2, "w"), ("Usa SSW", 1, "w"))
+                   ("Unidades", 3, "w"), ("Contato", 3, "w"),
+                   ("SSW", 1, "w"), ("ROUTECH", 1, "w"))
         self.cabecalho_tabela(quadro, colunas)
-        self.marcas_ssw = {}
+        self.marcas_ssw, self.marcas_routech = {}, {}
         for nome, qtd in resumo["por_transportadora"][:self.LIMITE_PREVIA_COMPROV]:
             unidades = comp.unidades_do_grupo(grupos[nome])
-            tem = bool(self.emails_da_transportadora(nome, unidades[0] if unidades else ""))
-            var = ctk.BooleanVar(value=self.usa_ssw(nome))
-            self.marcas_ssw[nome] = var
+            texto_contato, cor_contato = self._situacao_contato(nome, grupos[nome])
+            v_ssw = ctk.BooleanVar(value=self.usa_ssw(nome))
+            v_rt = ctk.BooleanVar(value=self.usa_routech(nome))
+            self.marcas_ssw[nome] = v_ssw
+            self.marcas_routech[nome] = v_rt
             self.linha_tabela(
                 quadro, colunas,
                 [nome, contab.numero(qtd), ", ".join(unidades),
-                 "ok" if tem else "sem e-mail", ""],
-                cores={1: COLOR_SIDEBAR, 3: COLOR_SUCCESS if tem else COLOR_ERROR},
+                 texto_contato, "", ""],
+                cores={1: COLOR_SIDEBAR, 3: cor_contato},
                 destaque=(1,),
-                widgets={4: lambda pai, n=nome, v=var: ctk.CTkCheckBox(
-                    pai, variable=v, text="", width=20, checkbox_width=18,
-                    checkbox_height=18, fg_color=COLOR_SIDEBAR,
-                    hover_color=COLOR_BTN_HOVER, bg_color=COLOR_CARD,
-                    command=lambda: self.marcar_ssw(n, v.get()))})
+                widgets={
+                    4: lambda pai, n=nome, v=v_ssw: self._caixa_marca(
+                        pai, v, lambda: self.marcar_ssw(n, v.get())),
+                    5: lambda pai, n=nome, v=v_rt: self._caixa_marca(
+                        pai, v, lambda: self.marcar_routech(n, v.get()))})
         sobra = len(resumo["por_transportadora"]) - self.LIMITE_PREVIA_COMPROV
         if sobra > 0:
             ctk.CTkLabel(self.quadro_previa_comprov,
@@ -4110,6 +4166,47 @@ class AppLogistica(ctk.CTk):
                               f"mas incluída(s) no disparo.",
                          font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
                          anchor="w").pack(fill="x", pady=(6, 0))
+
+        ocultos = getattr(self, "_ocultos_routech", [])
+        if ocultos:
+            docs = sum(q for _n, q in ocultos)
+            nomes = ", ".join(n for n, _q in ocultos[:3])
+            if len(ocultos) > 3:
+                nomes += f" e mais {len(ocultos) - 3}"
+            ctk.CTkLabel(
+                self.quadro_previa_comprov,
+                text=f"🚚 {len(ocultos)} transportadora(s) de fora por usarem "
+                     f"ROUTECH ({docs} CT-e): {nomes}. O canhoto delas vem pelo "
+                     f"sistema — ligue a chave acima para cobrar assim mesmo.",
+                font=FONTE_APOIO, text_color=COLOR_INFO, anchor="w",
+                wraplength=self.px(760), justify="left").pack(fill="x", pady=(6, 0))
+
+    def _caixa_marca(self, pai, variavel, acao):
+        """A caixinha das colunas SSW e ROUTECH da previa."""
+        return ctk.CTkCheckBox(
+            pai, variable=variavel, text="", width=20, checkbox_width=18,
+            checkbox_height=18, fg_color=COLOR_SIDEBAR,
+            hover_color=COLOR_BTN_HOVER, bg_color=COLOR_CARD, command=acao)
+
+    def _situacao_contato(self, nome, linhas):
+        """(texto, cor) da coluna Contato, olhando TODAS as unidades do grupo.
+
+        Olhar so a primeira unidade dizia "ok" quando a equipe de outra filial
+        nao tinha e-mail - e a cobranca dela sumia sem aviso. Aqui a conta e
+        por unidade, que e como o disparo resolve o destinatario.
+        """
+        lotes = comp.dividir_por_destino(
+            linhas, lambda u, n=nome: self.emails_da_transportadora(n, u))
+        com, sem = [l for l in lotes if l["destino"]], [l for l in lotes if not l["destino"]]
+        if not com:
+            return "sem e-mail", COLOR_ERROR
+        if sem:
+            faltam = sum(len(l["linhas"]) for l in sem)
+            return (f"{faltam} CT-e sem e-mail ({', '.join(sem[0]['unidades'])})",
+                    COLOR_ACCENT)
+        if len(com) == 1:
+            return "ok", COLOR_SUCCESS
+        return f"ok · {len(com)} e-mails", COLOR_SUCCESS
 
     LIMITE_PREVIA_COMPROV = 40
 
@@ -4184,25 +4281,43 @@ class AppLogistica(ctk.CTk):
                    for _rotulo, chave, _ex in CHAVES_SSW]
         return tuple(valores) if all(valores) else None
 
-    def usa_ssw(self, transportadora):
-        """Esta transportadora foi marcada como usuaria do SSW?"""
-        return str(self.config_app.get(
-            chave_ssw_transportadora(transportadora), "")).strip() == "1"
+    def _marca_ligada(self, chave):
+        return str(self.config_app.get(chave, "")).strip() == "1"
 
-    def marcar_ssw(self, transportadora, ligado):
-        """Guarda a marca no banco, para valer em todas as maquinas.
+    def _gravar_marca(self, chave, ligado, rotulo, transportadora):
+        """Guarda uma marca por transportadora no banco e no cache local.
 
-        Nao e so preferencia de tela: a marca decide quem recebe as instrucoes
-        do SSW e quando o time do SSW entra em copia. Se ficasse so aqui, cada
-        pessoa cobraria de um jeito.
+        Nao e so preferencia de tela: a marca decide quem recebe instrucao de
+        SSW, quando o time do SSW entra em copia e quem fica de fora do
+        disparo por usar ROUTECH. Se ficasse so na maquina, cada pessoa
+        cobraria de um jeito.
         """
-        chave = chave_ssw_transportadora(transportadora)
         self.config_app[chave] = "1" if ligado else ""
         self.salvar_json(ARQUIVO_CONFIG_APP, self.config_app)
         if self.supabase.is_configured() and \
                 not self.supabase.salvar_config_app(chave, self.config_app[chave]):
-            self.log(f"⚠️ Marca de SSW de {transportadora} salva só nesta "
+            self.log(f"⚠️ Marca de {rotulo} de {transportadora} salva só nesta "
                      f"máquina; o banco não respondeu.")
+
+    def usa_ssw(self, transportadora):
+        """Esta transportadora foi marcada como usuaria do SSW?"""
+        return self._marca_ligada(chave_ssw_transportadora(transportadora))
+
+    def marcar_ssw(self, transportadora, ligado):
+        self._gravar_marca(chave_ssw_transportadora(transportadora), ligado,
+                           "SSW", transportadora)
+
+    def usa_routech(self, transportadora):
+        """Esta transportadora anexa o canhoto pelo ROUTECH?"""
+        return self._marca_ligada(chave_routech_transportadora(transportadora))
+
+    def marcar_routech(self, transportadora, ligado):
+        self._gravar_marca(chave_routech_transportadora(transportadora), ligado,
+                           "ROUTECH", transportadora)
+        # A marca muda quem entra no disparo, entao a previa e refeita: marcar
+        # e ver a transportadora sair da lista. Depois do evento, e nao durante:
+        # remontar a tabela destroi a propria caixinha que acabou de ser clicada.
+        self.after_idle(self.atualizar_previa_comprovantes)
 
     def emails_time_ssw(self):
         """O e-mail do time do SSW, se cadastrado."""
@@ -4329,13 +4444,40 @@ class AppLogistica(ctk.CTk):
         self.salvar_json(ARQUIVO_COMPROVANTES, self.comprovantes_solicitados)
 
     def _enviar_comprovante(self, transportadora, linhas, email_cc):
-        """Monta e envia um pedido. Devolve True se saiu."""
-        unidades = comp.unidades_do_grupo(linhas)
+        """Pede os canhotos de uma transportadora. Devolve quantos e-mails sairam.
+
+        Um e-mail por destinatario, nao por transportadora. A mesma empresa
+        pode ter uma equipe por unidade - a Braspress atende o PA com um time e
+        as demais filiais com outro - e resolver o contato so pela primeira
+        unidade do grupo deixava as outras equipes sem receber nada, mesmo com
+        o contato cadastrado, e ainda marcava os CT-e delas como ja cobrados.
+
+        Quando o contato e o mesmo para todas as unidades, as linhas voltam num
+        lote so: continua saindo um unico e-mail, com todos os documentos.
+        """
+        lotes = comp.dividir_por_destino(
+            linhas, lambda u: self.emails_da_transportadora(transportadora, u))
+        enviados = 0
+        for lote in lotes:
+            if not lote["destino"]:
+                self.log(f"⚠️ {transportadora}: {len(lote['linhas'])} CT-e de "
+                         f"{', '.join(lote['unidades'])} sem e-mail cadastrado. "
+                         f"Seguem pendentes — cadastre em Gestão de Contatos.")
+                continue
+            if enviados:
+                # Respiro entre dois e-mails da mesma transportadora, igual ao
+                # do lote: o Outlook enfileira melhor do que em rajada.
+                self.update()
+                time.sleep(5)
+            self._enviar_lote_comprovante(transportadora, lote, email_cc)
+            enviados += 1
+        return enviados
+
+    def _enviar_lote_comprovante(self, transportadora, lote, email_cc):
+        """Envia um e-mail com os documentos de um unico destinatario."""
+        linhas, unidades = lote["linhas"], lote["unidades"]
+        email_to = lote["destino"]
         filial = unidades[0] if unidades else self.filial_atual
-        email_to = self.emails_da_transportadora(transportadora, filial)
-        if not email_to:
-            self.log(f"⚠️ Pulei {transportadora}: Sem e-mail cadastrado.")
-            return False
         outlook = win32.Dispatch('Outlook.Application')
         mail = outlook.CreateItem(0)
         self._adicionar_destinatarios(mail, email_to, 1)
@@ -4376,10 +4518,12 @@ class AppLogistica(ctk.CTk):
         enviados = 0
         for transportadora, linhas in grupos.items():
             try:
-                if self._enviar_comprovante(transportadora, linhas, email_cc):
+                saiu = self._enviar_comprovante(transportadora, linhas, email_cc)
+                if saiu:
                     self.log(f"✅ Comprovantes solicitados a {transportadora} "
-                             f"({len(linhas)} CT-e).")
-                    enviados += 1
+                             f"({len(linhas)} CT-e" +
+                             (f", {saiu} e-mails por unidade)." if saiu > 1 else ")."))
+                    enviados += saiu
                     self.update()
                     time.sleep(5)
             except Exception as e:
@@ -4406,10 +4550,16 @@ class AppLogistica(ctk.CTk):
 
         email_cc = self.tratar_emails(self.entry_cc_comprov.get())
         try:
-            if self._enviar_comprovante(alvo, linhas, email_cc):
-                self.log(f"✅ Comprovantes solicitados a {alvo} ({len(linhas)} CT-e).")
-                messagebox.showinfo("Enviado",
-                                    f"Solicitação enviada para {alvo}.")
+            saiu = self._enviar_comprovante(alvo, linhas, email_cc)
+            if saiu:
+                self.log(f"✅ Comprovantes solicitados a {alvo} "
+                         f"({len(linhas)} CT-e" +
+                         (f", {saiu} e-mails por unidade)." if saiu > 1 else ")."))
+                messagebox.showinfo(
+                    "Enviado",
+                    f"Solicitação enviada para {alvo}." if saiu == 1 else
+                    f"{saiu} e-mails enviados para {alvo} — um por equipe de "
+                    f"unidade, cada um com os CT-e daquela unidade.")
             else:
                 messagebox.showwarning("Aviso",
                                        "Transportador sem e-mail cadastrado.")
