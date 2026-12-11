@@ -1380,6 +1380,81 @@ checar("e entra na lista de tipos da contabilizacao",
        contab.TIPO_COMPROVANTE in contab.TIPOS, True)
 
 
+print("comprovante: escolher os dias e a parametrizacao do SSW")
+# O time fecha o relatorio de entregas do dia e, no dia seguinte, cobra o
+# canhoto daquelas entregas - nao da semana toda.
+_dias = _cp.dias_disponiveis(_base, hoje=_HOJE, dias=15)
+checar("os dias vem do mais recente para o mais antigo",
+       [d for d, _q in _dias], sorted([d for d, _q in _dias], reverse=True))
+# O dia d-2 tem duas linhas na planilha, mas uma e a duplicata "01234":
+# o que se conta e documento, nao linha.
+checar("com a contagem de documentos, nao de linhas",
+       dict(_dias)[_HOJE - _td(days=2)], 1)
+checar("um dia inteiro ja cobrado some da lista",
+       (_HOJE - _td(days=2)) in dict(_cp.dias_disponiveis(
+           _base, hoje=_HOJE, dias=15,
+           ja_cobrados=_cp.chaves_cobradas(_marcados))), False)
+
+_so_um_dia = {_HOJE - _td(days=9)}
+checar("marcar um dia so cobra aquele dia",
+       sorted({l["transportadora"] for l in
+               _cp.selecionar(_base, hoje=_HOJE, dias=15, datas=_so_um_dia)[0]}),
+       ["ACCERT"])
+checar("nenhum dia marcado nao cobra nada",
+       _cp.selecionar(_base, hoje=_HOJE, dias=15, datas=set())[0], [])
+checar("e sem recorte de dia a janela inteira vale",
+       len(_cp.selecionar(_base, hoje=_HOJE, dias=15, datas=None)[0]), 3)
+
+# O repositorio e publico: um token de integracao no codigo permitiria lancar
+# ocorrencia de entrega falsa no TMS. So os NOMES das chaves moram no fonte.
+checar("o fonte guarda so o nome das chaves do SSW",
+       [c for c in ("ssw_url", "ssw_token", "ssw_cnpj") if c in _fonte_app],
+       ["ssw_url", "ssw_token", "ssw_cnpj"])
+import re as _re2
+def _tokens_de_verdade(texto):
+    """Acha algo com cara de token, ignorando o exemplo do campo.
+
+    O texto de exemplo mostra o FORMATO (so zeros e tracos) e ajuda quem
+    preenche; um token real tem digitos variados.
+    """
+    achados = _re2.findall(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                           texto, _re2.IGNORECASE)
+    return [t for t in achados if len(set(t.replace("-", ""))) > 2]
+
+checar("e nenhum token de verdade ficou no fonte",
+       _tokens_de_verdade(_fonte_app), [])
+_ssw_fonte = _fonte_app[_fonte_app.index("SSW_URL = "):_fonte_app.index("CHAVES_SSW")]
+checar("nem endereco de integracao fixo no fonte",
+       _re2.findall(r"https?://[^\"\'\s]+", _ssw_fonte), [])
+for _arquivo in ("comprovantes.py", "supabase_sync.py", "supabase_schema.sql",
+                 "README.md"):
+    _txt = open(_arquivo, encoding="utf-8").read()
+    checar(f"{_arquivo} tambem esta limpo", _tokens_de_verdade(_txt), [])
+
+# O bloco do SSW so entra com os TRES campos preenchidos: meio preenchido
+# mandaria a transportadora configurar errado.
+_ssw = _fonte_app[_fonte_app.index("def parametros_ssw"):]
+_ssw = _ssw[:_ssw.index("def _status_ssw")]
+checar("a parametrizacao so vale com os tres campos", "all(valores)" in _ssw, True)
+_bloco = _fonte_app[_fonte_app.index("def _bloco_ssw_email"):]
+_bloco = _bloco[:_bloco.index("def gerar_html_comprovante")]
+checar("sem parametrizacao o e-mail sai sem o bloco", 'return ""' in _bloco, True)
+checar("e os valores sao escapados", _bloco.count("html.escape"), 1)
+
+# Token e CNPJ viravam link de telefone no Outlook e no iOS.
+_casca = _fonte_app[_fonte_app.index("def montar_email_transportadora"):]
+_casca = _casca[:_casca.index("def anexar_logo")]
+checar("o e-mail desliga o achismo de telefone",
+       'name="format-detection"' in _casca, True)
+
+# A parametrizacao vive no banco para valer em todas as maquinas.
+_salvar_ssw = _fonte_app[_fonte_app.index("def salvar_ssw"):]
+_salvar_ssw = _salvar_ssw[:_salvar_ssw.index("def _bloco_ssw_email")]
+checar("salvar manda para o banco", "salvar_config_app" in _salvar_ssw, True)
+checar("e avisa quando so deu para salvar aqui",
+       "Salvo só aqui" in _salvar_ssw, True)
+
+
 print()
 if _falhas:
     print(f"{len(_falhas)} FALHA(S): " + "; ".join(_falhas))

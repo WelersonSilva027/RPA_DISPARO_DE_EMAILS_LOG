@@ -64,12 +64,16 @@ def entregue(linha):
     return bool(linha.get("classe"))
 
 
-def selecionar(linhas, hoje=None, dias=JANELA_PADRAO, ja_cobrados=()):
+def selecionar(linhas, hoje=None, dias=JANELA_PADRAO, ja_cobrados=(), datas=None):
     """As entregas concluidas na janela que ainda nao tiveram o canhoto pedido.
 
     `ja_cobrados` e um conjunto de chaves, como as que `chave` devolve. Linha
     sem numero de CTe fica de fora: sem documento nao ha o que pedir, e ela
     seria recobrada para sempre por nao ter identidade para marcar.
+
+    `datas` recorta por dia de entrega: None aceita a janela inteira, e um
+    conjunto de datas aceita so esses dias. E assim que se cobra "o que foi
+    entregue ontem" no dia seguinte, sem arrastar junto a semana toda.
     """
     hoje = hoje or date.today()
     inicio = hoje - timedelta(days=int(dias))
@@ -81,6 +85,8 @@ def selecionar(linhas, hoje=None, dias=JANELA_PADRAO, ja_cobrados=()):
             continue
         quando = _como_data(linha.get("entrega"))
         if quando is None or not (inicio <= quando <= hoje):
+            continue
+        if datas is not None and quando not in datas:
             continue
         k = chave(linha.get("transportadora"), linha.get("ctrc"))
         if not k:
@@ -172,3 +178,18 @@ def registros_para_marcar(transportadora, linhas, unidade_padrao=""):
 def chaves_cobradas(registros):
     """O conjunto de chaves ja cobradas, a partir dos registros guardados."""
     return {str(r.get("chave") or "") for r in (registros or []) if r.get("chave")}
+
+
+def dias_disponiveis(linhas, hoje=None, dias=JANELA_PADRAO, ja_cobrados=()):
+    """[(dia, quantos documentos)] da janela, do mais recente para o mais antigo.
+
+    E o que a tela oferece para marcar. Conta o que SOBROU depois de tirar o
+    que ja foi cobrado: um dia inteiro ja cobrado some da lista, em vez de
+    aparecer com zero e confundir quem marca.
+    """
+    selecionadas, _ = selecionar(linhas, hoje=hoje, dias=dias,
+                                 ja_cobrados=ja_cobrados)
+    contagem = {}
+    for linha in selecionadas:
+        contagem[linha["entrega"]] = contagem.get(linha["entrega"], 0) + 1
+    return sorted(contagem.items(), reverse=True)

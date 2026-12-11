@@ -599,3 +599,26 @@ class SupabaseSync:
             if res is None:
                 return False
         return True
+
+    # --- PARAMETROS DA OPERACAO (config_app) ---
+    #
+    # Valores que mudam sem versao nova e que nao podem morar no codigo, porque
+    # o repositorio e publico. Hoje: a parametrizacao do SSW que as
+    # transportadoras cadastram para o comprovante cair no TMS.
+    def carregar_config_app(self):
+        """{chave: valor} ou None se a consulta falhar."""
+        rows = self._request("GET", "config_app", params={"select": "chave,valor"})
+        if rows is None:
+            return None
+        return {str(r.get("chave") or "").strip(): str(r.get("valor") or "")
+                for r in rows if str(r.get("chave") or "").strip()}
+
+    def salvar_config_app(self, chave, valor):
+        res = self._request(
+            "POST",
+            "config_app",
+            params={"on_conflict": "chave"},
+            json_body=[{"chave": str(chave).strip(), "valor": str(valor or "").strip()}],
+            extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+        )
+        return res is not None

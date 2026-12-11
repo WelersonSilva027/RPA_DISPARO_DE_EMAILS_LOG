@@ -338,6 +338,43 @@ CREATE POLICY "comprovantes_update" ON public.comprovantes_solicitados
     FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
 
 -- ----------------------------------------------------------------------------
+-- config_app: parametros da operacao que mudam sem precisar de versao nova
+--
+-- Hoje guarda a parametrizacao do SSW que as transportadoras precisam cadastrar
+-- para o comprovante de entrega cair direto no TMS Datafrete: endereco, token e
+-- CNPJ. Esses valores NAO ficam no codigo de proposito - o repositorio e
+-- publico, e um token de integracao publicado ali permitiria a qualquer um
+-- lancar ocorrencia de entrega falsa no TMS. Ficam aqui, onde so quem tem a
+-- chave do banco le, e podem ser trocados sem publicar versao.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.config_app (
+    chave TEXT PRIMARY KEY,
+    valor TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+DROP TRIGGER IF EXISTS trg_config_app_updated_at ON public.config_app;
+CREATE TRIGGER trg_config_app_updated_at
+    BEFORE UPDATE ON public.config_app
+    FOR EACH ROW
+    EXECUTE FUNCTION public.set_updated_at();
+
+-- --- config_app: leitura / insercao / atualizacao, sem DELETE ---
+ALTER TABLE public.config_app ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "config_app_select" ON public.config_app;
+CREATE POLICY "config_app_select" ON public.config_app
+    FOR SELECT TO anon, authenticated USING (true);
+
+DROP POLICY IF EXISTS "config_app_insert" ON public.config_app;
+CREATE POLICY "config_app_insert" ON public.config_app
+    FOR INSERT TO anon, authenticated WITH CHECK (true);
+
+DROP POLICY IF EXISTS "config_app_update" ON public.config_app;
+CREATE POLICY "config_app_update" ON public.config_app
+    FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
+
+-- ----------------------------------------------------------------------------
 -- Storage: bucket publico com os executaveis
 --
 -- Publico apenas para LEITURA. O envio de um novo build e feito pelo painel do

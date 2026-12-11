@@ -94,9 +94,15 @@ do CTRC vem logo depois da coluna `CTRC`), e é essa que vale. Sem as colunas
 foram concluídas. A planilha é a mesma da tela de Entregas do Dia — se ela já
 estiver carregada lá, a tela aproveita e não pede o arquivo de novo.
 
-O passo 2 escolhe de quanto tempo para cá: 7, 15, 30 ou 60 dias. O padrão é
-**15 dias**, que dá tempo de a transportadora digitalizar o canhoto e ainda é
-recente o bastante para a cobrança fazer sentido.
+O passo 2 tem duas coisas. A primeira é de quanto tempo para cá **buscar**:
+7, 15, 30 ou 60 dias, padrão 15. A segunda são os **dias de entrega**, um a um,
+com quantas entregas cada um tem. Quem decide o que sai são os dias marcados —
+a janela é só o filtro da busca.
+
+É isso que atende o fluxo do dia a dia: fecha-se o relatório de entregas do
+dia e, na manhã seguinte, marca-se só aquele dia para cobrar os canhotos
+daquelas entregas, sem arrastar a semana toda. Todos os dias entram marcados;
+"Desmarcar todos" limpa a seleção.
 
 Entram só as linhas que a planilha dá como **entregues** e que têm número de
 CT-e. Fica de fora o que ainda está em trânsito, o que está fora da janela e o
@@ -113,6 +119,23 @@ aparece no log. O envio entra na Contabilização como "Comprovante de entrega",
 separado das outras cobranças.
 
 A transportadora responde ao próprio e-mail com os comprovantes em anexo.
+
+#### Parametrização SSW (passo 4)
+
+Transportadora que usa o sistema **SSW** pode parametrizá-lo para o comprovante
+chegar sozinho ao TMS Datafrete, sem responder e-mail nenhum. Preenchidos os
+três campos — endereço, token e CNPJ —, o e-mail passa a trazer essas
+instruções no fim, depois do pedido. Em branco, o e-mail sai sem essa parte.
+
+Os três só valem juntos: meio preenchido faria a transportadora configurar
+errado, então o bloco só aparece com os três.
+
+**Esses valores não estão no código.** O repositório é público, e um token de
+integração publicado ali permitiria a qualquer um lançar ocorrência de entrega
+falsa no TMS — corrompendo justamente o número que o app reporta. Eles ficam na
+tabela `config_app` do Supabase, preenchidos uma vez na tela e válidos para
+todas as máquinas. Trocar o token é editar o campo e salvar, sem publicar
+versão nova.
 
 ### 3.2. Mostrar resultado: a contabilização de envios
 

@@ -29,6 +29,9 @@ db_historico.json
 db_auditoria_hist.json
 db_config_times.json
 db_unidades.json
+db_comprovantes.json
+# Guarda a parametrizacao do SSW, token inclusive: nunca versionar.
+db_config_app.json
 dados_filiais/
 # Imagens do relatorio diario: volume e desempenho real por
 # transportadora, uma por unidade. Ficam so na maquina de quem gerou.

@@ -188,6 +188,7 @@ ARQUIVO_HISTORICO = os.path.join(DIR_DADOS, "db_historico.json")
 ARQUIVO_AUDIT_HIST = os.path.join(DIR_DADOS, "db_auditoria_hist.json")
 ARQUIVO_CONFIG = os.path.join(DIR_DADOS, "db_config_times.json")
 ARQUIVO_COMPROVANTES = os.path.join(DIR_DADOS, "db_comprovantes.json")
+ARQUIVO_CONFIG_APP = os.path.join(DIR_DADOS, "db_config_app.json")
 PASTA_DADOS = os.path.join(DIR_DADOS, "dados_filiais")
 PASTA_BACKUP = os.path.join(DIR_DADOS, "backups_locais")
 ARQUIVO_UNIDADES = os.path.join(DIR_DADOS, "db_unidades.json")
@@ -214,7 +215,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "36.0"
+VERSAO_APP = "36.1"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -251,6 +252,17 @@ AREA_COBRANCA = "Monitoramento de Performance &amp; SLA"
 AREA_XML = "Auditoria de Controle e Tracking"
 AREA_PREVENTIVO = "Gestão Preventiva de Entregas"
 AREA_COMPROVANTE = "Documentação Fiscal e Comprovação de Entrega"
+
+# Parametrizacao do SSW, para o comprovante cair direto no TMS Datafrete.
+# Os VALORES nao moram aqui: o repositorio e publico, e um token de
+# integracao publicado permitiria lancar ocorrencia de entrega falsa no TMS.
+# Ficam na tabela config_app do Supabase, preenchidos na propria tela.
+SSW_URL = "ssw_url"
+SSW_TOKEN = "ssw_token"
+SSW_CNPJ = "ssw_cnpj"
+CHAVES_SSW = (("Endereço (URL)", SSW_URL, "https://..."),
+              ("Token", SSW_TOKEN, "00000000-0000-0000-0000-000000000000"),
+              ("CNPJ", SSW_CNPJ, "somente números"))
 
 # Imagem embutida no cabecalho. O HTML aponta para "cid:logo_fotus"; sem o
 # anexo correspondente o transportador recebe um quadrado quebrado no topo.
@@ -317,6 +329,7 @@ class AppLogistica(ctk.CTk):
         self.df_comprovantes = None
         self.comprovantes_solicitados = self.carregar_json(
             ARQUIVO_COMPROVANTES, is_list=True)
+        self.config_app = self.carregar_json(ARQUIVO_CONFIG_APP)
         self.origem_entregas = ""
         self.relatorios_entregas = []
         self.imagens_entregas = {}
@@ -701,6 +714,18 @@ class AppLogistica(ctk.CTk):
                 self._backup_seguranca(ARQUIVO_COMPROVANTES)
                 self.comprovantes_solicitados = pedidos
                 self.salvar_json(ARQUIVO_COMPROVANTES, pedidos)
+            ok_algum = True
+
+        # Parametros da operacao. Tabela opcional: um Supabase antigo nao a
+        # tem, e nesse caso o que estiver no cache local segue valendo.
+        parametros = self.supabase.carregar_config_app()
+        if parametros is not None:
+            if not parametros and self.config_app:
+                for chave, valor in self.config_app.items():
+                    self.supabase.salvar_config_app(chave, valor)
+            elif parametros:
+                self.config_app = parametros
+                self.salvar_json(ARQUIVO_CONFIG_APP, parametros)
             ok_algum = True
 
         times = self.supabase.carregar_config_times()
@@ -1705,8 +1730,14 @@ class AppLogistica(ctk.CTk):
         proprio app, nunca digitado por quem recebe.
         """
         corpo = "\n                    ".join(f"<p>{p}</p>" for p in paragrafos)
+        # O format-detection desliga o "achismo de telefone" do Outlook e do
+        # iOS, que pinta de azul e vira link qualquer sequencia comprida de
+        # digitos: o token do SSW, o CNPJ, o numero da NF e o do CT-e viravam
+        # links de ligacao, e o transportador copiava o valor errado.
         return f"""
-        <html><head><style>{ESTILO_EMAIL}</style></head>
+        <html><head>
+        <meta name="format-detection" content="telephone=no,date=no,address=no">
+        <style>{ESTILO_EMAIL}</style></head>
         <body>
             <div class="container">
                 <div class="header">
@@ -3781,15 +3812,15 @@ class AppLogistica(ctk.CTk):
             self.origem_comprovantes = getattr(self, "origem_entregas", "Entregas do Dia")
 
         # --- 2. recorte ---
-        c2 = self.cartao(passos, 2, "Escolher o período e a cópia",
-                         "Entregas já cobradas não voltam: cada canhoto é "
-                         "pedido uma vez só.")
+        c2 = self.cartao(passos, 2, "Escolher os dias e a cópia",
+                         "Marque os dias de entrega que quer cobrar. Entregas "
+                         "já cobradas não voltam: cada canhoto é pedido uma vez só.")
         grade = ctk.CTkFrame(c2, fg_color="transparent")
         grade.pack(fill="x")
         grade.grid_columnconfigure(0, weight=0)
         grade.grid_columnconfigure(1, weight=1)
 
-        ctk.CTkLabel(grade, text="Entregas de", font=FONTE_ROTULO,
+        ctk.CTkLabel(grade, text="Buscar entregas de", font=FONTE_ROTULO,
                      text_color=COLOR_TEXTO_SUAVE, anchor="w").grid(
             row=0, column=0, sticky="w", pady=(0, 4))
         ctk.CTkLabel(grade, text="E-mails em cópia", font=FONTE_ROTULO,
@@ -3803,12 +3834,31 @@ class AppLogistica(ctk.CTk):
             variable=self.var_janela_comprov, width=200, height=34,
             font=FONTE_CORPO, fg_color=COLOR_SIDEBAR,
             button_color=COLOR_BTN_HOVER,
-            command=lambda _v: self.atualizar_previa_comprovantes()).grid(
+            command=lambda _v: self.atualizar_dias_comprovantes()).grid(
             row=1, column=0, sticky="w")
         self.entry_cc_comprov = ctk.CTkEntry(
             grade, placeholder_text="nome@empresa.com.br; outro@empresa.com.br",
             height=34, font=FONTE_CORPO, border_color=COLOR_BORDA)
         self.entry_cc_comprov.grid(row=1, column=1, sticky="ew", padx=(12, 0))
+
+        barra_dias = ctk.CTkFrame(c2, fg_color="transparent")
+        barra_dias.pack(fill="x", pady=(14, 4))
+        ctk.CTkLabel(barra_dias, text="Dias de entrega", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(side="left")
+        ctk.CTkButton(barra_dias, text="Desmarcar todos", font=FONTE_APOIO,
+                      height=26, width=120, fg_color="transparent",
+                      text_color=COLOR_SIDEBAR, hover_color=COLOR_SUPERFICIE,
+                      command=lambda: self._marcar_todos_dias(False)).pack(side="right")
+        ctk.CTkButton(barra_dias, text="Marcar todos", font=FONTE_APOIO,
+                      height=26, width=110, fg_color="transparent",
+                      text_color=COLOR_SIDEBAR, hover_color=COLOR_SUPERFICIE,
+                      command=lambda: self._marcar_todos_dias(True)).pack(side="right")
+
+        # Altura fixa: com 60 dias marcados a lista empurraria o botao de
+        # disparo para fora da tela.
+        self.quadro_dias_comprov = ctk.CTkScrollableFrame(
+            c2, fg_color=COLOR_SUPERFICIE, height=132, corner_radius=8)
+        self.quadro_dias_comprov.pack(fill="x")
 
         # --- 3. previa ---
         c3 = self.cartao(passos, 3, "Conferir o que será cobrado")
@@ -3819,8 +3869,41 @@ class AppLogistica(ctk.CTk):
         self.quadro_previa_comprov = ctk.CTkFrame(c3, fg_color="transparent")
         self.quadro_previa_comprov.pack(fill="x")
 
-        # --- 4. disparo ---
-        c4 = self.cartao(passos, 4, "Solicitar os comprovantes",
+        # --- 4. parametrizacao SSW ---
+        c_ssw = self.cartao(
+            passos, 4, "Parametrização SSW (opcional)",
+            "Se preenchido, o e-mail ensina a transportadora a configurar o SSW "
+            "para o comprovante cair direto no TMS Datafrete.")
+        self.entries_ssw = {}
+        grade_ssw = ctk.CTkFrame(c_ssw, fg_color="transparent")
+        grade_ssw.pack(fill="x")
+        for col, (rotulo, chave, exemplo) in enumerate(CHAVES_SSW):
+            grade_ssw.grid_columnconfigure(col, weight=1)
+            ctk.CTkLabel(grade_ssw, text=rotulo, font=FONTE_ROTULO,
+                         text_color=COLOR_TEXTO_SUAVE, anchor="w").grid(
+                row=0, column=col, sticky="w",
+                padx=(0 if col == 0 else 12, 0), pady=(0, 4))
+            campo = ctk.CTkEntry(grade_ssw, placeholder_text=exemplo, height=34,
+                                 font=FONTE_CORPO, border_color=COLOR_BORDA)
+            campo.grid(row=1, column=col, sticky="ew",
+                       padx=(0 if col == 0 else 12, 0))
+            campo.insert(0, str(self.config_app.get(chave, "") or ""))
+            self.entries_ssw[chave] = campo
+
+        rodape_ssw = ctk.CTkFrame(c_ssw, fg_color="transparent")
+        rodape_ssw.pack(fill="x", pady=(10, 0))
+        ctk.CTkButton(rodape_ssw, text="Salvar parametrização", font=FONTE_CORPO,
+                      height=34, width=190, fg_color=COLOR_SIDEBAR,
+                      hover_color=COLOR_BTN_HOVER,
+                      command=self.salvar_ssw).pack(side="left")
+        self.lbl_ssw = ctk.CTkLabel(
+            rodape_ssw, text="", font=FONTE_APOIO,
+            text_color=COLOR_TEXTO_SUAVE, anchor="w")
+        self.lbl_ssw.pack(side="left", padx=12)
+        self._status_ssw()
+
+        # --- 5. disparo ---
+        c4 = self.cartao(passos, 5, "Solicitar os comprovantes",
                          "Um e-mail por transportadora, com os documentos dela.")
         self.btn_comprov_lote = ctk.CTkButton(
             c4, text="📝  Solicitar de todas as transportadoras",
@@ -3844,7 +3927,7 @@ class AppLogistica(ctk.CTk):
             command=self.acao_disparar_individual_comprovante).pack(
             side="left", padx=10)
 
-        self.atualizar_previa_comprovantes()
+        self.atualizar_dias_comprovantes()
 
     def acao_importar_comprovantes(self):
         arquivos = filedialog.askopenfilenames(
@@ -3860,7 +3943,7 @@ class AppLogistica(ctk.CTk):
         self.df_comprovantes = df
         self.origem_comprovantes = (os.path.basename(arquivos[0])
                                     if len(arquivos) == 1 else f"{len(arquivos)} arquivos")
-        self.atualizar_previa_comprovantes()
+        self.atualizar_dias_comprovantes()
 
     def _linhas_comprovantes(self):
         """Converte a planilha nas linhas simples que o modulo puro espera.
@@ -3904,7 +3987,8 @@ class AppLogistica(ctk.CTk):
             return None
         selecionadas, _repetidas = comp.selecionar(
             linhas, dias=self._janela_escolhida(),
-            ja_cobrados=comp.chaves_cobradas(self.comprovantes_solicitados))
+            ja_cobrados=comp.chaves_cobradas(self.comprovantes_solicitados),
+            datas=self._dias_marcados())
         return comp.agrupar(selecionadas)
 
     def atualizar_previa_comprovantes(self, _valor=None):
@@ -3980,6 +4064,130 @@ class AppLogistica(ctk.CTk):
 
     LIMITE_PREVIA_COMPROV = 40
 
+    # --- selecao dos dias a cobrar ---
+    #
+    # O time fecha o relatorio de entregas do dia e, no dia seguinte, quer
+    # cobrar o canhoto daquelas entregas - nao da semana toda. Por isso a
+    # janela e so um filtro de busca: quem decide o que sai sao os dias
+    # marcados aqui.
+    def _dias_marcados(self):
+        """O conjunto de dias marcados, ou None quando nao ha lista montada."""
+        marcas = getattr(self, "marcas_dias_comprov", None)
+        if not marcas:
+            return None
+        return {dia for dia, var in marcas.items() if var.get()}
+
+    def _marcar_todos_dias(self, ligado):
+        for var in getattr(self, "marcas_dias_comprov", {}).values():
+            var.set(ligado)
+        self.atualizar_previa_comprovantes()
+
+    def atualizar_dias_comprovantes(self, _valor=None):
+        """Remonta a lista de dias. Chamada ao abrir, ao importar e ao trocar a janela."""
+        if not hasattr(self, "quadro_dias_comprov") or \
+                not self.quadro_dias_comprov.winfo_exists():
+            return
+        anteriores = {dia for dia, var in
+                      getattr(self, "marcas_dias_comprov", {}).items() if var.get()}
+        for w in self.quadro_dias_comprov.winfo_children():
+            w.destroy()
+        self.marcas_dias_comprov = {}
+
+        linhas = self._linhas_comprovantes() if self.df_comprovantes is not None else []
+        if not linhas:
+            ctk.CTkLabel(self.quadro_dias_comprov,
+                         text="Carregue a planilha para ver os dias.",
+                         font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+                         anchor="w").pack(fill="x", padx=10, pady=8)
+            self.atualizar_previa_comprovantes()
+            return
+
+        dias = comp.dias_disponiveis(
+            linhas, dias=self._janela_escolhida(),
+            ja_cobrados=comp.chaves_cobradas(self.comprovantes_solicitados))
+        if not dias:
+            ctk.CTkLabel(self.quadro_dias_comprov,
+                         text="Nenhuma entrega a cobrar nesta janela.",
+                         font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+                         anchor="w").pack(fill="x", padx=10, pady=8)
+            self.atualizar_previa_comprovantes()
+            return
+
+        for dia, quantos in dias:
+            # Trocar a janela nao pode desmarcar o que ja estava escolhido; um
+            # dia novo entra marcado, que e o caso comum de cobrar tudo.
+            var = ctk.BooleanVar(value=dia in anteriores if anteriores else True)
+            self.marcas_dias_comprov[dia] = var
+            ctk.CTkCheckBox(
+                self.quadro_dias_comprov, variable=var,
+                text=f"{dia.strftime('%d/%m/%Y')}  ·  {quantos} entrega(s)",
+                font=FONTE_CORPO, text_color=COLOR_TEXTO,
+                checkbox_width=18, checkbox_height=18,
+                fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
+                command=self.atualizar_previa_comprovantes).pack(
+                anchor="w", padx=10, pady=3)
+        self.atualizar_previa_comprovantes()
+
+    # --- parametrizacao do SSW ---
+    def parametros_ssw(self):
+        """(url, token, cnpj) se os tres estiverem preenchidos; senao None."""
+        valores = [str(self.config_app.get(chave, "") or "").strip()
+                   for _rotulo, chave, _ex in CHAVES_SSW]
+        return tuple(valores) if all(valores) else None
+
+    def _status_ssw(self):
+        if not hasattr(self, "lbl_ssw") or not self.lbl_ssw.winfo_exists():
+            return
+        if self.parametros_ssw():
+            self.lbl_ssw.configure(
+                text="Preenchido: as instruções do SSW vão no e-mail.",
+                text_color=COLOR_SUCCESS)
+        else:
+            self.lbl_ssw.configure(
+                text="Em branco: o e-mail sai sem a parte do SSW.",
+                text_color=COLOR_TEXTO_SUAVE)
+
+    def salvar_ssw(self):
+        """Guarda a parametrizacao no banco, para valer em todas as maquinas."""
+        pendentes = []
+        for _rotulo, chave, _ex in CHAVES_SSW:
+            valor = str(self.entries_ssw[chave].get() or "").strip()
+            if valor == str(self.config_app.get(chave, "") or "").strip():
+                continue
+            self.config_app[chave] = valor
+            if self.supabase.is_configured() and not self.supabase.salvar_config_app(chave, valor):
+                pendentes.append(chave)
+        self.salvar_json(ARQUIVO_CONFIG_APP, self.config_app)
+        self._status_ssw()
+        if pendentes:
+            self.log("⚠️ Parametrização salva nesta máquina, mas não no banco. "
+                     "Outras máquinas não vão vê-la até a próxima sincronização.")
+            messagebox.showwarning(
+                "Salvo só aqui",
+                "Não consegui gravar no Supabase. A parametrização vale nesta "
+                "máquina; confira a conexão e salve de novo.")
+        else:
+            self.log("✅ Parametrização do SSW salva.")
+            messagebox.showinfo("Salvo", "Parametrização do SSW salva.")
+
+    def _bloco_ssw_email(self):
+        """O trecho do e-mail que ensina a parametrizar o SSW, ou vazio."""
+        dados = self.parametros_ssw()
+        if not dados:
+            return ""
+        url, token, cnpj = (html.escape(v) for v in dados)
+        return (
+            "<p>Caso utilizem o sistema <b>SSW</b>, pedimos que o responsável "
+            "atualize a <b>parametrização na parte de comprovante de entrega</b> "
+            "com os dados abaixo. Assim os comprovantes passam a chegar "
+            "automaticamente, sem necessidade de resposta a este e-mail:</p>"
+            "<table>"
+            "<tr><th>Campo</th><th>Valor</th></tr>"
+            f"<tr><td><b>URL</b></td><td>{url}</td></tr>"
+            f"<tr><td><b>TOKEN</b></td><td>{token}</td></tr>"
+            f"<tr><td><b>CNPJ</b></td><td>{cnpj}</td></tr>"
+            "</table>")
+
     def gerar_html_comprovante(self, transportadora, linhas):
         """Corpo do e-mail que pede os canhotos de uma transportadora."""
         unidades = comp.unidades_do_grupo(linhas)
@@ -4008,10 +4216,15 @@ class AppLogistica(ctk.CTk):
             "fiscal e de auditoria. Caso algum CT-e da lista já tenha sido "
             "enviado, por favor nos informe na resposta.",
         ]
+        # A parametrizacao do SSW resolve o problema na origem: configurada uma
+        # vez, o comprovante passa a chegar sozinho e esta cobranca deixa de
+        # ser necessaria para essa transportadora. Por isso o bloco vem DEPOIS
+        # do pedido - quem nao usa SSW ja leu o que precisa e para ali.
+        ssw = self._bloco_ssw_email()
         filial = unidades[0] if len(unidades) == 1 else "Unidades diversas"
         return self.montar_email_transportadora(
             f"Solicitação de Comprovante de Entrega — {len(linhas)} CT-e(s)",
-            paragrafos, tabela, filial, AREA_COMPROVANTE)
+            paragrafos, tabela + ssw, filial, AREA_COMPROVANTE)
 
     def _marcar_comprovantes(self, transportadora, linhas):
         """Grava os documentos cobrados, no banco e no cache local.
@@ -4086,7 +4299,7 @@ class AppLogistica(ctk.CTk):
         self.log(f"🚀 Solicitação em lote concluída. {enviados} e-mails enviados.")
         messagebox.showinfo("Solicitação concluída",
                             f"{enviados} e-mail(s) de comprovante enviado(s).")
-        self.atualizar_previa_comprovantes()
+        self.atualizar_dias_comprovantes()
 
     def acao_disparar_individual_comprovante(self):
         grupos = getattr(self, "_grupos_comprov_atual", None)
@@ -4115,7 +4328,7 @@ class AppLogistica(ctk.CTk):
         except Exception as e:
             self.log(f"❌ Falha ao solicitar de {alvo}: {e}")
             messagebox.showerror("Erro", f"Falha ao enviar:\n{e}")
-        self.atualizar_previa_comprovantes()
+        self.atualizar_dias_comprovantes()
 
     # --- TELA: CONTABILIZAÇÃO DE ENVIOS ---
     #
