@@ -215,7 +215,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "36.1"
+VERSAO_APP = "36.2"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -263,6 +263,20 @@ SSW_CNPJ = "ssw_cnpj"
 CHAVES_SSW = (("Endereço (URL)", SSW_URL, "https://..."),
               ("Token", SSW_TOKEN, "00000000-0000-0000-0000-000000000000"),
               ("CNPJ", SSW_CNPJ, "somente números"))
+
+# E-mail do time do SSW, que entra em copia so nas cobrancas das
+# transportadoras marcadas. Fica fora de CHAVES_SSW porque e opcional por
+# conta propria: da para ter a parametrizacao sem avisar o time, e vice-versa.
+SSW_TIME = "ssw_time"
+
+# Quais transportadoras usam SSW. Uma linha por transportadora em config_app,
+# com o nome normalizado na chave - o mesmo nome normalizado que o cadastro
+# usa, para "BRASPRESS" e "Braspress " serem a mesma marca.
+PREFIXO_SSW_TRANSP = "ssw_transp:"
+
+
+def chave_ssw_transportadora(nome):
+    return PREFIXO_SSW_TRANSP + imp_transp.normalizar_nome(str(nome or ""))
 
 # Imagem embutida no cabecalho. O HTML aponta para "cid:logo_fotus"; sem o
 # anexo correspondente o transportador recebe um quadrado quebrado no topo.
@@ -2043,10 +2057,21 @@ class AppLogistica(ctk.CTk):
         return linha
 
     def linha_tabela(self, master, colunas, valores, cores=None, destaque=(),
-                     quebra=None):
-        """Linha de tabela separada por um fio, em vez de blocos coloridos."""
+                     quebra=None, widgets=None):
+        """Linha de tabela separada por um fio, em vez de blocos coloridos.
+
+        `widgets` troca o texto de uma coluna por um controle: {indice: fabrica},
+        onde a fabrica recebe a linha e devolve o widget ja criado. E assim que
+        a tabela de comprovantes ganha a caixa de marcacao do SSW sem precisar
+        de um segundo montador de tabela.
+        """
         linha = self._linha_grade(master, colunas, COLOR_CARD, 8)
         for i, (_titulo, _peso, ancora) in enumerate(colunas):
+            fabrica = (widgets or {}).get(i)
+            if fabrica is not None:
+                fabrica(linha).grid(row=0, column=i, sticky=ancora,
+                                    padx=self.px(14), pady=self.px(4))
+                continue
             tk.Label(linha, text=str(valores[i]), anchor=ancora,
                      font=FONTE_ROTULO if i in destaque else FONTE_CORPO,
                      bg=COLOR_CARD, fg=(cores or {}).get(i, COLOR_TEXTO),
@@ -3890,6 +3915,22 @@ class AppLogistica(ctk.CTk):
             campo.insert(0, str(self.config_app.get(chave, "") or ""))
             self.entries_ssw[chave] = campo
 
+        linha_time = ctk.CTkFrame(c_ssw, fg_color="transparent")
+        linha_time.pack(fill="x", pady=(10, 0))
+        ctk.CTkLabel(linha_time, text="E-mail do time SSW (entra em cópia)",
+                     font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
+                     anchor="w").pack(fill="x", pady=(0, 4))
+        self.entry_ssw_time = ctk.CTkEntry(
+            linha_time, placeholder_text="suporte@exemplo.com.br", height=34,
+            font=FONTE_CORPO, border_color=COLOR_BORDA)
+        self.entry_ssw_time.pack(fill="x")
+        self.entry_ssw_time.insert(0, str(self.config_app.get(SSW_TIME, "") or ""))
+        ctk.CTkLabel(
+            linha_time,
+            text="Só entra em cópia das transportadoras marcadas como SSW no passo 3.",
+            font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(
+            fill="x", pady=(4, 0))
+
         rodape_ssw = ctk.CTkFrame(c_ssw, fg_color="transparent")
         rodape_ssw.pack(fill="x", pady=(10, 0))
         ctk.CTkButton(rodape_ssw, text="Salvar parametrização", font=FONTE_CORPO,
@@ -4043,17 +4084,25 @@ class AppLogistica(ctk.CTk):
 
         quadro = self.moldura_tabela(self.quadro_previa_comprov)
         colunas = (("Transportadora", 4, "w"), ("Comprovantes", 2, "e"),
-                   ("Unidades", 3, "w"), ("Contato", 2, "w"))
+                   ("Unidades", 3, "w"), ("Contato", 2, "w"), ("Usa SSW", 1, "w"))
         self.cabecalho_tabela(quadro, colunas)
+        self.marcas_ssw = {}
         for nome, qtd in resumo["por_transportadora"][:self.LIMITE_PREVIA_COMPROV]:
             unidades = comp.unidades_do_grupo(grupos[nome])
             tem = bool(self.emails_da_transportadora(nome, unidades[0] if unidades else ""))
+            var = ctk.BooleanVar(value=self.usa_ssw(nome))
+            self.marcas_ssw[nome] = var
             self.linha_tabela(
                 quadro, colunas,
                 [nome, contab.numero(qtd), ", ".join(unidades),
-                 "ok" if tem else "sem e-mail"],
+                 "ok" if tem else "sem e-mail", ""],
                 cores={1: COLOR_SIDEBAR, 3: COLOR_SUCCESS if tem else COLOR_ERROR},
-                destaque=(1,))
+                destaque=(1,),
+                widgets={4: lambda pai, n=nome, v=var: ctk.CTkCheckBox(
+                    pai, variable=v, text="", width=20, checkbox_width=18,
+                    checkbox_height=18, fg_color=COLOR_SIDEBAR,
+                    hover_color=COLOR_BTN_HOVER, bg_color=COLOR_CARD,
+                    command=lambda: self.marcar_ssw(n, v.get()))})
         sobra = len(resumo["por_transportadora"]) - self.LIMITE_PREVIA_COMPROV
         if sobra > 0:
             ctk.CTkLabel(self.quadro_previa_comprov,
@@ -4135,6 +4184,30 @@ class AppLogistica(ctk.CTk):
                    for _rotulo, chave, _ex in CHAVES_SSW]
         return tuple(valores) if all(valores) else None
 
+    def usa_ssw(self, transportadora):
+        """Esta transportadora foi marcada como usuaria do SSW?"""
+        return str(self.config_app.get(
+            chave_ssw_transportadora(transportadora), "")).strip() == "1"
+
+    def marcar_ssw(self, transportadora, ligado):
+        """Guarda a marca no banco, para valer em todas as maquinas.
+
+        Nao e so preferencia de tela: a marca decide quem recebe as instrucoes
+        do SSW e quando o time do SSW entra em copia. Se ficasse so aqui, cada
+        pessoa cobraria de um jeito.
+        """
+        chave = chave_ssw_transportadora(transportadora)
+        self.config_app[chave] = "1" if ligado else ""
+        self.salvar_json(ARQUIVO_CONFIG_APP, self.config_app)
+        if self.supabase.is_configured() and \
+                not self.supabase.salvar_config_app(chave, self.config_app[chave]):
+            self.log(f"⚠️ Marca de SSW de {transportadora} salva só nesta "
+                     f"máquina; o banco não respondeu.")
+
+    def emails_time_ssw(self):
+        """O e-mail do time do SSW, se cadastrado."""
+        return self.tratar_emails(self.config_app.get(SSW_TIME, ""))
+
     def _status_ssw(self):
         if not hasattr(self, "lbl_ssw") or not self.lbl_ssw.winfo_exists():
             return
@@ -4150,8 +4223,10 @@ class AppLogistica(ctk.CTk):
     def salvar_ssw(self):
         """Guarda a parametrizacao no banco, para valer em todas as maquinas."""
         pendentes = []
-        for _rotulo, chave, _ex in CHAVES_SSW:
-            valor = str(self.entries_ssw[chave].get() or "").strip()
+        campos = [(chave, self.entries_ssw[chave]) for _r, chave, _e in CHAVES_SSW]
+        campos.append((SSW_TIME, self.entry_ssw_time))
+        for chave, entrada in campos:
+            valor = str(entrada.get() or "").strip()
             if valor == str(self.config_app.get(chave, "") or "").strip():
                 continue
             self.config_app[chave] = valor
@@ -4170,8 +4245,15 @@ class AppLogistica(ctk.CTk):
             self.log("✅ Parametrização do SSW salva.")
             messagebox.showinfo("Salvo", "Parametrização do SSW salva.")
 
-    def _bloco_ssw_email(self):
-        """O trecho do e-mail que ensina a parametrizar o SSW, ou vazio."""
+    def _bloco_ssw_email(self, transportadora):
+        """O trecho que ensina a parametrizar o SSW, ou vazio.
+
+        So sai para quem foi marcado como usuario do SSW: mandar instrucao de
+        um sistema que a transportadora nao tem e ruido, e e por isso que o
+        time do SSW tambem nao precisa ver essas cobrancas.
+        """
+        if not self.usa_ssw(transportadora):
+            return ""
         dados = self.parametros_ssw()
         if not dados:
             return ""
@@ -4220,7 +4302,7 @@ class AppLogistica(ctk.CTk):
         # vez, o comprovante passa a chegar sozinho e esta cobranca deixa de
         # ser necessaria para essa transportadora. Por isso o bloco vem DEPOIS
         # do pedido - quem nao usa SSW ja leu o que precisa e para ali.
-        ssw = self._bloco_ssw_email()
+        ssw = self._bloco_ssw_email(transportadora)
         filial = unidades[0] if len(unidades) == 1 else "Unidades diversas"
         return self.montar_email_transportadora(
             f"Solicitação de Comprovante de Entrega — {len(linhas)} CT-e(s)",
@@ -4257,8 +4339,14 @@ class AppLogistica(ctk.CTk):
         outlook = win32.Dispatch('Outlook.Application')
         mail = outlook.CreateItem(0)
         self._adicionar_destinatarios(mail, email_to, 1)
-        if email_cc:
-            self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
+        # O time do SSW so entra quando a transportadora usa SSW: nas demais
+        # nao ha nada para ele tratar.
+        copias = [email_cc]
+        if self.usa_ssw(transportadora):
+            copias.append(self.emails_time_ssw())
+        copia_final = self.tratar_emails("; ".join(c for c in copias if c))
+        if copia_final:
+            self._adicionar_destinatarios(mail, copia_final, 2, evitar=email_to)
         mail.Subject = (f"Solicitação de Comprovante de Entrega - {transportadora} "
                         f"- {datetime.now().strftime('%d/%m/%Y')}")
         self.anexar_logo(mail)

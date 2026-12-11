@@ -125,10 +125,31 @@ A transportadora responde ao próprio e-mail com os comprovantes em anexo.
 Transportadora que usa o sistema **SSW** pode parametrizá-lo para o comprovante
 chegar sozinho ao TMS Datafrete, sem responder e-mail nenhum. Preenchidos os
 três campos — endereço, token e CNPJ —, o e-mail passa a trazer essas
-instruções no fim, depois do pedido. Em branco, o e-mail sai sem essa parte.
+instruções no fim, depois do pedido.
 
 Os três só valem juntos: meio preenchido faria a transportadora configurar
 errado, então o bloco só aparece com os três.
+
+**Mas só vai para quem usa SSW.** A tabela do passo 3 tem a coluna **Usa SSW**,
+uma caixa por transportadora. Quem não está marcado recebe o e-mail limpo, só
+com o pedido do canhoto — instrução de um sistema que a transportadora não tem
+é ruído.
+
+A marca é da transportadora, não da máquina: fica no banco e vale para todo
+mundo. Como ela usa o nome normalizado, "BRASPRESS" e "Braspress " contam como
+a mesma empresa, igual ao resto do app.
+
+#### O time do SSW em cópia
+
+O quarto campo do passo 4 guarda o e-mail do time do SSW. Ele entra **em cópia
+apenas nas cobranças das transportadoras marcadas** — o time não tem o que
+tratar com quem não usa SSW, e encher a caixa dele com o resto só atrapalharia.
+
+Em cópia, e não no campo Para, porque a cobrança é dirigida à transportadora; o
+SSW acompanha para dar suporte à parametrização.
+
+Esse campo é opcional por conta própria: dá para ter a parametrização sem
+avisar o time, e vice-versa.
 
 **Esses valores não estão no código.** O repositório é público, e um token de
 integração publicado ali permitiria a qualquer um lançar ocorrência de entrega

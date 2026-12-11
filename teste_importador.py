@@ -1258,7 +1258,7 @@ checar("a altura da linha vem da grade, nao do texto",
        "grid_rowconfigure(" in _grade, True)
 # Sem a conta da ampliacao, a tabela encolhe numa tela a 125% ou 150%.
 checar("o espacamento acompanha a ampliacao do Windows",
-       _grade.count("self.px("), 7)
+       _grade.count("self.px("), 9)
 checar("e nenhuma medida ficou crua",
        [m for m in ("padx=14", "pady=8", "pady=9") if m in _grade], [])
 
@@ -1453,6 +1453,43 @@ _salvar_ssw = _salvar_ssw[:_salvar_ssw.index("def _bloco_ssw_email")]
 checar("salvar manda para o banco", "salvar_config_app" in _salvar_ssw, True)
 checar("e avisa quando so deu para salvar aqui",
        "Salvo só aqui" in _salvar_ssw, True)
+
+
+print("comprovante: quem usa SSW")
+# O time do SSW nao tem o que tratar com quem nao usa SSW, e instrucao de um
+# sistema que a transportadora nao tem e so ruido no e-mail.
+_marca = _fonte_app[_fonte_app.index("def usa_ssw"):]
+_marca = _marca[:_marca.index("def _status_ssw")]
+checar("a marca e por transportadora, pelo nome normalizado",
+       "chave_ssw_transportadora(transportadora)" in _marca, True)
+checar("e vai para o banco, nao fica so na maquina",
+       "salvar_config_app" in _marca, True)
+_chave = _fonte_app[_fonte_app.index("def chave_ssw_transportadora"):][:260]
+checar("grafia diferente da a mesma marca",
+       "normalizar_nome" in _chave, True)
+
+_bloco2 = _fonte_app[_fonte_app.index("def _bloco_ssw_email"):]
+_bloco2 = _bloco2[:_bloco2.index("def gerar_html_comprovante")]
+checar("o bloco do SSW so sai para quem foi marcado",
+       "if not self.usa_ssw(transportadora)" in _bloco2, True)
+
+_env = _fonte_app[_fonte_app.index("def _enviar_comprovante"):]
+_env = _env[:_env.index("def acao_disparar_comprovantes")]
+checar("o time do SSW entra so nas marcadas",
+       "if self.usa_ssw(transportadora)" in _env, True)
+checar("e entra em copia, nao como destinatario",
+       "copia_final, 2" in _env, True)
+checar("sem brigar com quem ja esta no para", "evitar=email_to" in _env, True)
+checar("o time do SSW e opcional por conta propria",
+       "SSW_TIME" in _fonte_app and "SSW_TIME" not in
+       _fonte_app[_fonte_app.index("CHAVES_SSW = ("):_fonte_app.index("# E-mail do time do SSW")],
+       True)
+
+# A tabela ganhou um controle numa coluna sem virar um segundo montador.
+_lt = _fonte_app[_fonte_app.index("def linha_tabela"):]
+_lt = _lt[:_lt.index("def moldura_tabela")]
+checar("a tabela aceita um widget numa coluna", "widgets" in _lt, True)
+checar("e as outras colunas seguem texto simples", "tk.Label(linha" in _lt, True)
 
 
 print()
