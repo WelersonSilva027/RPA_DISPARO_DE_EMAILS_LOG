@@ -4306,6 +4306,9 @@ class AppLogistica(ctk.CTk):
     def marcar_ssw(self, transportadora, ligado):
         self._gravar_marca(chave_ssw_transportadora(transportadora), ligado,
                            "SSW", transportadora)
+        # Marcar a primeira transportadora e o momento em que o time do SSW
+        # sem endereco passa a importar: o aviso do passo 4 aparece ali.
+        self._status_ssw()
 
     def usa_routech(self, transportadora):
         """Esta transportadora anexa o canhoto pelo ROUTECH?"""
@@ -4326,14 +4329,28 @@ class AppLogistica(ctk.CTk):
     def _status_ssw(self):
         if not hasattr(self, "lbl_ssw") or not self.lbl_ssw.winfo_exists():
             return
-        if self.parametros_ssw():
-            self.lbl_ssw.configure(
-                text="Preenchido: as instruções do SSW vão no e-mail.",
-                text_color=COLOR_SUCCESS)
-        else:
+        if not self.parametros_ssw():
             self.lbl_ssw.configure(
                 text="Em branco: o e-mail sai sem a parte do SSW.",
                 text_color=COLOR_TEXTO_SUAVE)
+            return
+
+        # O quarto campo e opcional, mas ficar em branco com transportadoras
+        # marcadas quase sempre e esquecimento, nao escolha: as instrucoes
+        # saem e o time do SSW nao fica sabendo de nenhuma delas.
+        marcadas = sum(1 for chave, valor in self.config_app.items()
+                       if chave.startswith(PREFIXO_SSW_TRANSP)
+                       and str(valor).strip() == "1")
+        if marcadas and not self.emails_time_ssw():
+            self.lbl_ssw.configure(
+                text=f"As instruções vão no e-mail, mas o time do SSW está sem "
+                     f"endereço — ele não entra em cópia de nenhuma das "
+                     f"{marcadas} transportadoras marcadas.",
+                text_color=COLOR_ACCENT)
+            return
+        self.lbl_ssw.configure(
+            text="Preenchido: as instruções do SSW vão no e-mail.",
+            text_color=COLOR_SUCCESS)
 
     def salvar_ssw(self):
         """Guarda a parametrizacao no banco, para valer em todas as maquinas."""

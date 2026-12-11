@@ -1586,6 +1586,17 @@ _sit = _sit[:_sit.index("def _janela_escolhida")
 checar("a previa confere o contato de todas as unidades",
        "dividir_por_destino" in _sit, True)
 
+# Os tres campos preenchidos e o time em branco: as instrucoes saiam e o time
+# do SSW nao ficava sabendo de nenhuma cobranca. Nada acusava isso na tela.
+_st = _fonte_app[_fonte_app.index("def _status_ssw"):]
+_st = _st[:_st.index("def salvar_ssw")]
+checar("a tela acusa o time do SSW sem endereco",
+       "PREFIXO_SSW_TRANSP" in _st and "emails_time_ssw" in _st, True)
+checar("so quando ha transportadora marcada", "if marcadas and not" in _st, True)
+_mk = _fonte_app[_fonte_app.index("def marcar_ssw"):]
+_mk = _mk[:_mk.index("def usa_routech")]
+checar("e o aviso aparece ao marcar a primeira", "_status_ssw()" in _mk, True)
+
 
 print()
 if _falhas:
