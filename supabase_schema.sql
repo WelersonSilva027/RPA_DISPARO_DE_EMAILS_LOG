@@ -88,6 +88,14 @@ ALTER TABLE public.historico_envios
 ALTER TABLE public.historico_envios
     ADD COLUMN IF NOT EXISTS data_ref DATE;
 
+-- Migracao para bases criadas antes da versao 36.4. Idempotente.
+-- Para quais enderecos o disparo saiu. Sem isto o unico jeito de saber se a
+-- cobranca foi enviada era esperar o transportador responder. O app grava e le
+-- a coluna quando ela existe, e cai no formato antigo quando nao existe, entao
+-- rodar esta migracao mais tarde nao perde nenhum disparo ja registrado.
+ALTER TABLE public.historico_envios
+    ADD COLUMN IF NOT EXISTS destinatarios TEXT;
+
 -- Ate a 35.6 a cobranca de XML gravava o tipo colado no nome da transportadora
 -- ("BRASPRESS (XML CTE)"), o que fazia a mesma empresa aparecer duas vezes em
 -- qualquer ranking. Aqui o sufixo vira coluna. O app sabe ler os dois formatos,

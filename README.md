@@ -151,6 +151,36 @@ O log diz quantos são e de qual unidade.
 > cobrados assim mesmo, somindo para sempre. Era o que fazia a cobrança
 > "falhar às vezes". Corrigido na 36.3.
 
+#### Como saber que o e-mail saiu
+
+O time da unidade remetente entra **em cópia automaticamente**, como já
+acontecia na cobrança de atraso e no preventivo — lá o campo de cópia vem
+preenchido com ele ao escolher a filial. Esta tela cobre várias unidades de uma
+vez, então cada e-mail leva o time **da unidade daquele lote**: quem despachou
+acompanha a cobrança da sua própria carga, e o time de SP não recebe a do PA.
+
+O campo "E-mails em cópia" do passo 2 continua valendo e **soma** a esses
+endereços. Ninguém aparece duas vezes: quem já está no "Para" não entra em
+cópia, e endereço repetido no cadastro entra uma vez só.
+
+Cada disparo é registrado com os endereços para onde saiu, visíveis na coluna
+**Enviado para** da Contabilização. Serve para provar o envio semanas depois,
+sem depender da caixa de entrada de ninguém.
+
+> Até a 36.3 a cobrança saía só para a transportadora e para o que fosse
+> digitado à mão no campo de cópia. Quem disparava não recebia nada, e a única
+> forma de saber se o e-mail tinha chegado era o transportador responder —
+> silêncio não distinguia "não recebeu" de "recebeu e não respondeu".
+
+Registros anteriores à 36.4 aparecem como **"não registrado"** nessa coluna, e
+não em branco: célula vazia se leria como "não foi enviado".
+
+> **Esta versão precisa de uma migração.** Rode [supabase_schema.sql](supabase_schema.sql)
+> no SQL Editor do Supabase para criar a coluna `destinatarios`. O script é
+> idempotente e pode ser rodado inteiro de novo. Enquanto a migração não for
+> feita o app funciona normalmente — a cópia para o time sai igual, só o rastro
+> não é gravado, e a coluna mostra "não registrado".
+
 #### Quem usa ROUTECH (passo 3)
 
 Parte dos parceiros anexa o canhoto no **ROUTECH**, o sistema de entregas da
@@ -636,6 +666,24 @@ diferentes:
 
 Desligar uma marca grava `""`, não apaga a linha: `config_app` também não aceita
 DELETE.
+
+### Compatibilidade do histórico: dois eixos, não um
+
+`historico_envios` ganhou colunas em momentos diferentes: `tipo` e `data_ref` na
+35.7, `destinatarios` na 36.4. O app tenta o formato mais completo e desce um
+degrau de cada vez, guardando o resultado em **dois sinalizadores separados** —
+`historico_estendido` e `destinatarios_ok`.
+
+Tratá-los como um só tinha um custo concreto: uma base com `tipo` mas sem
+`destinatarios` — o estado de qualquer instalação entre a 35.7 e a migração da
+36.4 — cairia direto para o formato mais antigo e **perderia o tipo junto**. A
+Contabilização deixaria de separar "Comprovante de entrega" das demais
+cobranças, sem erro visível.
+
+Cada degrau só desce quando o erro é "essa coluna não existe" (`42703` no
+SELECT, `PGRST204` no INSERT). Diante de queda de rede a operação para ali:
+repetir dobraria a espera, concluiria que o banco não tem colunas que ele tem
+e, num INSERT, poderia gravar o disparo duas vezes.
 
 A tabela `comprovantes_solicitados` não aceita DELETE, como as demais: apagar
 um registro faria o canhoto já cobrado voltar para a próxima leva. A consulta

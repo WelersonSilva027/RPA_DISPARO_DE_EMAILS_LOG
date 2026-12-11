@@ -160,6 +160,11 @@ def normalizar(evento):
         "unidade": sigla_unidade(evento.get("filial")),
         "usuario": str(evento.get("usuario") or "").strip() or SEM_USUARIO,
         "tipo": tipo,
+        # Para quais enderecos o disparo saiu. Vazio nos registros anteriores a
+        # 36.4 e nas bases que ainda nao rodaram a migracao - por isso a tela
+        # mostra "nao registrado" em vez de deixar a celula em branco, que
+        # pareceria "nao foi enviado".
+        "destinatarios": str(evento.get("destinatarios") or "").strip(),
         "pendente": bool(evento.get("pendente")),
     }
 

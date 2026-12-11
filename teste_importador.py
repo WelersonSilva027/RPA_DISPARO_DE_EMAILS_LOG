@@ -1070,15 +1070,29 @@ _lido = _b.carregar_historico()
 checar("le com as colunas novas", _lido[0]["tipo"], "xml_cte")
 checar("marca o banco como migrado", _b.historico_estendido, True)
 checar("pediu tipo e data_ref", "tipo" in _b.chamadas[0]["params"]["select"], True)
+checar("e tambem o rastro do envio",
+       "destinatarios" in _b.chamadas[0]["params"]["select"], True)
 
-_b = _Banco([_ERRO_COLUNA, [{"data_envio": "04/12/2026", "hora_envio": "14:40",
-                             "transportadora": "ALMAKS (XML CTE)", "qtd_notas": 5,
-                             "filial": "", "usuario": "fulano"}]])
+_b = _Banco([_ERRO_COLUNA, _ERRO_COLUNA,
+             [{"data_envio": "04/12/2026", "hora_envio": "14:40",
+               "transportadora": "ALMAKS (XML CTE)", "qtd_notas": 5,
+               "filial": "", "usuario": "fulano"}]])
 _lido = _b.carregar_historico()
 checar("banco sem migracao cai para as colunas antigas", len(_lido), 1)
 checar("e nao pede mais as colunas novas",
-       "tipo" in _b.chamadas[1]["params"]["select"], False)
+       "tipo" in _b.chamadas[2]["params"]["select"], False)
 checar("marca o banco como nao migrado", _b.historico_estendido, False)
+
+# Base com tipo mas sem destinatarios (a de hoje, antes da migracao 36.4):
+# perder o rastro nao pode levar junto o tipo, de que a Contabilizacao depende
+# para separar comprovante de cobranca.
+_b = _Banco([_ERRO_COLUNA, [dict(_linha_nova)]])
+_lido = _b.carregar_historico()
+checar("base sem o rastro mantem o tipo", _lido[0]["tipo"], "xml_cte")
+checar("e continua marcada como migrada", _b.historico_estendido, True)
+checar("so o rastro e dado por ausente", _b.destinatarios_ok, False)
+checar("sem pedir o formato mais antigo", len(_b.chamadas), 2)
+checar("e o destinatario volta vazio", _lido[0]["destinatarios"], "")
 
 _b = _Banco([_ERRO_REDE])
 checar("queda de rede devolve None (o cache local segue valendo)",
@@ -1095,13 +1109,23 @@ _b = _Banco([[]])
 checar("grava com as colunas novas", _b.registrar_historico(_evento), True)
 checar("mandou o tipo", _b.chamadas[0]["corpo"][0]["tipo"], "xml_cte")
 
-_b = _Banco([_ERRO_CACHE, []])
+_b = _Banco([_ERRO_CACHE, _ERRO_CACHE, []])
 checar("banco sem migracao ainda grava o disparo",
        _b.registrar_historico(_evento), True)
-checar("na segunda tentativa manda so as colunas antigas",
-       "tipo" in _b.chamadas[1]["corpo"][0], False)
+checar("na ultima tentativa manda so as colunas antigas",
+       "tipo" in _b.chamadas[2]["corpo"][0], False)
 checar("sem perder a quantidade de notas",
-       _b.chamadas[1]["corpo"][0]["qtd_notas"], 5)
+       _b.chamadas[2]["corpo"][0]["qtd_notas"], 5)
+
+# Base com tipo e sem rastro: grava o tipo, so larga o destinatario.
+_b = _Banco([_ERRO_CACHE, []])
+checar("base sem o rastro ainda grava o tipo",
+       _b.registrar_historico(dict(_evento, destinatarios="para: x@y.com")), True)
+checar("e e o rastro que fica de fora",
+       ("tipo" in _b.chamadas[1]["corpo"][0],
+        "destinatarios" in _b.chamadas[1]["corpo"][0]), (True, False))
+checar("o rastro ia na primeira tentativa",
+       _b.chamadas[0]["corpo"][0]["destinatarios"], "para: x@y.com")
 
 _b = _Banco([_ERRO_REDE])
 checar("queda de rede devolve falha", _b.registrar_historico(_evento), False)
@@ -1596,6 +1620,40 @@ checar("so quando ha transportadora marcada", "if marcadas and not" in _st, True
 _mk = _fonte_app[_fonte_app.index("def marcar_ssw"):]
 _mk = _mk[:_mk.index("def usa_routech")]
 checar("e o aviso aparece ao marcar a primeira", "_status_ssw()" in _mk, True)
+
+
+print("comprovante: saber que o e-mail saiu")
+_fonte_sync = open("supabase_sync.py", encoding="utf-8").read()
+_fonte_contab = open("contabilizacao.py", encoding="utf-8").read()
+# Sem o time da unidade em copia, a unica prova de envio era o transportador
+# responder - e silencio nao distingue "nao recebeu" de "nao respondeu".
+_lote = _fonte_app[_fonte_app.index("def _enviar_lote_comprovante"):]
+_lote = _lote[:_lote.index("def _texto_destinatarios")]
+checar("o time da unidade entra em copia, como nas demais cobrancas",
+       "self.emails_do_time(self.sigla_filial(u)) for u in unidades" in _lote, True)
+checar("o campo digitado continua valendo", "copias.append(email_cc)" in _lote, True)
+checar("e ninguem aparece duas vezes", "evitar=email_to" in _lote, True)
+checar("o log diz para onde o e-mail foi", "cópia:" in _lote, True)
+checar("e o disparo fica registrado com os destinatarios",
+       "destinatarios=self._texto_destinatarios" in _lote, True)
+
+# O registro so vale se sobreviver ao banco antigo.
+_gh = _fonte_sync[_fonte_sync.index("def _gravar_historico"):]
+_gh = _gh[:_gh.index("def _chave_historico")]
+checar("o rastro tem eixo proprio no banco", "destinatarios_ok" in _gh, True)
+checar("perder o rastro nao leva o tipo junto",
+       _gh.count("historico_estendido = False"), 1)
+checar("e queda de rede nunca repete o INSERT",
+       _gh.count("if not self._coluna_ausente():"), 2)
+
+# A Contabilizacao mostra o rastro; registro antigo diz isso, nao fica vazio.
+_det = _fonte_app[_fonte_app.index("COLUNAS_DETALHE_ENVIOS = ("):]
+_det = _det[:_det.index("LIMITE_RANKING_ENVIOS")]
+checar("a Contabilizacao tem a coluna do envio", "Enviado para" in _det, True)
+checar("e registro sem rastro nao parece nao enviado", "SEM_RASTRO" in _det, True)
+_norm = _fonte_contab[_fonte_contab.index("def normalizar("):]
+_norm = _norm[:_norm.index("def normalizar_lista")]
+checar("o normalizador carrega o rastro", '"destinatarios"' in _norm, True)
 
 
 print()

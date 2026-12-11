@@ -16,6 +16,9 @@ import contabilizacao
 # consultas caem automaticamente no conjunto antigo. Ver _coluna_ausente.
 CAMPOS_HISTORICO = "data_envio,hora_envio,transportadora,qtd_notas,filial,usuario"
 CAMPOS_HISTORICO_NOVO = CAMPOS_HISTORICO + ",tipo,data_ref"
+# A coluna de rastro chegou depois: base com tipo mas sem ela nao pode
+# perder o tipo junto.
+CAMPOS_HISTORICO_RASTRO = CAMPOS_HISTORICO_NOVO + ",destinatarios"
 
 
 def _pasta_do_app():
@@ -57,6 +60,7 @@ class SupabaseSync:
         # None = ainda nao se sabe se o banco tem as colunas tipo/data_ref.
         # True/False depois da primeira consulta ao historico.
         self.historico_estendido = None
+        self.destinatarios_ok = None
         self.session = requests.Session()
         self.recarregar_config()
 
@@ -80,6 +84,7 @@ class SupabaseSync:
         # Trocar de projeto e trocar de banco: o que valia para o anterior
         # nao vale para este.
         self.historico_estendido = None
+        self.destinatarios_ok = None
 
     def salvar_config(self, url, key):
         """Persiste URL e chave localmente e atualiza a configuracao ativa."""
@@ -384,7 +389,7 @@ class SupabaseSync:
             )
         return self._get_paginado("historico_envios", campos, order="id.desc")
 
-    def _linha_historico(self, evento, estendido):
+    def _linha_historico(self, evento, estendido, com_rastro):
         """Evento do app -> linha da tabela, com ou sem as colunas novas."""
         linha = {
             "data_envio": str(evento.get("data") or ""),
@@ -398,6 +403,10 @@ class SupabaseSync:
             linha["tipo"] = str(evento.get("tipo") or contabilizacao.TIPO_COBRANCA)
             if evento.get("data_ref"):
                 linha["data_ref"] = str(evento["data_ref"])[:10]
+        # Para quem o e-mail saiu. Eixo proprio: base sem a coluna grava o
+        # disparo do mesmo jeito, so sem o rastro.
+        if com_rastro and evento.get("destinatarios"):
+            linha["destinatarios"] = str(evento["destinatarios"])[:2000]
         return linha
 
     def _inserir_historico(self, linhas):
@@ -413,15 +422,33 @@ class SupabaseSync:
         return True
 
     def _gravar_historico(self, eventos):
-        """Insere tentando as colunas novas e caindo para as antigas se faltarem."""
+        """Insere tentando as colunas novas e caindo para as antigas se faltarem.
+
+        Os dois eixos sao independentes de proposito. `destinatarios` chegou na
+        36.4, muito depois de `tipo` e `data_ref`; tratados juntos, uma base com
+        `tipo` mas sem `destinatarios` perderia tambem o tipo, e a Contabilizacao
+        deixaria de separar os comprovantes das demais cobrancas.
+        """
+        if self.destinatarios_ok is not False:
+            if self._inserir_historico(
+                    [self._linha_historico(e, True, True) for e in eventos]):
+                self.destinatarios_ok = True
+                self.historico_estendido = True
+                return True
+            if not self._coluna_ausente():
+                return False
+            self.destinatarios_ok = False
+
         if self.historico_estendido is not False:
-            if self._inserir_historico([self._linha_historico(e, True) for e in eventos]):
+            if self._inserir_historico(
+                    [self._linha_historico(e, True, False) for e in eventos]):
                 self.historico_estendido = True
                 return True
             if not self._coluna_ausente():
                 return False
             self.historico_estendido = False
-        return self._inserir_historico([self._linha_historico(e, False) for e in eventos])
+        return self._inserir_historico(
+            [self._linha_historico(e, False, False) for e in eventos])
 
     @staticmethod
     def _chave_historico(evento):
@@ -442,12 +469,26 @@ class SupabaseSync:
         None e lista vazia significam coisas diferentes: None e falha de rede
         (o app mantem o cache local), [] e banco realmente sem historico.
         """
+        # Cada degrau so desce se o erro foi "coluna nao existe". Diante de uma
+        # queda de rede a busca para aqui: repetir no formato antigo dobraria a
+        # espera e concluiria que o banco nao tem colunas que ele tem.
         rows = None
-        if self.historico_estendido is not False:
+        if self.destinatarios_ok is not False and self.historico_estendido is not False:
+            rows = self._buscar_historico(CAMPOS_HISTORICO_RASTRO, limite)
+            if rows is not None:
+                self.destinatarios_ok = True
+                self.historico_estendido = True
+            elif not self._coluna_ausente():
+                return None
+            else:
+                self.destinatarios_ok = False
+        if rows is None and self.historico_estendido is not False:
             rows = self._buscar_historico(CAMPOS_HISTORICO_NOVO, limite)
             if rows is not None:
                 self.historico_estendido = True
-            elif self._coluna_ausente():
+            elif not self._coluna_ausente():
+                return None
+            else:
                 self.historico_estendido = False
         if rows is None and self.historico_estendido is False:
             rows = self._buscar_historico(CAMPOS_HISTORICO, limite)
@@ -464,6 +505,7 @@ class SupabaseSync:
                 "usuario": str(r.get("usuario") or ""),
                 "tipo": str(r.get("tipo") or ""),
                 "data_ref": str(r.get("data_ref") or ""),
+                "destinatarios": str(r.get("destinatarios") or ""),
             }
             for r in rows
         ]

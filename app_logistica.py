@@ -215,7 +215,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "36.3"
+VERSAO_APP = "36.4"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -995,16 +995,22 @@ class AppLogistica(ctk.CTk):
             except Exception as e:
                 messagebox.showerror("Erro", str(e))
 
-    def registrar_historico(self, transp, qtd, filial="", tipo=contab.TIPO_COBRANCA):
+    def registrar_historico(self, transp, qtd, filial="", tipo=contab.TIPO_COBRANCA,
+                            destinatarios=""):
         """Grava um disparo no banco e no cache local.
 
         O que nao chegou ao banco fica marcado como pendente. Sem essa marca a
         sincronizacao seguinte trocaria o cache local pela lista remota - que
         nao contem o disparo - e o envio feito com o Supabase fora do ar
         desapareceria da contabilizacao sem deixar rastro.
+
+        `destinatarios` guarda para onde o e-mail saiu. Sem isso, saber se uma
+        cobranca foi enviada dependia de o transportador responder - e silencio
+        nao distinguia "nao recebeu" de "recebeu e nao respondeu".
         """
         agora = datetime.now()
         evento = {
+            "destinatarios": str(destinatarios or ""),
             "data": agora.strftime("%d/%m/%Y"),
             "hora": agora.strftime("%H:%M"),
             "transportadora": str(transp).strip(),
@@ -3849,7 +3855,9 @@ class AppLogistica(ctk.CTk):
         # --- 2. recorte ---
         c2 = self.cartao(passos, 2, "Escolher os dias e a cópia",
                          "Marque os dias de entrega que quer cobrar. Entregas "
-                         "já cobradas não voltam: cada canhoto é pedido uma vez só.")
+                         "já cobradas não voltam: cada canhoto é pedido uma vez "
+                         "só. O time da unidade remetente entra em cópia "
+                         "automaticamente, como nas demais cobranças.")
         grade = ctk.CTkFrame(c2, fg_color="transparent")
         grade.pack(fill="x")
         grade.grid_columnconfigure(0, weight=0)
@@ -3858,8 +3866,9 @@ class AppLogistica(ctk.CTk):
         ctk.CTkLabel(grade, text="Buscar entregas de", font=FONTE_ROTULO,
                      text_color=COLOR_TEXTO_SUAVE, anchor="w").grid(
             row=0, column=0, sticky="w", pady=(0, 4))
-        ctk.CTkLabel(grade, text="E-mails em cópia", font=FONTE_ROTULO,
-                     text_color=COLOR_TEXTO_SUAVE, anchor="w").grid(
+        ctk.CTkLabel(grade, text="E-mails em cópia (além do time da unidade)",
+                     font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
+                     anchor="w").grid(
             row=0, column=1, sticky="w", padx=(12, 0), pady=(0, 4))
 
         self.var_janela_comprov = ctk.StringVar(
@@ -4498,9 +4507,16 @@ class AppLogistica(ctk.CTk):
         outlook = win32.Dispatch('Outlook.Application')
         mail = outlook.CreateItem(0)
         self._adicionar_destinatarios(mail, email_to, 1)
+        # O time da unidade remetente entra em copia, como ja acontece na
+        # cobranca de atraso e no preventivo - la o campo de copia ja vem
+        # preenchido com ele ao escolher a filial. Esta tela cobre varias
+        # unidades de uma vez, entao cada e-mail leva o time da unidade
+        # daquele lote: quem despachou acompanha a cobranca da sua carga, e
+        # saber que o disparo saiu deixa de depender da resposta de ninguem.
+        copias = [self.emails_do_time(self.sigla_filial(u)) for u in unidades]
+        copias.append(email_cc)
         # O time do SSW so entra quando a transportadora usa SSW: nas demais
         # nao ha nada para ele tratar.
-        copias = [email_cc]
         if self.usa_ssw(transportadora):
             copias.append(self.emails_time_ssw())
         copia_final = self.tratar_emails("; ".join(c for c in copias if c))
@@ -4511,10 +4527,22 @@ class AppLogistica(ctk.CTk):
         self.anexar_logo(mail)
         mail.HTMLBody = self.gerar_html_comprovante(transportadora, linhas)
         mail.Send()
-        self.registrar_historico(transportadora, len(linhas), filial=filial,
-                                 tipo=contab.TIPO_COMPROVANTE)
+        self.registrar_historico(
+            transportadora, len(linhas), filial=filial,
+            tipo=contab.TIPO_COMPROVANTE,
+            destinatarios=self._texto_destinatarios(email_to, copia_final))
         self._marcar_comprovantes(transportadora, linhas)
+        self.log(f"   ✉️ {transportadora} · {', '.join(unidades)} → "
+                 f"{email_to}" + (f" (cópia: {copia_final})" if copia_final else ""))
         return True
+
+    @staticmethod
+    def _texto_destinatarios(para, copia):
+        """Como o disparo fica registrado no historico, para conferir depois."""
+        partes = [f"para: {para}"] if para else []
+        if copia:
+            partes.append(f"cópia: {copia}")
+        return " | ".join(partes)
 
     def acao_disparar_comprovantes(self):
         grupos = getattr(self, "_grupos_comprov_atual", None)
@@ -4597,7 +4625,11 @@ class AppLogistica(ctk.CTk):
     COLUNAS_DETALHE_ENVIOS = (("Data", 2, "w"), ("Hora", 1, "w"),
                               ("Transportadora", 4, "w"), ("Tipo", 3, "w"),
                               ("Unidade", 2, "w"), ("Notas", 1, "e"),
-                              ("Responsável", 3, "w"))
+                              ("Responsável", 3, "w"), ("Enviado para", 5, "w"))
+
+    # Registro anterior a 36.4, ou base sem a coluna: o rastro nao existe. Dizer
+    # isso e melhor do que celula vazia, que se le como "nao foi enviado".
+    SEM_RASTRO = "não registrado"
 
     LIMITE_RANKING_ENVIOS = 20
     LIMITE_DETALHE_ENVIOS = 80
@@ -4847,8 +4879,11 @@ class AppLogistica(ctk.CTk):
                 detalhe, self.COLUNAS_DETALHE_ENVIOS,
                 [("⚠️ " if ev["pendente"] else "") + ev["data"], ev["hora"],
                  ev["transportadora"], contab.ROTULO_TIPO.get(ev["tipo"], ev["tipo"]),
-                 ev["unidade"], contab.numero(ev["qtd_notas"]), ev["usuario"]],
-                cores={5: COLOR_SUCCESS}, destaque=(5,))
+                 ev["unidade"], contab.numero(ev["qtd_notas"]), ev["usuario"],
+                 ev["destinatarios"] or self.SEM_RASTRO],
+                cores={5: COLOR_SUCCESS,
+                       7: COLOR_TEXTO if ev["destinatarios"] else COLOR_TEXTO_SUAVE},
+                destaque=(5,), quebra=320)
 
     # --- RELATÓRIO HTML DA CONTABILIZAÇÃO ---
     def _figura_envios_base64(self, titulo, rotulos, valores, cor, horizontal=False):
