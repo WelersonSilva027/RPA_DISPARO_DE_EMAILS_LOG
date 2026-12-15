@@ -215,7 +215,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "36.4"
+VERSAO_APP = "36.5"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -1938,7 +1938,16 @@ class AppLogistica(ctk.CTk):
         if not email_to:
             self.log(f"⚠️ Sem e-mail para {target}.")
             return
-        
+
+        # O e-mail sai direto, sem passar pelo rascunho do Outlook. Antes a
+        # janela aberta era a confirmacao; sem ela, um clique errado no menu
+        # manda cobranca para a transportadora e nao ha como voltar atras.
+        if not messagebox.askyesno(
+                "Confirmar disparo individual",
+                f"Enviar a cobrança de {len(df_target)} nota(s) para {target}?\n\n"
+                f"O e-mail é enviado na hora, sem abrir rascunho."):
+            return
+
         corpo = self.gerar_html_cobranca(target, df_target)
         try:
             outlook = win32.Dispatch('Outlook.Application')
@@ -1949,7 +1958,7 @@ class AppLogistica(ctk.CTk):
             mail.Subject = f"Pendência de Entrega - {target} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
             self.anexar_logo(mail)
             mail.HTMLBody = corpo
-            mail.Display()
+            mail.Send()
             self.registrar_historico(target, len(df_target))
             self.log(f"✅ Enviado para {target}!")
             messagebox.showinfo("Sucesso", f"Enviado para {target}")
@@ -2375,7 +2384,15 @@ class AppLogistica(ctk.CTk):
         if not email_to:
             messagebox.showerror("Erro", "Sem e-mail cadastrado.")
             return
-        
+
+        # Mesma razao do disparo individual de atraso: sem o rascunho do
+        # Outlook no caminho, a confirmacao aqui e a unica chance de parar.
+        if not messagebox.askyesno(
+                "Confirmar preventivo individual",
+                f"Enviar o acompanhamento preventivo de {len(df_t)} nota(s) "
+                f"para {target}?\n\nO e-mail é enviado na hora, sem abrir rascunho."):
+            return
+
         try:
             outlook = win32.Dispatch('Outlook.Application')
             mail = outlook.CreateItem(0)
@@ -2384,8 +2401,9 @@ class AppLogistica(ctk.CTk):
             mail.Subject = f"Acompanhamento Preventivo - {target} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
             self.anexar_logo(mail)
             mail.HTMLBody = self.gerar_html_preventivo(target, df_t)
-            mail.Display()
+            mail.Send()
             self.registrar_historico(target, len(df_t), tipo=contab.TIPO_PREVENTIVO)
+            self.log(f"✅ Preventivo enviado para {target} ({len(df_t)} notas).")
             messagebox.showinfo("Sucesso", f"Preventivo enviado para {target}!")
         except Exception as e: messagebox.showerror("Erro", str(e))
 
@@ -2916,8 +2934,14 @@ class AppLogistica(ctk.CTk):
             self._adicionar_destinatarios(mail, email_time, 1)
             mail.Subject = f"Ação Necessária: Divergências de Dados - {self.filial_atual}"
             mail.HTMLBody = self.gerar_html_auditoria(df_envio)
+            # Este continua em rascunho de proposito: vai para o time interno,
+            # e quem manda costuma escrever uma linha antes de enviar. A
+            # mensagem nao pode dizer "enviado" - o e-mail ainda esta aberto.
             mail.Display()
-            messagebox.showinfo("Sucesso", "Relatório de Auditoria enviado!")
+            messagebox.showinfo(
+                "Rascunho aberto",
+                "O relatório de auditoria foi aberto no Outlook.\n"
+                "Confira e clique em Enviar.")
         except Exception as e: 
             messagebox.showerror("Erro Outlook", str(e))
 
@@ -5311,7 +5335,8 @@ class AppLogistica(ctk.CTk):
                     
                 mail.HTMLBody = corpo
                 mail.Send()
-                self.registrar_historico(t, len(df_t), tipo=contab.TIPO_XML)
+                self.registrar_historico(t, len(df_t), filial=self.filial_xml,
+                                         tipo=contab.TIPO_XML)
                 self.log(f"✅ E-mail XML enviado para {t}.")
                 count += 1
                 self.update()
@@ -5356,8 +5381,12 @@ class AppLogistica(ctk.CTk):
             self.anexar_logo(mail)
                 
             mail.HTMLBody = corpo
-            mail.Display()
-            self.registrar_historico(target, len(df_target), tipo=contab.TIPO_XML)
+            mail.Send()
+            # A tela de XML tem filial propria, detectada na planilha, e ela
+            # pode nao ser a filial em foco no topo do app. Sem passar isto o
+            # disparo entrava na Contabilizacao pela unidade errada.
+            self.registrar_historico(target, len(df_target), filial=self.filial_xml,
+                                     tipo=contab.TIPO_XML)
             self.log(f"✅ E-mail XML individual enviado para {target}.")
             messagebox.showinfo("Sucesso", f"Enviado para {target}!")
         except Exception as e:

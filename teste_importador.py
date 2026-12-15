@@ -1656,6 +1656,69 @@ _norm = _norm[:_norm.index("def normalizar_lista")]
 checar("o normalizador carrega o rastro", '"destinatarios"' in _norm, True)
 
 
+print("disparo: envia direto, e so depois de confirmar")
+# Os disparos individuais abriam o rascunho do Outlook e a pessoa conferia
+# antes de clicar em Enviar. Agora saem sozinhos - e a janela que era a
+# conferencia deixou de existir, entao a confirmacao passa a ser obrigatoria:
+# sem ela um clique errado no menu manda cobranca e nao ha como voltar atras.
+_arvore = ast.parse(_fonte_app)
+_metodos = {n.name: n for n in ast.walk(_arvore) if isinstance(n, ast.FunctionDef)}
+
+def _chamadas(no):
+    """[(linha, texto)] de cada chamada dentro do metodo, em ordem."""
+    saida = []
+    for sub in ast.walk(no):
+        if not isinstance(sub, ast.Call):
+            continue
+        alvo = sub.func
+        nome = (alvo.attr if isinstance(alvo, ast.Attribute)
+                else getattr(alvo, "id", ""))
+        saida.append((sub.lineno, nome))
+    return sorted(saida)
+
+DISPAROS = ["acao_disparar", "acao_disparar_individual",
+            "acao_disparar_preventivo_geral", "acao_disparar_preventivo_individual",
+            "acao_disparar_xml", "acao_disparar_individual_xml",
+            "_enviar_lote_comprovante"]
+
+for _nome in DISPAROS:
+    _no = _metodos.get(_nome)
+    _chs = _chamadas(_no) if _no else []
+    _nomes_ch = [c for _l, c in _chs]
+    checar(f"{_nome}: nao abre rascunho", "Display" in _nomes_ch, False)
+    checar(f"{_nome}: envia de fato", "Send" in _nomes_ch, True)
+
+# A confirmacao e por disparo individual; o lote confirma no proprio botao, e
+# o lote de comprovantes confirma em acao_disparar_comprovantes.
+for _nome in ("acao_disparar_individual", "acao_disparar_preventivo_individual",
+              "acao_disparar_individual_xml"):
+    _chs = _chamadas(_metodos[_nome])
+    _envios = [l for l, c in _chs if c == "Send"]
+    _perguntas = [l for l, c in _chs if c == "askyesno"]
+    checar(f"{_nome}: pergunta antes de enviar", bool(_perguntas), True)
+    # Sem Send o metodo nao envia nada, e a checagem acima ja acusou o que
+    # importa. Aqui so nao se pode estourar: um teste que quebra esconde as
+    # falhas seguintes.
+    checar(f"{_nome}: e a pergunta vem antes do envio",
+           bool(_perguntas) and bool(_envios)
+           and min(_perguntas) < min(_envios), True)
+
+# O relatorio interno de auditoria segue em rascunho de proposito - mas nao
+# pode mais dizer "enviado" com o e-mail ainda aberto na tela.
+_aud = _fonte_app[_fonte_app.index("def enviar_email_interno"):]
+_aud = _aud[:_aud.index("def abrir_historico_divergencias")]
+checar("o relatorio interno continua em rascunho", "mail.Display()" in _aud, True)
+checar("e nao afirma que foi enviado", "enviado!" in _aud, False)
+checar("dizendo o que realmente aconteceu", "Rascunho aberto" in _aud, True)
+
+# A tela de XML tem filial propria: registrar sem ela joga o disparo na
+# unidade que estiver em foco no topo do app, que costuma ser outra.
+for _nome in ("acao_disparar_xml", "acao_disparar_individual_xml"):
+    _corpo = ast.get_source_segment(_fonte_app, _metodos[_nome])
+    checar(f"{_nome}: contabiliza pela filial da planilha",
+           "filial=self.filial_xml" in _corpo, True)
+
+
 print()
 if _falhas:
     print(f"{len(_falhas)} FALHA(S): " + "; ".join(_falhas))

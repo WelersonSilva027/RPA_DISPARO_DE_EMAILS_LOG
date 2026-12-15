@@ -62,6 +62,27 @@ trava olhava só o nome, e as pendências da segunda filial do dia ficavam sem
 cobrança — o log apenas dizia "já enviado". Tudo o que sai aparece em
 **Contabilização** (ver 3.2).
 
+#### Todo disparo sai na hora, depois de confirmar
+
+Os botões "enviar apenas para esta" — de atraso, preventivo e XML CTE — abriam
+o rascunho no Outlook para conferência antes de enviar. Isso existia para
+validar datas e conteúdo quando as telas eram novas. A partir da **36.5** eles
+enviam direto, como os disparos em lote sempre fizeram.
+
+A janela do rascunho era, na prática, a última chance de desistir. Com ela fora
+do caminho, **os três passam a pedir confirmação**, dizendo quantas notas vão e
+para quem. Antes, o individual de atraso e o de preventivo não perguntavam
+nada: só o do XML perguntava.
+
+> Havia um efeito colateral do rascunho: o app registrava o disparo na
+> Contabilização e dizia "enviado com sucesso" **no momento em que a janela
+> abria** — mesmo que você a fechasse sem enviar. O número contava e-mails que
+> nunca saíram. Com o envio direto, registro e envio passam a ser a mesma coisa.
+
+O único e-mail que continua abrindo rascunho é o **relatório de auditoria para
+o time interno**, em Auditoria — quem manda costuma escrever uma linha antes de
+enviar. A mensagem desse agora diz "rascunho aberto", e não "enviado".
+
 ### 3.1. Fechar o dia: o relatório de entregas
 
 **Entregas do Dia** monta a imagem que vai para o grupo de gestão — uma por
@@ -666,6 +687,21 @@ diferentes:
 
 Desligar uma marca grava `""`, não apaga a linha: `config_app` também não aceita
 DELETE.
+
+### A cobrança de XML tem filial própria
+
+A tela de XML CTE detecta a filial **na própria planilha** (`self.filial_xml`),
+e ela não precisa coincidir com a filial escolhida no topo do app
+(`self.filial_atual`). O assunto do e-mail e a busca de contatos já usavam a
+filial da planilha; só o registro na Contabilização não, porque
+`registrar_historico` caía no padrão `self.filial_atual`.
+
+O efeito era silencioso: carregar uma planilha de GO com SP em foco jogava
+todos os disparos de XML para SP na Contabilização. Nada falhava, e o número
+por unidade ficava errado. Corrigido na 36.5, nos dois disparos da tela.
+
+Vale como regra geral: **tela com filial própria tem de passar `filial=`
+explicitamente** ao registrar o histórico.
 
 ### Compatibilidade do histórico: dois eixos, não um
 
