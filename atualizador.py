@@ -247,6 +247,13 @@ goto esperar
 
 :trocar
 echo Instalando a versao nova...
+
+rem Antes de tocar na instalacao que funciona, conferir que a versao nova
+rem tem mesmo o executavel. Um antivirus que apague o arquivo recem-baixado
+rem deixa a pasta no lugar, cheia de arquivos de apoio: sem esta guarda a
+rem troca seguia e levava junto a unica copia boa que existia na maquina.
+if not exist "%NOVA%\\{nome_exe}" goto semexe
+
 set TROCA=0
 
 :tentar
@@ -261,6 +268,12 @@ goto tentar
 :instalar
 move /y "%NOVA%" "%PASTA%" >nul 2>&1
 if errorlevel 1 goto restaurar
+
+rem A mesma conferencia depois da troca: o antivirus pode remover o
+rem executavel entre a verificacao acima e este ponto. Sem isto o script
+rem seguia como se tivesse dado certo, o start falhava em silencio e a
+rem limpeza apagava a versao anterior - o usuario ficava sem aplicativo.
+if not exist "%EXE%" goto restaurar
 
 >>"%LOG%" echo [%DATE% %TIME%] troca concluida, reabrindo
 echo Pronto. Reabrindo...
@@ -281,8 +294,50 @@ goto limpar
 :restaurar
 >>"%LOG%" echo [%DATE% %TIME%] falha ao instalar a nova - restaurando a anterior
 echo Falha ao instalar a versao nova. Restaurando a anterior...
+
+rem Ha dois caminhos ate aqui. No primeiro o move nem aconteceu e a pasta
+rem nao existe. No segundo ela existe com a versao nova sem executavel, e
+rem precisa sair da frente - mas so quando a anterior esta ali para voltar,
+rem senao um erro de disco deixaria a maquina sem nenhuma das duas.
+if exist "%ANTERIOR%" if exist "%PASTA%" rmdir /s /q "%PASTA%" >nul 2>&1
 move /y "%ANTERIOR%" "%PASTA%" >nul 2>&1
+if not exist "%EXE%" goto semresgate
+
+>>"%LOG%" echo [%DATE% %TIME%] versao anterior restaurada
+echo A versao anterior foi restaurada e continua funcionando.
 start "" "%EXE%"
+goto fim
+
+:semresgate
+>>"%LOG%" echo [%DATE% %TIME%] NAO foi possivel restaurar - sem executavel
+echo.
+echo Nao foi possivel restaurar a versao anterior.
+echo.
+echo Se isto aconteceu logo apos a atualizacao, o antivirus provavelmente
+echo removeu o executavel. Procure a TI antes de baixar de novo: baixar
+echo outra vez sem liberar o aplicativo no antivirus repete o problema.
+echo.
+echo Registro desta atualizacao: %LOG%
+echo.
+pause
+goto fim
+
+:semexe
+>>"%LOG%" echo [%DATE% %TIME%] versao nova sem executavel - instalacao cancelada
+echo.
+echo A versao baixada esta incompleta: o executavel nao veio junto.
+echo Isso costuma ser o antivirus removendo o arquivo apos o download.
+echo.
+echo NADA foi alterado: a versao instalada continua no lugar e funcionando.
+echo Fale com a TI para liberar o aplicativo no antivirus.
+echo.
+
+rem O pacote baixado esta incompleto e nao serve para nada - sao centenas
+rem de MB. Nao ha evidencia a guardar: o arquivo que a TI quer examinar e
+rem justamente o que sumiu. A instalacao nao foi tocada ate aqui.
+if defined EXTRACAO rmdir /s /q "%EXTRACAO%" >nul 2>&1
+
+pause
 goto fim
 
 :falhou

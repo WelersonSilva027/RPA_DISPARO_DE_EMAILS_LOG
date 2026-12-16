@@ -22,6 +22,17 @@ def checar(descricao, obtido, esperado):
         _falhas.append(descricao)
 
 
+def vem_antes(texto, primeiro, segundo):
+    """True so se os dois trechos existem e estao nessa ordem.
+
+    Com texto.index cru, uma checagem de ordem ESTOURA quando a ancora some
+    - e um teste que quebra interrompe a suite e esconde todas as checagens
+    seguintes. Ordem errada e ancora ausente sao ambas falhas, nao acidentes.
+    """
+    i, j = texto.find(primeiro), texto.find(segundo)
+    return i >= 0 and j >= 0 and i < j
+
+
 print("normalizacao")
 checar("espaco inquebravel vira espaco comum",
        imp.normalizar_nome("ALMAKS TRANSPORTES E COMERCIO\xa0LTDA"),
@@ -262,7 +273,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # processo" nas 15 tentativas e ninguem recebia a versao nova.
     checar("sai da pasta antes de tentar renomear", 'cd /d "%~dp0"' in texto, True)
     checar("o cd vem antes do primeiro move",
-           texto.index('cd /d "%~dp0"') < texto.index("move /y"), True)
+           vem_antes(texto, 'cd /d "%~dp0"', "move /y"), True)
     checar("registra o resultado num log", "_atualizacao.log" in texto, True)
 
     # Com Git ou utilitarios Unix no PATH, "find" e "timeout" resolvem para as
@@ -347,7 +358,137 @@ with tempfile.TemporaryDirectory() as tmp:
     checar("insiste para apagar a versao anterior", ":limpar" in texto, True)
     checar("mas desiste em vez de travar a janela", "LIMPEZA% GEQ" in texto, True)
     checar("so limpa depois de reabrir o app",
-           texto.index('start "" "%EXE%"') < texto.index(":limpar"), True)
+           vem_antes(texto, 'start "" "%EXE%"', ":limpar"), True)
+
+    # Dezembro/2026: o antivirus removeu o executavel recem-baixado numa
+    # maquina do time. O script trocava a pasta assim mesmo e, mais adiante,
+    # apagava a versao anterior - a maquina ficava sem aplicativo nenhum e
+    # sem como voltar. Daqui em diante a troca so avanca com o .exe em maos.
+    _exe = chr(92) + "RPA_DISPARO_DE_EMAILS_LOG.exe"
+    checar("nao instala um pacote sem executavel",
+           'if not exist "%NOVA%' + _exe + '" goto semexe' in texto, True)
+    checar("a conferencia vem antes de mexer na instalacao",
+           vem_antes(texto, "goto semexe", 'move /y "%PASTA%"'), True)
+    checar("e confere de novo depois da troca",
+           'if not exist "%EXE%" goto restaurar' in texto, True)
+    checar("so apaga a versao anterior depois dessa conferencia",
+           vem_antes(texto, 'if not exist "%EXE%" goto restaurar',
+                     ":limpar"), True)
+
+    # Restaurar e devolver a anterior ao lugar. A pasta ocupada precisa sair
+    # da frente, mas so quando ha mesmo uma anterior para voltar: senao um
+    # erro de disco deixaria a maquina sem nenhuma das duas.
+    checar("tira a pasta da frente apenas com a anterior em maos",
+           'if exist "%ANTERIOR%" if exist "%PASTA%" rmdir' in texto, True)
+    checar("e avisa quando nem a anterior volta",
+           'if not exist "%EXE%" goto semresgate' in texto, True)
+
+    # Um goto para um rotulo inexistente faz o cmd encerrar o script na hora,
+    # no meio da troca, sem erro na tela. A conferencia e barata.
+    _linhas = [l.strip() for l in texto.splitlines()
+               if not l.strip().lower().startswith("rem ")]
+    _rotulos = {l[1:] for l in _linhas
+                if l.startswith(":") and not l.startswith("::")}
+    _gotos = {l.split("goto", 1)[1].strip() for l in _linhas if "goto " in l}
+    checar("todo goto tem um rotulo correspondente", sorted(_gotos - _rotulos), [])
+    checar("e nenhum rotulo ficou orfao", sorted(_rotulos - _gotos), [])
+
+# ---------------------------------------------------------------------------
+# A troca de versao, rodada de verdade pelo cmd.exe. As checagens acima leem
+# o script; estas executam. O executavel de mentira e o where.exe do proprio
+# Windows - um programa inofensivo que serve so para existir ou sumir.
+# ---------------------------------------------------------------------------
+print("troca de versao, executando o script")
+
+import subprocess
+
+_MODELO = os.path.join(os.environ.get("SystemRoot", "C:" + chr(92) + "Windows"),
+                       "System32", "where.exe")
+
+if os.name != "nt" or not os.path.isfile(_MODELO):
+    print("  -- pulado: estes casos so rodam no Windows")
+else:
+    def _rodar_troca(base, com_exe_novo, some_depois_da_troca):
+        """Monta instalacao + versao nova e executa o .bat.
+
+        Devolve (existe_app, marca_instalada, sobrou_anterior, log).
+        """
+        app = os.path.join(base, "RPA_DISPARO_DE_EMAILS_LOG")
+        extracao = os.path.join(base, "_rpa_nova_versao")
+        nova = os.path.join(extracao, "RPA_DISPARO_DE_EMAILS_LOG")
+        os.makedirs(app)
+        os.makedirs(nova)
+        shutil.copy(_MODELO, os.path.join(app, "RPA_DISPARO_DE_EMAILS_LOG.exe"))
+        open(os.path.join(app, "marca.txt"), "w").write("ANTIGA")
+        open(os.path.join(nova, "marca.txt"), "w").write("NOVA")
+        if com_exe_novo:
+            shutil.copy(_MODELO, os.path.join(nova, "RPA_DISPARO_DE_EMAILS_LOG.exe"))
+
+        caminho = atualizador.montar_script_troca(
+            app, nova, "RPA_DISPARO_DE_EMAILS_LOG.exe", pid=999999,
+            pasta_script=base, pasta_extracao=extracao)
+        script = open(caminho, encoding="utf-8").read()
+
+        # O antivirus apagando o executavel JA instalado nao se reproduz sob
+        # encomenda: o del entra no script, logo apos a troca, para levar a
+        # execucao ao bloco de restauracao - que e o codigo sob teste.
+        if some_depois_da_troca:
+            script = script.replace(
+                'move /y "%NOVA%" "%PASTA%" >nul 2>&1',
+                'move /y "%NOVA%" "%PASTA%" >nul 2>&1\r\ndel /q "%EXE%" >nul 2>&1', 1)
+        # Sem isto cada caso pisca uma janela de console na tela de quem roda
+        # os testes. Que o start aponta para o lugar certo as checagens de
+        # leitura ja garantem; aqui o que importa e o aplicativo sobreviver.
+        script = script.replace('start "" "%EXE%"', "rem start")
+        open(caminho, "w", encoding="utf-8").write(script)
+
+        # stdin fechado: os avisos terminam em "pause", que sem isto ficaria
+        # esperando uma tecla para sempre.
+        subprocess.run(["cmd.exe", "/c", caminho], stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=120, cwd=base)
+
+        exe = os.path.join(app, "RPA_DISPARO_DE_EMAILS_LOG.exe")
+        marca = os.path.join(app, "marca.txt")
+        log = os.path.join(base, "_atualizacao.log")
+        return (os.path.isfile(exe),
+                open(marca).read() if os.path.isfile(marca) else "",
+                os.path.isdir(app + ".anterior"),
+                open(log, encoding="utf-8", errors="replace").read()
+                if os.path.isfile(log) else "")
+
+    # A) o pacote chega sem o executavel: nada pode ser tocado.
+    with tempfile.TemporaryDirectory() as tmp:
+        _exe, _marca, _sobrou, _log = _rodar_troca(tmp, com_exe_novo=False,
+                                                   some_depois_da_troca=False)
+        checar("pacote incompleto: o aplicativo continua de pe", _exe, True)
+        checar("pacote incompleto: e continua sendo a versao antiga", _marca, "ANTIGA")
+        checar("pacote incompleto: nao sobra pasta .anterior", _sobrou, False)
+        checar("pacote incompleto: o log explica o cancelamento",
+               "instalacao cancelada" in _log, True)
+        checar("pacote incompleto: a casca do download e removida",
+               os.path.isdir(os.path.join(tmp, "_rpa_nova_versao")), False)
+
+    # B) o executavel some depois da troca: a anterior volta ao lugar.
+    with tempfile.TemporaryDirectory() as tmp:
+        _exe, _marca, _sobrou, _log = _rodar_troca(tmp, com_exe_novo=True,
+                                                   some_depois_da_troca=True)
+        checar("executavel removido: o aplicativo volta a existir", _exe, True)
+        checar("executavel removido: e e a versao que funcionava", _marca, "ANTIGA")
+        checar("executavel removido: a pasta .anterior nao fica para tras",
+               _sobrou, False)
+        checar("executavel removido: o log registra a restauracao",
+               "versao anterior restaurada" in _log, True)
+
+    # C) o caminho normal continua normal.
+    with tempfile.TemporaryDirectory() as tmp:
+        _exe, _marca, _sobrou, _log = _rodar_troca(tmp, com_exe_novo=True,
+                                                   some_depois_da_troca=False)
+        checar("atualizacao normal: instala a versao nova", _marca, "NOVA")
+        checar("atualizacao normal: com o executavel no lugar", _exe, True)
+        checar("atualizacao normal: limpa a pasta anterior", _sobrou, False)
+        checar("atualizacao normal: o log diz que concluiu",
+               "troca concluida" in _log, True)
+
 
 print("pacote ZIP")
 with tempfile.TemporaryDirectory() as tmp:

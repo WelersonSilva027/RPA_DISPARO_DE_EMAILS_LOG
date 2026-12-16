@@ -365,6 +365,11 @@ reabre já atualizado — você não precisa baixar nada à mão.
 Se a atualização falhar, o app volta sozinho para a versão anterior e continua
 funcionando. Avise a equipe de desenvolvimento.
 
+**Se o antivírus apagar o download**, a atualização é cancelada e a versão que
+está instalada continua no lugar, funcionando. A janela diz o que aconteceu.
+Não adianta baixar de novo: peça à TI para liberar o aplicativo no antivírus
+antes de tentar outra vez.
+
 ---
 
 ## Para manter (equipe de desenvolvimento)
@@ -725,3 +730,43 @@ A tabela `comprovantes_solicitados` não aceita DELETE, como as demais: apagar
 um registro faria o canhoto já cobrado voltar para a próxima leva. A consulta
 corta em `VALIDADE_COMPROVANTES` (120 dias) de data de entrega, mais do que a
 maior janela da tela, para não crescer sem limite.
+
+### A atualização nunca deixa a máquina sem aplicativo
+
+Em dezembro de 2026 o antivírus corporativo removeu o executável recém-baixado
+numa máquina do time — o pacote tem milhares de arquivos de apoio, então a
+pasta continuava lá, só sem o `.exe`.
+
+O `_atualizar_rpa.bat` daquela época fazia três movimentos em sequência: renomear
+a instalação atual para `.anterior`, mover a nova para o lugar e **apagar a
+`.anterior`**. Nenhum deles conferia se o executável tinha sobrevivido. Com o
+antivírus no meio do caminho, o resultado seria a máquina sem versão nenhuma —
+e sem o que restaurar.
+
+A partir da 36.6 a troca só avança com o executável em mãos:
+
+| Momento | Conferência | Se falhar |
+| --- | --- | --- |
+| Antes de tocar na instalação | o pacote baixado tem o `.exe`? | cancela; **nada** é alterado |
+| Logo após a troca | o `.exe` está no lugar novo? | restaura a versão anterior |
+| Depois de restaurar | o `.exe` voltou? | avisa e aponta o log, em vez de fingir que deu certo |
+
+A limpeza da `.anterior` ficou **depois** da segunda conferência: é a única cópia
+boa que existe na máquina enquanto a troca acontece.
+
+Restaurar exige tirar da frente a pasta nova que ocupou o lugar — mas só quando
+a `.anterior` está ali para voltar. Invertida, a ordem transformaria um erro de
+disco em perda das duas versões.
+
+Os três casos rodam de verdade em `teste_importador.py`: o `cmd.exe` executa o
+`.bat` gerado sobre uma instalação de mentira, com o `where.exe` do Windows no
+papel de executável. A remoção pelo antivírus não é reproduzível sob encomenda,
+então o caso correspondente injeta um `del` no script logo após a troca — o que
+está sob teste é o bloco de restauração, que é o código novo.
+
+Reverter qualquer uma das três guardas faz a suíte acusar entre quatro e cinco
+checagens. Foi esse teste de mutação que revelou outro defeito, este na própria
+suíte: as checagens de ordem usavam `texto.index`, que **estoura** quando a
+âncora some e interrompe tudo que vem depois. Agora passam por `vem_antes()`,
+que trata âncora ausente como falha, não como acidente.
+
