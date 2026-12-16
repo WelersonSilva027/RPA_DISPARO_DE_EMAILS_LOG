@@ -1647,6 +1647,79 @@ _bloco2 = _bloco2[:_bloco2.index("def gerar_html_comprovante")]
 checar("o bloco do SSW so sai para quem foi marcado",
        "if not self.usa_ssw(transportadora)" in _bloco2, True)
 
+
+print("comprovante: o codigo de ocorrencia que liga no TMS")
+# A parametrizacao sozinha nao basta. O comprovante so chega ao TMS se a
+# transportadora lancar a ocorrencia com o codigo combinado; sob outro codigo
+# o arquivo fica parado no SSW dela e a cobranca continua saindo, com os dois
+# lados achando que cumpriram o combinado.
+#
+# Em vez de procurar o texto no fonte, aqui o metodo e RODADO: so o
+# _bloco_ssw_email e compilado, com um objeto minimo no lugar do app - que
+# nao pode ser importado (puxa tkinter, matplotlib e o Outlook).
+import html as _html
+
+_arv_app = ast.parse(_fonte_app)
+_def_bloco = [n for n in ast.walk(_arv_app)
+              if isinstance(n, ast.FunctionDef) and n.name == "_bloco_ssw_email"][0]
+_ns = {"html": _html,
+       "OCOREN_COMPROVANTE": "61",
+       "OCOREN_COMPROVANTE_DESCRICAO": "Comprovante Digital Anexado"}
+exec(compile(ast.Module(body=[_def_bloco], type_ignores=[]),
+             "<bloco_ssw>", "exec"), _ns)
+
+
+class _AppFalso:
+    """So o que o metodo realmente usa."""
+    def __init__(self, marcada=True, parametros=("u", "t", "c")):
+        self._marcada, self._parametros = marcada, parametros
+
+    def usa_ssw(self, _transportadora):
+        return self._marcada
+
+    def parametros_ssw(self):
+        return self._parametros
+
+    _bloco_ssw_email = _ns["_bloco_ssw_email"]
+
+
+_com_ssw = _AppFalso().\
+    _bloco_ssw_email("ALFA CARGAS")
+checar("o e-mail de parametrizacao traz o codigo da ocorrencia",
+       "61" in _com_ssw, True)
+checar("com o nome da ocorrencia por extenso",
+       "Comprovante Digital Anexado" in _com_ssw, True)
+checar("em destaque, e nao solto no meio do texto",
+       'class="destaque"' in _com_ssw, True)
+checar("e o destaque tem estilo de verdade no molde do e-mail",
+       ".destaque{" in _fonte_app, True)
+
+# Quem nao usa SSW nao recebe instrucao de um sistema que nao tem.
+checar("sem a marca de SSW, nenhuma instrucao sai",
+       _AppFalso(marcada=False)._bloco_ssw_email("BETA"), "")
+# Parametrizacao incompleta mandaria configurar errado.
+checar("sem parametrizacao completa, tambem nao",
+       _AppFalso(parametros=None)._bloco_ssw_email("BETA"), "")
+
+# O codigo esta na constante, nao digitado dentro do HTML: o dia em que a
+# transportadora mudar de codigo, muda-se um lugar so.
+_ns2 = dict(_ns)
+_ns2["OCOREN_COMPROVANTE"] = "99"
+_ns2["OCOREN_COMPROVANTE_DESCRICAO"] = "Outro Nome"
+exec(compile(ast.Module(body=[_def_bloco], type_ignores=[]),
+             "<bloco_ssw>", "exec"), _ns2)
+
+
+class _AppFalso2(_AppFalso):
+    _bloco_ssw_email = _ns2["_bloco_ssw_email"]
+
+
+_outro = _AppFalso2()._bloco_ssw_email("ALFA CARGAS")
+checar("trocar a constante troca o e-mail",
+       "99" in _outro and "Outro Nome" in _outro, True)
+checar("e nao sobra nenhum vestigio do codigo antigo",
+       "Comprovante Digital Anexado" in _outro, False)
+
 _env = _fonte_app[_fonte_app.index("def _enviar_comprovante"):]
 _env = _env[:_env.index("def acao_disparar_comprovantes")]
 checar("o time do SSW entra so nas marcadas",

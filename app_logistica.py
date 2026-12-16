@@ -215,7 +215,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "36.6"
+VERSAO_APP = "36.7"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -246,6 +246,11 @@ ESTILO_EMAIL = (
     "tr:nth-child(even){background-color:#f8f9fa;}"
     " h2{color:" + COLOR_SIDEBAR + ";margin-top:0;margin-bottom:10px;}"
     " p{margin:4px 0;font-size:12px;}"
+    # Caixa de destaque. Barra lateral e fundo chapado em vez de sombra ou
+    # borda arredondada: o Outlook renderiza HTML pelo motor do Word, que
+    # ignora quase tudo que nao seja cor de fundo, borda simples e padding.
+    " .destaque{background-color:#fff8e1;border-left:4px solid #f0a500;"
+    "padding:10px 12px;margin-top:12px;}"
 )
 
 AREA_COBRANCA = "Monitoramento de Performance &amp; SLA"
@@ -263,6 +268,14 @@ SSW_CNPJ = "ssw_cnpj"
 CHAVES_SSW = (("Endereço (URL)", SSW_URL, "https://..."),
               ("Token", SSW_TOKEN, "00000000-0000-0000-0000-000000000000"),
               ("CNPJ", SSW_CNPJ, "somente números"))
+
+# A parametrizacao sozinha nao basta: o comprovante so chega ao nosso TMS se a
+# transportadora lancar a ocorrencia com ESTE codigo. Anexado sob qualquer
+# outro, o arquivo fica parado no SSW dela e a cobranca continua saindo, com
+# os dois lados achando que o combinado foi cumprido. Por isso vai destacado
+# no e-mail, e nao como mais uma linha da tabela de campos.
+OCOREN_COMPROVANTE = "61"
+OCOREN_COMPROVANTE_DESCRICAO = "Comprovante Digital Anexado"
 
 # E-mail do time do SSW, que entra em copia so nas cobrancas das
 # transportadoras marcadas. Fica fora de CHAVES_SSW porque e opcional por
@@ -4433,7 +4446,16 @@ class AppLogistica(ctk.CTk):
             f"<tr><td><b>URL</b></td><td>{url}</td></tr>"
             f"<tr><td><b>TOKEN</b></td><td>{token}</td></tr>"
             f"<tr><td><b>CNPJ</b></td><td>{cnpj}</td></tr>"
-            "</table>")
+            "</table>"
+            '<div class="destaque">'
+            "<p><b>Importante:</b> ao anexar o comprovante, o envio deve ser "
+            "feito com o código de ocorrência "
+            f"<b>{OCOREN_COMPROVANTE} – {OCOREN_COMPROVANTE_DESCRICAO}</b>.</p>"
+            "<p>É esse código que conecta o documento ao CT-e no nosso TMS, "
+            "que já está parametrizado para recebê-lo. Anexado sob outro "
+            "código, o comprovante não chega até nós e a cobrança continua "
+            "sendo enviada.</p>"
+            "</div>")
 
     def gerar_html_comprovante(self, transportadora, linhas):
         """Corpo do e-mail que pede os canhotos de uma transportadora."""

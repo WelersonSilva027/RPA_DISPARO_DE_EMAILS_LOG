@@ -229,6 +229,15 @@ instruções no fim, depois do pedido.
 Os três só valem juntos: meio preenchido faria a transportadora configurar
 errado, então o bloco só aparece com os três.
 
+Logo abaixo da tabela de campos, em destaque, o e-mail avisa que o comprovante
+precisa ser anexado com o **código de ocorrência 61 — Comprovante Digital
+Anexado**. É esse código que conecta o documento ao CT-e no nosso TMS, que já
+está parametrizado para recebê-lo. A parametrização sozinha não basta: anexado
+sob outro código, o comprovante fica parado no SSW da transportadora e a
+cobrança continua saindo — com os dois lados achando que cumpriram o
+combinado. O destaque sai junto com o bloco de parametrização, pelas mesmas
+regras: só para quem está marcado como SSW e só com os três campos preenchidos.
+
 **Mas só vai para quem usa SSW.** A tabela do passo 3 tem a coluna **Usa SSW**,
 uma caixa por transportadora. Quem não está marcado recebe o e-mail limpo, só
 com o pedido do canhoto — instrução de um sistema que a transportadora não tem
@@ -692,6 +701,17 @@ diferentes:
 
 Desligar uma marca grava `""`, não apaga a linha: `config_app` também não aceita
 DELETE.
+
+O código da ocorrência fica em `OCOREN_COMPROVANTE` / `OCOREN_COMPROVANTE_DESCRICAO`,
+não digitado dentro do HTML — o dia em que ele mudar, muda-se um lugar só. Há
+teste de mutação para isso: trocar a constante tem de trocar o e-mail, e não
+pode sobrar vestígio do valor antigo.
+
+O destaque usa a classe `.destaque` do `ESTILO_EMAIL`: fundo chapado e barra
+lateral, sem sombra nem borda arredondada. O Outlook renderiza HTML pelo motor
+do **Word**, que ignora quase tudo que não seja cor de fundo, borda simples e
+padding. A suíte confere que a classe existe no molde — renomeá-la de um lado
+só faria a caixa perder o destaque sem nada falhar.
 
 ### A cobrança de XML tem filial própria
 
