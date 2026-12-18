@@ -215,7 +215,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "36.7"
+VERSAO_APP = "36.8"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -4282,11 +4282,7 @@ class AppLogistica(ctk.CTk):
         self.opt_transp_comprov.set(nomes[0])
 
         quadro = self.moldura_tabela(self.quadro_previa_comprov)
-        # Uma coluna so para o sistema: SSW, ROUTECH e proprio sao alternativas,
-        # nao caixas independentes. Com duas caixas dava para marcar as duas.
-        colunas = (("Transportadora", 4, "w"), ("Comprovantes", 2, "e"),
-                   ("Unidades", 3, "w"), ("Contato", 3, "w"),
-                   ("Sistema", 2, "w"))
+        colunas = self.COLUNAS_PREVIA_COMPROV
         self.cabecalho_tabela(quadro, colunas)
         self.marcas_sistema = {}
         for nome, qtd in resumo["por_transportadora"][:self.LIMITE_PREVIA_COMPROV]:
@@ -4342,6 +4338,13 @@ class AppLogistica(ctk.CTk):
         contagem = df[coluna].astype(str).value_counts()
         return sorted(((nome, int(qtd)) for nome, qtd in contagem.items()),
                       key=lambda par: par[0].upper())
+
+    # Uma coluna so para o sistema: SSW, ROUTECH e proprio sao alternativas,
+    # nao caixas independentes. Com duas caixas dava para marcar as duas.
+    # O peso 3 e por causa do menu: com 2, "ROUTECH" saia cortado na celula.
+    COLUNAS_PREVIA_COMPROV = (("Transportadora", 4, "w"), ("Comprovantes", 2, "e"),
+                              ("Unidades", 3, "w"), ("Contato", 3, "w"),
+                              ("Sistema", 3, "w"))
 
     COLUNAS_ESCOLHA = (("", 2, "center"), ("Transportadora", 7, "w"),
                        ("Notas", 2, "e"), ("Contato", 4, "w"))
@@ -4443,7 +4446,9 @@ class AppLogistica(ctk.CTk):
         self.marcas_sistema[transportadora] = var
         return ctk.CTkOptionMenu(
             pai, variable=var, values=[rotulo for _v, rotulo in SISTEMAS],
-            width=self.px(96), height=self.px(24), font=FONTE_APOIO,
+            # "ROUTECH" e o rotulo mais comprido e saia cortado com menos
+            # que isto - a pessoa lia "ROUTECI" e nao sabia o que estava ali.
+            width=self.px(116), height=self.px(24), font=FONTE_APOIO,
             fg_color=COLOR_SIDEBAR, button_color=COLOR_BTN_HOVER,
             bg_color=COLOR_CARD, dropdown_font=FONTE_APOIO,
             command=lambda rotulo, n=transportadora: self.marcar_sistema(
