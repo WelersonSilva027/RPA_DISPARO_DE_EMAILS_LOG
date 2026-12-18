@@ -79,9 +79,8 @@ nada: só o do XML perguntava.
 > abria** — mesmo que você a fechasse sem enviar. O número contava e-mails que
 > nunca saíram. Com o envio direto, registro e envio passam a ser a mesma coisa.
 
-O único e-mail que continua abrindo rascunho é o **relatório de auditoria para
-o time interno**, em Auditoria — quem manda costuma escrever uma linha antes de
-enviar. A mensagem desse agora diz "rascunho aberto", e não "enviado".
+Desde a **36.9**, com a saída da tela de Auditoria, **nenhum e-mail do app abre
+rascunho**: todo envio sai direto, depois da confirmação.
 
 ### 3.1. Fechar o dia: o relatório de entregas
 
@@ -602,6 +601,10 @@ eram quatro causas, nenhuma delas "o app é pesado":
 
 O ganho medido, melhor tempo de cada tela, uma volta pelas onze telas:
 
+> Medição de **outubro de 2026**, quando o app tinha onze telas. A Análise de
+> Filiais e a Auditoria citadas aqui saíram na 36.9; o registro fica porque as
+> quatro causas valem para as telas que ficaram.
+
 | | 35.8 | 35.9 |
 | --- | --- | --- |
 | Análise de Filiais | 12,72s | 1,51s |
@@ -630,8 +633,8 @@ apertada do que sempre foi — conferido pixel a pixel contra a versão anterior
 A validade de `VALIDADE_SINC` vale **só para abrir tela**. Todo caminho que
 precisa do dado quentinho chama `sincronizar_contatos_e_historico()` sem
 parâmetro e continua baixando tudo: os cinco disparos (cobrança em lote e
-individual, preventivo em lote e individual, XML), o relatório interno de
-auditoria, o botão "Atualizar do banco" da Contabilização, o cadastro de uma
+individual, preventivo em lote e individual, XML), o botão "Atualizar do
+banco" da Contabilização, o cadastro de uma
 transportadora nova e a tela de configuração do Supabase. Isso importa porque
 a trava que impede cobrar a mesma transportadora duas vezes no mesmo dia lê o
 histórico compartilhado: se ele viesse de um cache, duas máquinas poderiam
@@ -919,3 +922,54 @@ inteira com `TclError`. Nenhum teste estrutural pegaria isso; a janela aberta
 de verdade pegou na primeira tentativa. `linha_tabela()` agora traduz
 `"center"` para `""`, que no grid é exatamente "não grudar em lado nenhum".
 
+
+### Quatro telas a menos
+
+Pedido em 18/12/2026: o time não usava **Relatório Gerencial**, **Análise de
+Filiais**, **Detalhes SLA** e **Auditoria**. Saíram as quatro, e com elas tudo
+o que só existia para alimentá-las — 1.027 linhas no total.
+
+O que cada tela levou junto:
+
+| Tela | O que saiu junto |
+| --- | --- |
+| Relatório Gerencial | `show_dashboard*`, os gráficos de barras, o filtro de período e `var_dash_view` |
+| Análise de Filiais | a importação em lote de planilhas, `filiais_do_banco`, `VALIDADE_FILIAIS` e `SupabaseSync.carregar_todas_filiais` |
+| Detalhes SLA | `render_lista_sla` e `upd_sla` |
+| Auditoria | a conferência de divergências no upload, `db_auditoria_hist.json`, o e-mail ao time interno e `gerar_html_auditoria` |
+
+Exportar Excel e Gerar Relatório (o HTML para celular) só tinham botão dentro
+das duas primeiras telas; saíram junto, por decisão explícita. Entregas do Dia
+continua gerando seus próprios relatórios e imagens.
+
+#### O que o corte não mudou
+
+- **A importação de planilha continua igual**, menos a conferência de
+  divergências. O que ela produzia não era lido por ninguém depois que a tela
+  saiu: alimentava uma lista e um arquivo que só a Auditoria abria.
+- **"Filial em foco" continua valendo.** Ele preenche `df_atual`, que o Painel
+  de Disparo e a Gestão Preventiva usam. O que mudou é que, ao escolher uma
+  filial, o app carrega os dados e para por aí — antes ele pulava para o
+  Relatório Gerencial, que não existe mais.
+- **O `.exe` não encolhe.** O matplotlib continua no pacote por causa dos
+  gráficos da Contabilização, e é ele que pesa. O ganho é de código e de menu,
+  não de megabytes.
+
+#### Como as dependências foram achadas
+
+Apagar `show_dashboard` e rodar o app não prova nada: um método órfão só
+estoura quando alguém clica nele. O mapa saiu do `ast`, montando o grafo de
+chamadas de `AppLogistica`, podando as arestas que levam às quatro telas e
+listando quem ficou inalcançável a partir de `__init__`.
+
+A primeira rodada desse mapa deu **zero métodos órfãos** — resposta errada, e
+sem a poda das arestas era o que tinha de dar: `trocar_contexto` chamava
+`show_dashboard`, então a tela inteira continuava "alcançável" por um caminho
+que também ia sumir.
+
+Depois do corte, um segundo passe procurou `self.X` lido que não é atribuído
+em lugar nenhum nem é método da classe. Ele achou uma chamada a
+`invalidar_filiais_do_banco()` que tinha ficado em
+`_salvar_filial_cache_e_supabase` — `AttributeError` na importação de qualquer
+planilha, o caminho mais usado do app. Nenhum teste da suíte pegaria: é um
+método que ninguém testa chamando um método que deixou de existir.

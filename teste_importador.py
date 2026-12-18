@@ -1422,7 +1422,7 @@ for _tela in ("def show_cadastro", "def show_contabilizacao"):
 # Todo caminho que manda e-mail precisa do historico de verdade.
 for _acao in ("def acao_disparar(", "def acao_disparar_individual(",
               "def acao_disparar_preventivo_geral(", "def acao_disparar_xml(",
-              "def acao_disparar_individual_xml(", "def enviar_email_interno(",
+              "def acao_disparar_individual_xml(",
               "def _recarregar_contabilizacao("):
     _t = _fonte_app[_fonte_app.index(_acao):][:900]
     checar(f"{_acao[4:-1]} continua indo ao banco",
@@ -2232,13 +2232,6 @@ for _nome in ("acao_disparar_individual", "acao_disparar_preventivo_individual",
            bool(_perguntas) and bool(_envios)
            and min(_perguntas) < min(_envios), True)
 
-# O relatorio interno de auditoria segue em rascunho de proposito - mas nao
-# pode mais dizer "enviado" com o e-mail ainda aberto na tela.
-_aud = corpo_metodo("enviar_email_interno")
-checar("o relatorio interno continua em rascunho", "mail.Display()" in _aud, True)
-checar("e nao afirma que foi enviado", "enviado!" in _aud, False)
-checar("dizendo o que realmente aconteceu", "Rascunho aberto" in _aud, True)
-
 # A tela de XML tem filial propria: registrar sem ela joga o disparo na
 # unidade que estiver em foco no topo do app, que costuma ser outra.
 for _nome in ("acao_disparar_xml", "acao_disparar_individual_xml"):
@@ -2246,6 +2239,72 @@ for _nome in ("acao_disparar_xml", "acao_disparar_individual_xml"):
     checar(f"{_nome}: contabiliza pela filial da planilha",
            "filial=self.filial_xml" in _corpo, True)
 
+
+print("as quatro telas que sairam")
+# Pedido em 18/12/2026: Relatorio Gerencial, Analise de Filiais, Detalhes SLA e
+# Auditoria sairam do app. Dois riscos a guardar aqui: a tela voltar por
+# descuido num merge, e - o que de fato aconteceu durante o corte - sobrar uma
+# chamada apontando para o que foi apagado.
+_SUMIRAM = (
+    # Relatorio Gerencial
+    "show_dashboard", "show_dashboard_individual", "show_dashboard_comparativo",
+    "toggle_dashboard_view", "criar_grafico_barras", "criar_placeholder_grafico",
+    "aplicar_filtro", "limpar_filtro",
+    # Analise de Filiais
+    "show_comparativo", "acao_importar_lote_comparativo", "filiais_do_banco",
+    "invalidar_filiais_do_banco",
+    # Detalhes SLA
+    "show_sla", "render_lista_sla", "upd_sla",
+    # Auditoria
+    "show_auditoria", "refresh_auditoria_table", "enviar_email_interno",
+    "abrir_historico_divergencias", "gerar_html_auditoria", "processar_auditoria",
+    "registrar_audit_hist",
+    # so tinham botao nas duas primeiras telas
+    "acao_exportar_excel", "acao_gerar_relatorio_mobile",
+)
+_restaram = [n for n in _SUMIRAM if n in _METODOS_APP]
+checar("nenhum dos metodos das quatro telas voltou", _restaram, [])
+# Callback tambem conta: "command=self.show_dashboard" nao e chamada, mas
+# estoura do mesmo jeito no clique. A fronteira \b e obrigatoria:
+# "self.aplicar_filtro" casa dentro de "self.aplicar_filtro_preventivo",
+# que esta vivo na Gestao Preventiva.
+import re as _re
+_citados = [n for n in _SUMIRAM
+            if _re.search(rf"self\.{n}\b", _fonte_app)]
+checar("e ninguem mais cita esses metodos", _citados, [])
+checar("o menu lateral nao tem mais as quatro",
+       [r for r in ("Relat\u00f3rio Gerencial", "An\u00e1lise de Filiais",
+                    "Detalhes SLA", "\U0001f50d   Auditoria")
+        if r in _fonte_app], [])
+checar("o arquivo de divergencias deixou de ser gravado",
+       "ARQUIVO_AUDIT_HIST" in _fonte_app, False)
+checar("e o banco nao baixa mais todas as filiais de uma vez",
+       "carregar_todas_filiais" in _fonte_sync, False)
+
+# Esta e a checagem que pega o erro de verdade: um self.X() que nao existe.
+# Nenhum teste de comportamento pegaria - e o metodo orfao so estoura quando
+# alguem clica. Herdados do tkinter (after, destroy, winfo_*) nao contam; se
+# um dia o app usar um metodo so do CustomTkinter, acrescente-o a _DO_CTK.
+import tkinter as _tk
+_DO_CTK = {"_set_appearance_mode", "_set_scaling", "block_update_dimensions_event",
+           "unblock_update_dimensions_event"}
+_HERDADOS = set(dir(_tk.Tk)) | set(dir(object)) | _DO_CTK
+_classe_app = [n for n in ast.parse(_fonte_app).body
+               if isinstance(n, ast.ClassDef)][0]
+_proprios = {n.name for n in _classe_app.body
+             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+_atribuidos = {n.attr for n in ast.walk(_classe_app)
+               if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store)
+               and isinstance(n.value, ast.Name) and n.value.id == "self"}
+_de_classe = {t.id for n in _classe_app.body if isinstance(n, ast.Assign)
+              for t in n.targets if isinstance(t, ast.Name)}
+_chamadas_mortas = sorted({
+    n.func.attr for n in ast.walk(_classe_app)
+    if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+    and isinstance(n.func.value, ast.Name) and n.func.value.id == "self"
+    and n.func.attr not in _proprios and n.func.attr not in _HERDADOS
+    and n.func.attr not in _atribuidos and n.func.attr not in _de_classe})
+checar("nenhum self.X() aponta para metodo inexistente", _chamadas_mortas, [])
 
 print()
 if _falhas:

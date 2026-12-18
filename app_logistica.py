@@ -185,7 +185,6 @@ DIR_DADOS = caminhos.diretorio_dados()
 ARQUIVO_DB = os.path.join(DIR_DADOS, "db_transportadoras.json")
 ARQUIVO_DB_UNIDADE = os.path.join(DIR_DADOS, "db_transportadoras_unidade.json")
 ARQUIVO_HISTORICO = os.path.join(DIR_DADOS, "db_historico.json")
-ARQUIVO_AUDIT_HIST = os.path.join(DIR_DADOS, "db_auditoria_hist.json")
 ARQUIVO_CONFIG = os.path.join(DIR_DADOS, "db_config_times.json")
 ARQUIVO_COMPROVANTES = os.path.join(DIR_DADOS, "db_comprovantes.json")
 ARQUIVO_CONFIG_APP = os.path.join(DIR_DADOS, "db_config_app.json")
@@ -215,7 +214,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "36.8"
+VERSAO_APP = "36.9"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -372,14 +371,11 @@ class AppLogistica(ctk.CTk):
         self.dados_transportadoras_unidade = self.carregar_json(ARQUIVO_DB_UNIDADE)
         self.indice_transp_unidade = imp_transp.construir_indice(self.dados_transportadoras_unidade)
         self.historico_envios = self.carregar_json(ARQUIVO_HISTORICO, is_list=True)
-        self.historico_auditoria = self.carregar_json(ARQUIVO_AUDIT_HIST, is_list=True)
         self.config_times = self.carregar_json(ARQUIVO_CONFIG)
         self.supabase = SupabaseSync()
         
         self.df_atual = None
-        self.df_dash = None
         self.filial_atual = "Geral"
-        self.df_auditoria = None
         self.df_preventivo = None
         self.df_xml = None
         self.filial_xml = "Geral"
@@ -408,11 +404,9 @@ class AppLogistica(ctk.CTk):
         self.var_envios_tipo = ctk.StringVar(value=self.TODOS_TIPOS)
 
         self.var_force_send = ctk.BooleanVar(value=False)
-        self.var_dash_view = ctk.StringVar(value="Visão Individual")
         self.var_busca_transp = ctk.StringVar() # Variável para busca de contatos
         self.var_escopo_transp = ctk.StringVar(value=ESCOPO_GLOBAL)
         self.var_situacao_transp = ctk.StringVar(value=self.TODAS_SITUACOES)
-        self.invalidar_filiais_do_banco()
         self.invalidar_sinc()
         self.var_destino_transp = ctk.StringVar(value=self.DESTINO_CONTATOS)
         self._grupos_transp = None
@@ -498,11 +492,7 @@ class AppLogistica(ctk.CTk):
         self.btn_comprov = self.criar_btn_menu("📝   Comprovantes", self.show_comprovantes, master=self.menu_scroll)
 
         self._secao_menu("ANÁLISE")
-        self.btn_dash = self.criar_btn_menu("📊   Relatório Gerencial", self.show_dashboard, master=self.menu_scroll)
-        self.btn_comp = self.criar_btn_menu("🌎   Análise de Filiais", self.show_comparativo, master=self.menu_scroll)
         self.btn_prev = self.criar_btn_menu("⏳   Gestão Preventiva", self.show_preventivo, master=self.menu_scroll)
-        self.btn_sla = self.criar_btn_menu("📈   Detalhes SLA", self.show_sla, master=self.menu_scroll)
-        self.btn_audit = self.criar_btn_menu("🔍   Auditoria", self.show_auditoria, master=self.menu_scroll)
         # Saiu de CADASTROS: deixou de ser uma lista de registros e passou a ser
         # a apuracao de quanto a operacao cobrou no periodo. O rotulo e curto
         # porque "Contabilizacao de Envios" nao cabe na largura da barra - o
@@ -621,33 +611,6 @@ class AppLogistica(ctk.CTk):
         with open(f, 'w', encoding='utf-8') as file:
             file.write(texto)
         return True
-
-    # Por quantos segundos as filiais baixadas do banco continuam valendo.
-    # Trocar de tela e voltar nao e motivo para baixar de novo 7 mil
-    # registros; importar uma planilha e, e por isso a importacao derruba o
-    # cache em vez de esperar o prazo.
-    VALIDADE_FILIAIS = 90
-
-    def invalidar_filiais_do_banco(self):
-        self._filiais_banco = None
-        self._filiais_banco_em = 0.0
-
-    def filiais_do_banco(self, forcar=False):
-        """Filiais vindas do Supabase, reaproveitadas por um tempo curto.
-
-        A Analise de Filiais baixava tudo de novo a cada abertura. Quem
-        alternava entre telas pagava de um a dois segundos de espera a cada
-        ida, sem nenhum dado novo do outro lado.
-        """
-        agora = time.time()
-        if (not forcar and getattr(self, "_filiais_banco", None) is not None
-                and agora - getattr(self, "_filiais_banco_em", 0) < self.VALIDADE_FILIAIS):
-            return self._filiais_banco
-        dados = self.supabase.carregar_todas_filiais()
-        if dados is not None:
-            self._filiais_banco = dados
-            self._filiais_banco_em = agora
-        return dados
 
     def listar_filiais_salvas(self):
         locais = {f.replace(".json", "") for f in os.listdir(PASTA_DADOS) if f.endswith(".json")}
@@ -859,7 +822,6 @@ class AppLogistica(ctk.CTk):
             registros = json.loads(json_str)
             self.supabase.salvar_filial(filial, registros)
             self._atualizar_status_supabase()
-        self.invalidar_filiais_do_banco()
 
     def _sincronizar_novas_transportadoras(self, transps_planilha):
         """Registra transportadoras novas e devolve quantas seguem sem e-mail.
@@ -1019,12 +981,10 @@ class AppLogistica(ctk.CTk):
                 if self.supabase.is_configured():
                     self.supabase.limpar_filiais()
                     self._atualizar_status_supabase()
-                self.invalidar_filiais_do_banco()
                 self.invalidar_sinc()
                 self.opt_filial.configure(values=["Nenhuma"])
                 self.opt_filial.set("Nenhuma")
                 self.df_atual = None
-                self.df_dash = None
                 self.filial_atual = "Geral"
                 self.show_painel()
                 messagebox.showinfo("Sucesso", "Base limpa! Reimporte as planilhas.")
@@ -1066,23 +1026,6 @@ class AppLogistica(ctk.CTk):
 
         self.historico_envios.insert(0, evento)
         self.salvar_json(ARQUIVO_HISTORICO, self.historico_envios)
-
-    def registrar_audit_hist(self, filial, qtd_erros):
-        hoje = datetime.now().strftime("%d/%m/%Y")
-        for item in self.historico_auditoria:
-            if item.get("data") == hoje and item.get("filial") == filial:
-                item["qtd_erros"] = int(qtd_erros)
-                self.salvar_json(ARQUIVO_AUDIT_HIST, self.historico_auditoria)
-                return
-        
-        novo_registro = {
-            "data": hoje,
-            "filial": filial,
-            "qtd_erros": int(qtd_erros),
-            "timestamp": datetime.now().timestamp()
-        }
-        self.historico_auditoria.append(novo_registro)
-        self.salvar_json(ARQUIVO_AUDIT_HIST, self.historico_auditoria)
 
     def verificar_envio_hoje(self, transp, tipo=contab.TIPO_COBRANCA, filial=None):
         """Esta transportadora ja recebeu hoje este disparo, por esta unidade?
@@ -1477,52 +1420,11 @@ class AppLogistica(ctk.CTk):
                 
                 self.df_atual['Status_Padrao'] = self.df_atual.apply(self.padronizar_status, axis=1)
                 
-                self.df_dash = self.df_atual.copy()
                 self.filial_atual = escolha
                 self.opt_filial.set(escolha)
-                self.processar_auditoria() 
                 messagebox.showinfo("Sucesso", f"Dados de {escolha} carregados!")
-                self.show_dashboard()
             except Exception as e: 
                 messagebox.showerror("Erro", str(e))
-
-    def processar_auditoria(self):
-        if self.df_atual is None: return
-        erros = []
-        df = self.df_atual
-        col_dt = next((c for c in ['Dt. emi.', 'Emissão NF', 'Data Emissão'] if c in df.columns), None)
-        col_cod = next((c for c in ['Cód. últ. ocorrência', 'Cod Ocorrencia'] if c in df.columns), None)
-        col_ctrc = next((c for c in ['CTRC', 'Conhecimento', 'CTE'] if c in df.columns), 'CTRC')
-
-        for idx, row in df.iterrows():
-            divs = []
-            val_nf = str(row.get('NF', ''))
-            if not val_nf or val_nf.lower() == 'nan': 
-                divs.append("Sem NF")
-
-            if col_dt:
-                val_dt = row.get(col_dt)
-                if pd.isna(val_dt) or str(val_dt).strip() == '': 
-                    divs.append("Data de Emissão Vazia")
-
-            if col_cod:
-                val_cod = str(row.get(col_cod, '')).strip().replace('.0', '')
-                if val_cod in ['99', '-', 'nan', 'None', '']: 
-                    divs.append(f"Erro Parametrização (Cód {val_cod})")
-
-            val_transp = str(row.get('Transportadora', ''))
-            if not val_transp or val_transp.lower() == 'nan': 
-                divs.append("Transportadora não identificada")
-
-            if divs:
-                erros.append({
-                    "Transportadora": row.get('Transportadora', 'N/A'), 
-                    "NF": val_nf if val_nf and val_nf != 'nan' else 'S/N',
-                    "CTRC": row.get(col_ctrc, '-'),
-                    "Situação": str(row.get('Situação', '')),
-                    "Divergencias": ", ".join(divs)
-                })
-        self.df_auditoria = pd.DataFrame(erros)
 
     def acao_upload(self):
         f = filedialog.askopenfilename()
@@ -1557,12 +1459,7 @@ class AppLogistica(ctk.CTk):
             
             df['Status_Padrao'] = df.apply(self.padronizar_status, axis=1)
             self.df_atual = df
-            self.df_dash = df.copy()
-            self.processar_auditoria()
-            
-            qtd_erros = len(self.df_auditoria) if self.df_auditoria is not None else 0
-            self.registrar_audit_hist(self.filial_atual, qtd_erros)
-            
+
             novas_transp_adicionadas = 0
             if 'Transportadora' in df.columns:
                 novas_transp_adicionadas = self._sincronizar_novas_transportadoras(df['Transportadora'].unique())
@@ -1597,10 +1494,6 @@ class AppLogistica(ctk.CTk):
                 self.entry_cc.delete(0, "end")
                 self.entry_cc.insert(0, self.config_times[sigla])
 
-            if qtd_erros > 0:
-                self.log(f"ALERTA: {qtd_erros} erros detectados.")
-                messagebox.showwarning("Divergências", f"⚠️ Encontramos {qtd_erros} problemas. Veja a aba Auditoria.")
-
             if novas_transp_adicionadas > 0:
                 resp = messagebox.askyesno("Novas Transportadoras", f"Foram detectadas {novas_transp_adicionadas} novas transportadoras sem e-mail cadastrado.\nDeseja preencher os e-mails agora na tela de Gestão de Contatos?")
                 if resp:
@@ -1618,219 +1511,6 @@ class AppLogistica(ctk.CTk):
         img_str = base64.b64encode(buf.read()).decode("utf-8")
         plt.close(fig) 
         return img_str
-
-    def acao_exportar_excel(self, df_target, nome_padrao="Relatorio"):
-        if df_target is None or df_target.empty:
-            messagebox.showwarning("Aviso", "Sem dados para exportar.")
-            return
-        file_path = filedialog.asksaveasfilename(defaultextension=".xlsx", 
-                                                 initialfile=f"{nome_padrao}_{datetime.now().strftime('%Y%m%d')}.xlsx",
-                                                 filetypes=[("Excel", "*.xlsx")])
-        if file_path:
-            try:
-                df_target.to_excel(file_path, index=False)
-                messagebox.showinfo("Sucesso", "Arquivo Excel exportado com sucesso!")
-            except Exception as e:
-                messagebox.showerror("Erro", f"Falha ao salvar: {e}")
-
-    def acao_gerar_relatorio_mobile(self, df_target, titulo="Relatório FOTUS"):
-        if df_target is None or df_target.empty:
-            messagebox.showwarning("Aviso", "Sem dados para gerar relatório.")
-            return
-
-        file_path = filedialog.asksaveasfilename(defaultextension=".html", 
-                                                 initialfile=f"Relatorio_Mobile_{datetime.now().strftime('%Y%m%d')}.html",
-                                                 filetypes=[("HTML", "*.html")])
-        if not file_path: return
-
-        # KPIs
-        total = len(df_target)
-        atraso = 0; sla = 0; no_prazo = 0
-        if 'Status_Padrao' in df_target.columns:
-            s = df_target['Status_Padrao']
-            atraso = len(df_target[s.str.contains("Fora do Prazo", na=False)])
-            no_prazo = total - atraso
-            sla = (no_prazo / total * 100) if total > 0 else 0
-            
-            v_ent_ok = len(df_target[s == "Entregue - No Prazo"])
-            v_ent_nok = len(df_target[s == "Entregue - Fora do Prazo"])
-            v_tra_ok = len(df_target[s == "Em Trânsito - No Prazo"])
-            v_tra_nok = len(df_target[s == "Em Trânsito - Fora do Prazo"])
-            vals_status = [v_ent_ok, v_ent_nok, v_tra_ok, v_tra_nok]
-            labels_status = ["Entr. OK", "Entr. ATR", "Trans. OK", "Trans. ATR"]
-            colors_status = [COLORS_STATUS["Entregue - No Prazo"], COLORS_STATUS["Entregue - Fora do Prazo"], 
-                             COLORS_STATUS["Em Trânsito - No Prazo"], COLORS_STATUS["Em Trânsito - Fora do Prazo"]]
-        else:
-             vals_status = []
-
-        # 1. Gráfico Status (COLUNAS)
-        fig1 = Figure(figsize=(5, 4), dpi=100)
-        ax1 = fig1.add_subplot(111)
-        bars1 = ax1.bar(labels_status, vals_status, color=colors_status)
-        ax1.set_title("Distribuição de Status")
-        ax1.spines['top'].set_visible(False)
-        ax1.spines['right'].set_visible(False)
-        ax1.spines['left'].set_visible(False)
-        ax1.get_yaxis().set_visible(False)
-        ax1.set_xticklabels(labels_status, rotation=30, ha='right')
-        fig1.tight_layout()
-        
-        for b in bars1:
-            h = b.get_height()
-            if h > 0:
-                pct = (h/total*100) if total > 0 else 0
-                ax1.text(b.get_x()+b.get_width()/2, h, f'{int(h)}\n({pct:.1f}%)', ha='center', va='bottom', fontsize=8)
-        img_chart1 = self.gerar_grafico_base64(fig1)
-
-        # 2. Top Transportadoras
-        if 'Filial_Origem' in df_target.columns:
-            top_series = df_target.groupby(['Transportadora', 'Filial_Origem']).size().sort_values(ascending=False).head(5)
-            top_labels = [f"{t[0][:15]} ({t[1]})" for t in top_series.index]
-            top_values = top_series.values
-            top_transp_data = {f"{k[0]} ({k[1]})": v for k, v in top_series.items()}
-        else:
-            top_series = df_target['Transportadora'].value_counts().head(5)
-            top_labels = [t[:20] for t in top_series.index]
-            top_values = top_series.values
-            top_transp_data = top_series.to_dict()
-
-        fig2 = Figure(figsize=(8, 5), dpi=100, facecolor=COLOR_CARD)
-        ax2 = fig2.add_subplot(111)
-        ax2.set_facecolor(COLOR_CARD)
-        y_pos = np.arange(len(top_values))
-        ax2.barh(y_pos, top_values, color=COLOR_SIDEBAR)
-        ax2.set_yticks(y_pos)
-        ax2.set_yticklabels(top_labels, fontsize=9)
-        ax2.invert_yaxis()
-        ax2.set_title("Maior Volume de Cargas")
-        ax2.spines['top'].set_visible(False)
-        ax2.spines['right'].set_visible(False)
-        
-        for i, v in enumerate(top_values):
-            pct = (v/total*100) if total > 0 else 0
-            ax2.text(v, i, f' {v} ({pct:.1f}%)', va='center', fontsize=9, fontweight='bold')
-        fig2.tight_layout()
-        img_chart2 = self.gerar_grafico_base64(fig2)
-
-        # 2.1 Gráfico Top UF
-        if 'UF' in df_target.columns:
-             top_uf = df_target['UF'].value_counts().head(5)
-             top_uf_labels = top_uf.index
-             top_uf_values = top_uf.values
-             top_uf_data = top_uf.to_dict()
-        else:
-             top_uf_data = {}
-             top_uf_values = []
-             
-        if len(top_uf_values) > 0:
-            fig_uf = Figure(figsize=(8, 5), dpi=100)
-            ax_uf = fig_uf.add_subplot(111)
-            y_pos_uf = np.arange(len(top_uf_values))
-            ax_uf.barh(y_pos_uf, top_uf_values, color=COLOR_ACCENT)
-            ax_uf.set_yticks(y_pos_uf)
-            ax_uf.set_yticklabels(top_uf_labels, fontsize=9)
-            ax_uf.invert_yaxis()
-            
-            # Título Dinâmico
-            titulo_uf = f"Top 5 Estados de DESTINO"
-            if self.filial_atual != "Geral":
-                titulo_uf += f" (Saindo de {self.filial_atual.split(' - ')[0]})"
-            ax_uf.set_title(titulo_uf)
-            
-            ax_uf.spines['top'].set_visible(False)
-            ax_uf.spines['right'].set_visible(False)
-            for i, v in enumerate(top_uf_values):
-                pct = (v/total*100) if total > 0 else 0
-                ax_uf.text(v, i, f' {v} ({pct:.1f}%)', va='center', fontsize=9, fontweight='bold')
-            fig_uf.tight_layout()
-            img_chart_uf = self.gerar_grafico_base64(fig_uf)
-        else:
-            img_chart_uf = ""
-
-        # 3 e 4. Comparativos com % e QTD
-        extra_charts_html = ""
-        if 'Status_Padrao' in df_target.columns:
-            col_agrup = 'Filial_Origem' if 'Filial_Origem' in df_target.columns else 'UF'
-            if col_agrup not in df_target.columns:
-                 df_target['CD'] = "Geral"
-                 col_agrup = 'CD'
-            filiais = df_target[col_agrup].unique()
-            
-            # --- ENTREGAS ---
-            fig_ent = Figure(figsize=(8, 6), dpi=100); ax_ent = fig_ent.add_subplot(111)
-            statuses_ent = ["Entregue - No Prazo", "Entregue - Fora do Prazo"]
-            x = np.arange(len(filiais)); width = 0.35
-            
-            for i, status in enumerate(statuses_ent):
-                vals = []
-                for f in filiais:
-                    d_filial = df_target[df_target[col_agrup] == f]
-                    v = len(d_filial[d_filial['Status_Padrao'] == status])
-                    vals.append(v)
-                
-                offset = (i - 0.5) * width
-                bars = ax_ent.bar(x + offset, vals, width, label=status, color=COLORS_STATUS.get(status, "gray"))
-                
-                for k, b in enumerate(bars):
-                    h = b.get_height()
-                    if h > 0:
-                        # Calcula % relativo ao total da FILIAL
-                        total_filial = len(df_target[df_target[col_agrup] == filiais[k]])
-                        pct = (h/total_filial*100) if total_filial > 0 else 0
-                        ax_ent.text(b.get_x()+b.get_width()/2, h, f'{int(h)}\n({pct:.1f}%)', ha='center', va='bottom', fontsize=8, fontweight='bold')
-
-            ax_ent.set_xticks(x); ax_ent.set_xticklabels(filiais, rotation=30, ha='right', fontsize=9)
-            ax_ent.legend(loc='upper center', bbox_to_anchor=(0.5, 1.15), ncol=2)
-            ax_ent.set_title("Comparativo: Entregas Finalizadas")
-            ax_ent.spines['top'].set_visible(False); ax_ent.spines['right'].set_visible(False)
-            fig_ent.tight_layout()
-            img_chart_ent = self.gerar_grafico_base64(fig_ent)
-
-            # --- TRÂNSITO ---
-            fig_tra = Figure(figsize=(8, 6), dpi=100); ax_tra = fig_tra.add_subplot(111)
-            statuses_tra = ["Em Trânsito - No Prazo", "Em Trânsito - Fora do Prazo"]
-            
-            for i, status in enumerate(statuses_tra):
-                vals = []
-                for f in filiais:
-                    d_filial = df_target[df_target[col_agrup] == f]
-                    v = len(d_filial[d_filial['Status_Padrao'] == status])
-                    vals.append(v)
-                
-                offset = (i - 0.5) * width
-                bars = ax_tra.bar(x + offset, vals, width, label=status, color=COLORS_STATUS.get(status, "gray"))
-                
-                for k, b in enumerate(bars):
-                    h = b.get_height()
-                    if h > 0: 
-                        total_filial = len(df_target[df_target[col_agrup] == filiais[k]])
-                        pct = (h/total_filial*100) if total_filial > 0 else 0
-                        ax_tra.text(b.get_x()+b.get_width()/2, h, f'{int(h)}\n({pct:.1f}%)', ha='center', va='bottom', fontsize=8, fontweight='bold')
-
-            ax_tra.set_xticks(x); ax_tra.set_xticklabels(filiais, rotation=30, ha='right', fontsize=9)
-            ax_tra.legend(loc='upper center', bbox_to_anchor=(0.5, 1.15), ncol=2)
-            ax_tra.set_title("Comparativo: Status em Trânsito (Volume)")
-            ax_tra.spines['top'].set_visible(False); ax_tra.spines['right'].set_visible(False)
-            fig_tra.tight_layout()
-            img_chart_tra = self.gerar_grafico_base64(fig_tra)
-            
-            extra_charts_html = f"""<div class="card"><img src="data:image/png;base64,{img_chart_ent}" alt="Entregas"></div><div class="card"><img src="data:image/png;base64,{img_chart_tra}" alt="Transito"></div>"""
-
-        rows_transp = ""
-        for k, v in top_transp_data.items():
-             pct = (v/total*100) if total > 0 else 0
-             rows_transp += f"<tr><td>{k}</td><td style='text-align:right'><b>{v}</b> <span style='color:#777; font-size:11px'>({pct:.1f}%)</span><div style='background:#eee; height:4px; width:100%; border-radius:2px; margin-top:2px'><div style='background:{COLOR_SIDEBAR}; height:4px; width:{pct}%; border-radius:2px'></div></div></td></tr>"
-        
-        rows_uf = ""
-        for k, v in top_uf_data.items():
-             pct = (v/total*100) if total > 0 else 0
-             rows_uf += f"<tr><td>{k}</td><td style='text-align:right'><b>{v}</b> <span style='color:#777; font-size:11px'>({pct:.1f}%)</span><div style='background:#eee; height:4px; width:100%; border-radius:2px; margin-top:2px'><div style='background:{COLOR_ACCENT}; height:4px; width:{pct}%; border-radius:2px'></div></div></td></tr>"
-
-        html_content = f"""<!DOCTYPE html><html lang="pt-br"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{titulo}</title><style>body {{ font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #F0F2F5; margin: 0; padding: 0; }}.header {{ background-color: {COLOR_SIDEBAR}; color: white; padding: 20px; text-align: center; }}.header h1 {{ margin: 0; font-size: 22px; }}.header p {{ margin: 5px 0 0; opacity: 0.8; font-size: 14px; }}.container {{ padding: 15px; max-width: 800px; margin: 0 auto; }}.card {{ background: white; border-radius: 12px; padding: 15px; margin-bottom: 15px; box-shadow: 0 2px 5px rgba(0,0,0,0.05); overflow: hidden; }}.kpi-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }}.kpi-box {{ background: #f8f9fa; padding: 15px; border-radius: 8px; text-align: center; border: 1px solid #eee; }}.kpi-val {{ font-size: 20px; font-weight: bold; color: {COLOR_SIDEBAR}; }}.kpi-label {{ font-size: 11px; color: #666; text-transform: uppercase; letter-spacing: 1px; }}.sla-box {{ background: {COLOR_SUCCESS if sla >= 90 else COLOR_ACCENT}; color: white; }}.sla-box .kpi-val {{ color: white; }}.sla-box .kpi-label {{ color: rgba(255,255,255,0.9); }}table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}th {{ text-align: left; border-bottom: 2px solid #eee; padding: 8px 5px; color: #888; font-weight: 600; }}td {{ border-bottom: 1px solid #eee; padding: 8px 5px; }}img {{ max-width: 100%; height: auto; display: block; margin: 0 auto; }}h3 {{ color: {COLOR_SIDEBAR}; font-size: 16px; margin-bottom: 15px; border-bottom: 2px solid {COLOR_ACCENT}; display: inline-block; padding-bottom: 5px; }}.footer {{ text-align: center; padding: 20px; color: #999; font-size: 12px; }}</style></head><body><div class="header"><h1>FOTUS Analytics</h1><p>{titulo}</p><p style="font-size: 12px">{datetime.now().strftime('%d/%m/%Y %H:%M')}</p></div><div class="container"><div class="card"><div class="kpi-grid"><div class="kpi-box"><div class="kpi-val">{total}</div><div class="kpi-label">Volume Total</div></div><div class="kpi-box sla-box"><div class="kpi-val">{sla:.1f}%</div><div class="kpi-label">SLA Global</div></div><div class="kpi-box"><div class="kpi-val" style="color:{COLOR_SUCCESS}">{no_prazo}</div><div class="kpi-label">No Prazo</div></div><div class="kpi-box"><div class="kpi-val" style="color:{COLOR_ERROR}">{atraso}</div><div class="kpi-label">Em Atraso</div></div></div></div><div class="card"><img src="data:image/png;base64,{img_chart1}" alt="Gráfico Status"></div>{extra_charts_html}<div class="card"><h3>🏆 Top 5 - Maior Volume de Cargas</h3><table><thead><tr><th>Nome</th><th style="text-align:right">Vol (Part %)</th></tr></thead><tbody>{rows_transp}</tbody></table><br><img src="data:image/png;base64,{img_chart2}" alt="Gráfico Destaques"></div><div class="card"><h3>📍 Top 5 Estados de DESTINO</h3><table><thead><tr><th>Estado</th><th style="text-align:right">Vol (Part %)</th></tr></thead><tbody>{rows_uf}</tbody></table><br><img src="data:image/png;base64,{img_chart_uf}" alt="Gráfico UF"></div></div><div class="footer">Gerado automaticamente por FOTUS Analytics v35.1</div></body></html>"""
-        try:
-            with open(file_path, "w", encoding="utf-8") as f: f.write(html_content)
-            messagebox.showinfo("Sucesso", "Relatório Mobile com Gráficos gerado!")
-        except Exception as e: messagebox.showerror("Erro", str(e))
 
     # --- HTML GENERATORS (RESTAURADOS) ---
     def montar_email_transportadora(self, titulo, paragrafos, tabela_html,
@@ -1937,26 +1617,6 @@ class AppLogistica(ctk.CTk):
                 "Está tudo certo para a entrega no prazo? Há alguma pendência?",
             ],
             tabela_html, self.filial_atual, AREA_PREVENTIVO)
-
-    def gerar_html_auditoria(self, df_erros):
-        df_copy = df_erros.copy()
-        sigla = self.filial_atual.split(" - ")[0]
-        df_copy['Remetente'] = f"FOTUS {sigla}"
-        
-        colunas_auditoria = ['Remetente', 'Transportadora', 'NF', 'Divergencias']
-        colunas_existentes = [c for c in colunas_auditoria if c in df_copy.columns]
-        
-        html = f"""
-        <html><head><style>body{{font-family:Arial,sans-serif;color:#333;}}h3{{color:{COLOR_SIDEBAR};}}table{{border-collapse:collapse;width:100%;}}th{{background-color:{COLOR_SIDEBAR};color:white;padding:4px 8px;font-size:11px;text-align:left;}}td{{border:1px solid #ddd;padding:4px 8px;font-size:11px;}}tr:nth-child(even){{background-color:#f2f2f2;}}</style></head>
-        <body>
-            <h3>⚠️ Relatório de Divergências (Em Trânsito) - {self.filial_atual}</h3>
-            <p>O sistema de monitoramento identificou <b>{len(df_erros)} pendências</b> em cargas ativas que impedem as análises e rastreamentos corretos pelos clientes e time interno.</p>
-            <p>Por favor, realizem as correções (Importação de XML, ajuste de ocorrência, data de emissão, etc) o mais breve possível.</p>
-            <br>{df_copy[colunas_existentes].to_html(index=False)}<br>
-            <p style="color:gray;font-size:11px;">RPA – Auditoria de Controle e Tracking Fotus</p>
-        </body></html>
-        """
-        return html
 
     # --- FUNÇÕES DE DISPARO ---
     def acao_disparar(self):
@@ -2519,362 +2179,6 @@ class AppLogistica(ctk.CTk):
             messagebox.showinfo("Sucesso", f"Preventivo enviado para {target}!")
         except Exception as e: messagebox.showerror("Erro", str(e))
 
-    # --- TELA 8: COMPARATIVO EM LOTE ---
-    def show_comparativo(self):
-        self.limpar_main_frame()
-        self.lbl_page_title.configure(text="Análise Comparativa de Filiais")
-        
-        topo = self.barra(self.main_frame)
-        topo.pack(fill="x", pady=(0, 12))
-        ctk.CTkLabel(topo, text="Todas as filiais com planilha salva",
-                     font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE).pack(
-            side="left", padx=18, pady=14)
-
-        btn_frame = ctk.CTkFrame(topo, fg_color="transparent")
-        btn_frame.pack(side="right", padx=18, pady=10)
-
-        ctk.CTkButton(btn_frame, text="Importar v\u00e1rias planilhas", font=FONTE_CORPO,
-                      height=34, width=190, fg_color=COLOR_SIDEBAR,
-                      hover_color=COLOR_BTN_HOVER,
-                      command=self.acao_importar_lote_comparativo).pack(side="left")
-
-        all_dfs = []
-        if self.supabase.is_configured():
-            remotas = self.filiais_do_banco()
-            self._atualizar_status_supabase()
-            if remotas:
-                for sigla, regs in remotas.items():
-                    try:
-                        # Filial vazia no remoto nao sobrescreve a planilha ja salva em disco.
-                        if not regs:
-                            continue
-                        self.salvar_json(os.path.join(PASTA_DADOS, f"{sigla}.json"), regs)
-                        df = pd.DataFrame(regs)
-                        if df.empty:
-                            continue
-                        df['Filial_Origem'] = sigla
-                        if 'Status_Padrao' not in df.columns:
-                            df['Status_Padrao'] = df.apply(self.padronizar_status, axis=1)
-                        all_dfs.append(df)
-                    except: pass
-
-        if not all_dfs:
-            files = [f for f in os.listdir(PASTA_DADOS) if f.endswith('.json')]
-            if not files:
-                self.aviso_vazio(self.main_frame, "Nenhuma filial salva ainda",
-                                 "Importe as planilhas das filiais para comparar.")
-                return
-            for f in files:
-                try:
-                    df = pd.read_json(os.path.join(PASTA_DADOS, f))
-                    sigla = f.replace(".json", "")
-                    df['Filial_Origem'] = sigla
-                    if 'Status_Padrao' not in df.columns:
-                        df['Status_Padrao'] = df.apply(self.padronizar_status, axis=1)
-                    all_dfs.append(df)
-                except: pass
-            
-        if not all_dfs: return
-        df_comp = pd.concat(all_dfs)
-        
-        self.btn_export_xls = self.botao_secundario(
-            btn_frame, "Exportar Excel",
-            lambda: self.acao_exportar_excel(df_comp, "Comparativo"), 130)
-        self.btn_export_xls.pack(side="left", padx=8)
-
-        self.btn_export_mob = self.botao_secundario(
-            btn_frame, "Relat\u00f3rio mobile",
-            lambda: self.acao_gerar_relatorio_mobile(df_comp, "Relat\u00f3rio Comparativo"), 140)
-        self.btn_export_mob.pack(side="left")
-
-        grid = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
-        grid.pack(fill="both", expand=True)
-        
-        # 1. Volume
-        vol_por_filial = df_comp['Filial_Origem'].value_counts()
-        f1 = self.cartao_grafico(grid)
-        f1.pack(fill="x", padx=10, pady=8)
-        
-        fig1 = Figure(figsize=(9, 3.8), dpi=90, facecolor=COLOR_CARD)
-        ax1 = fig1.add_subplot(111)
-        ax1.set_facecolor(COLOR_CARD)
-        bars1 = ax1.bar(vol_por_filial.index, vol_por_filial.values, color=COLOR_SIDEBAR, width=0.5)
-        self.estilo_eixo(ax1, "Volume total por CD", n_barras=len(vol_por_filial))
-        
-        total_vol = vol_por_filial.sum()
-        for b in bars1: 
-            h = b.get_height()
-            pct = (h / total_vol * 100) if total_vol > 0 else 0
-            ax1.text(b.get_x()+b.get_width()/2, h, f'{int(h)}\n({pct:.1f}%)', ha='center', va='bottom', fontsize=8)
-        fig1.tight_layout()
-        FigureCanvasTkAgg(fig1, master=f1).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
-        
-        # 2. SLA
-        sla_data = []
-        filiais = df_comp['Filial_Origem'].unique()
-        for f in filiais:
-            d = df_comp[df_comp['Filial_Origem'] == f]
-            ent_ok = len(d[d['Status_Padrao'] == "Entregue - No Prazo"])
-            ent_nok = len(d[d['Status_Padrao'] == "Entregue - Fora do Prazo"])
-            total_ent = ent_ok + ent_nok
-            sla = (ent_ok / total_ent * 100) if total_ent > 0 else 0
-            sla_data.append((f, sla, total_ent))
-        sla_data.sort(key=lambda x: x[1], reverse=True)
-        
-        f2 = self.cartao_grafico(grid)
-        f2.pack(fill="x", padx=10, pady=8)
-        fig2 = Figure(figsize=(9, 3.8), dpi=90, facecolor=COLOR_CARD)
-        ax2 = fig2.add_subplot(111)
-        ax2.set_facecolor(COLOR_CARD)
-        bars2 = ax2.bar([x[0] for x in sla_data], [x[1] for x in sla_data], color=COLOR_SUCCESS, width=0.5)
-        self.estilo_eixo(ax2, "Eficiência de entrega (SLA %) — só entregas finalizadas",
-                         n_barras=len(sla_data))
-        
-        for i, b in enumerate(bars2): 
-            vol = sla_data[i][2]
-            ax2.text(b.get_x()+b.get_width()/2, b.get_height(), f'{b.get_height():.1f}%\n(N={int(vol)})', ha='center', va='bottom', fontsize=8)
-        fig2.tight_layout()
-        FigureCanvasTkAgg(fig2, master=f2).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
-
-        # 3. Comparativo ENTREGA
-        f3 = self.cartao_grafico(grid)
-        f3.pack(fill="x", padx=10, pady=8)
-        
-        fig3 = Figure(figsize=(9, 4.6), dpi=90, facecolor=COLOR_CARD)
-        ax3 = fig3.add_subplot(111)
-        ax3.set_facecolor(COLOR_CARD)
-        statuses_ent = ["Entregue - No Prazo", "Entregue - Fora do Prazo"]
-        x = np.arange(len(filiais))
-        width = 0.35
-        
-        for i, status in enumerate(statuses_ent):
-            vals = []
-            for f in filiais:
-                v = len(df_comp[(df_comp['Filial_Origem'] == f) & (df_comp['Status_Padrao'] == status)])
-                vals.append(v)
-            
-            offset = (i - 0.5) * width
-            bars = ax3.bar(x + offset, vals, width, label=status, color=COLORS_STATUS.get(status, "gray"))
-            
-            for k, b in enumerate(bars):
-                h = b.get_height()
-                if h > 0: 
-                    # Calcula % relativo ao total da FILIAL
-                    total_filial = len(df_comp[df_comp['Filial_Origem'] == filiais[k]])
-                    pct = (h/total_filial*100) if total_filial > 0 else 0
-                    ax3.text(b.get_x()+b.get_width()/2, h, f'{int(h)}\n({pct:.1f}%)', ha='center', va='bottom', fontsize=7, fontweight='bold')
-
-        ax3.set_xticks(x)
-        ax3.set_xticklabels(filiais)
-        ax3.legend(loc='upper center', bbox_to_anchor=(0.5, 1.18), ncol=2,
-                   frameon=False, fontsize=9)
-        self.estilo_eixo(ax3, "Entregas finalizadas, por filial")
-        fig3.tight_layout()
-        FigureCanvasTkAgg(fig3, master=f3).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
-
-        # 4. Comparativo TRÂNSITO
-        f4 = self.cartao_grafico(grid)
-        f4.pack(fill="x", padx=10, pady=8)
-        
-        fig4 = Figure(figsize=(9, 4.6), dpi=90, facecolor=COLOR_CARD)
-        ax4 = fig4.add_subplot(111)
-        ax4.set_facecolor(COLOR_CARD)
-        statuses_tra = ["Em Trânsito - No Prazo", "Em Trânsito - Fora do Prazo"]
-        
-        for i, status in enumerate(statuses_tra):
-            vals = []
-            for f in filiais:
-                v = len(df_comp[(df_comp['Filial_Origem'] == f) & (df_comp['Status_Padrao'] == status)])
-                vals.append(v)
-            offset = (i - 0.5) * width
-            bars = ax4.bar(x + offset, vals, width, label=status, color=COLORS_STATUS.get(status, "gray"))
-            for k, b in enumerate(bars):
-                h = b.get_height()
-                if h > 0: 
-                    total_filial = len(df_comp[df_comp['Filial_Origem'] == filiais[k]])
-                    pct = (h/total_filial*100) if total_filial > 0 else 0
-                    ax4.text(b.get_x()+b.get_width()/2, h, f'{int(h)}\n({pct:.1f}%)', ha='center', va='bottom', fontsize=7, fontweight='bold')
-
-        ax4.set_xticks(x)
-        ax4.set_xticklabels(filiais)
-        ax4.legend(loc='upper center', bbox_to_anchor=(0.5, 1.18), ncol=2,
-                   frameon=False, fontsize=9)
-        self.estilo_eixo(ax4, "Status em trânsito, por filial")
-        fig4.tight_layout()
-        FigureCanvasTkAgg(fig4, master=f4).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
-
-    def acao_importar_lote_comparativo(self):
-        files = filedialog.askopenfilenames(filetypes=[("Excel", "*.xlsx *.xls")])
-        if not files: return
-        sucesso = 0
-        for f in files:
-            try:
-                df = pd.read_excel(f)
-                df.columns = [c.strip() for c in df.columns]
-                
-                processar_datas_tracking(df, usar_data_filtro_existente=False)
-
-                if 'Destino' in df.columns: 
-                    df['UF'] = df['Destino'].apply(self.extrair_uf_segura)
-                else: 
-                    df['UF'] = "N/A"
-
-                filial_detectada = "Geral"
-                if 'Remetente' in df.columns:
-                    amostra = df['Remetente'].dropna().astype(str).unique()
-                    encontrou = False
-                    for r in amostra:
-                        r_limpo = self.limpar_cnpj(r)
-                        for cnpj_key, nome_filial in MAPA_FILIAIS.items():
-                            if cnpj_key in r_limpo:
-                                filial_detectada = nome_filial
-                                encontrou = True
-                                break
-                        if encontrou:
-                            break
-                
-                df['Status_Padrao'] = df.apply(self.padronizar_status, axis=1)
-                self._salvar_filial_cache_e_supabase(filial_detectada, df)
-                sucesso += 1
-            except: pass
-        
-        if hasattr(self, "opt_filial"):
-            self.opt_filial.configure(values=["Nenhuma"] + self.listar_filiais_salvas())
-        messagebox.showinfo("Importação em Lote", f"{sucesso} arquivos processados com sucesso!")
-        self.show_comparativo() # Atualiza a tela
-
-    # --- DEMAIS TELAS ---
-    def show_dashboard(self):
-        self.limpar_main_frame()
-        self.lbl_page_title.configure(text=f"Dashboard - {self.filial_atual}")
-
-        if self.df_dash is None:
-            self.aviso_vazio(self.main_frame, "Sem dados para exibir",
-                             "Importe o tracking no Painel de Disparo.")
-            return
-
-        topo = self.barra(self.main_frame)
-        topo.pack(fill="x", pady=(0, 12))
-
-        self.seg_view = ctk.CTkSegmentedButton(
-            topo, values=["Vis\u00e3o Individual", "Vis\u00e3o Comparativa"],
-            font=FONTE_CORPO, height=32, fg_color="#5B6B86",
-            selected_color=COLOR_SIDEBAR, selected_hover_color=COLOR_BTN_HOVER,
-            unselected_color="#5B6B86", unselected_hover_color="#4A5873",
-            text_color="#FFFFFF", command=self.toggle_dashboard_view)
-        self.seg_view.set(self.var_dash_view.get())
-        self.seg_view.pack(side="left", padx=18, pady=12)
-
-        self.botao_secundario(
-            topo, "Relat\u00f3rio mobile",
-            lambda: self.acao_gerar_relatorio_mobile(
-                self.df_dash, f"Relat\u00f3rio {self.filial_atual}"), 140).pack(
-            side="right", padx=(8, 18), pady=12)
-        self.botao_secundario(
-            topo, "Exportar Excel",
-            lambda: self.acao_exportar_excel(
-                self.df_dash, f"Dash_{self.filial_atual}"), 130).pack(
-            side="right", pady=12)
-
-        if self.var_dash_view.get() == "Vis\u00e3o Comparativa":
-            self.show_dashboard_comparativo()
-        else:
-            self.show_dashboard_individual()
-
-    def toggle_dashboard_view(self, value):
-        self.var_dash_view.set(value)
-        self.show_dashboard()
-
-    def show_dashboard_comparativo(self):
-        # Lógica duplicada propositalmente para manter a função isolada se necessário, 
-        # mas na prática chama a mesma lógica da tela 8, porém renderizada dentro do Dashboard tab
-        # Para simplificar, vou redirecionar para a tela 8 que já é completa
-        self.show_comparativo()
-
-    def show_dashboard_individual(self):
-        if self.df_dash is None:
-            self.aviso_vazio(self.main_frame, "Sem dados para exibir",
-                             "Importe o tracking no Painel de Disparo.")
-            return
-        df = self.df_dash
-        total = len(df)
-
-        filtro = self.barra(self.main_frame)
-        filtro.pack(fill="x", pady=(0, 12))
-        ctk.CTkLabel(filtro, text="Per\u00edodo", font=FONTE_ROTULO,
-                     text_color=COLOR_TEXTO_SUAVE).pack(side="left", padx=(18, 12), pady=12)
-        self.dt_ini = ctk.CTkEntry(filtro, width=110, height=32, font=FONTE_CORPO,
-                                   border_color=COLOR_BORDA, placeholder_text="dd/mm/aaaa")
-        self.dt_ini.pack(side="left", padx=(0, 6), pady=12)
-        ctk.CTkLabel(filtro, text="at\u00e9", font=FONTE_APOIO,
-                     text_color=COLOR_TEXTO_SUAVE).pack(side="left", padx=4)
-        self.dt_fim = ctk.CTkEntry(filtro, width=110, height=32, font=FONTE_CORPO,
-                                   border_color=COLOR_BORDA, placeholder_text="dd/mm/aaaa")
-        self.dt_fim.pack(side="left", padx=(6, 12), pady=12)
-        ctk.CTkButton(filtro, text="Filtrar", font=FONTE_CORPO, width=90, height=32,
-                      fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
-                      command=self.aplicar_filtro).pack(side="left", pady=12)
-        self.botao_secundario(filtro, "Limpar", self.limpar_filtro, 90).pack(
-            side="left", padx=10, pady=12)
-
-        atraso = len(df[df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)])
-        no_prazo = total - atraso
-        sla = (no_prazo/total*100) if total > 0 else 0
-        
-        kpi_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent")
-        kpi_frame.pack(fill="x", pady=(0, 14))
-        self.create_kpi_card(kpi_frame, "Volumes", str(total), COLOR_SIDEBAR).pack(side="left", fill="x", expand=True, padx=(0, 6))
-        self.create_kpi_card(kpi_frame, "No Prazo", str(no_prazo), COLOR_SUCCESS).pack(side="left", fill="x", expand=True, padx=6)
-        self.create_kpi_card(kpi_frame, "Atraso", str(atraso), COLOR_ERROR).pack(side="left", fill="x", expand=True, padx=6)
-        self.create_kpi_card(kpi_frame, "SLA", f"{sla:.1f}%", COLOR_ACCENT).pack(side="left", fill="x", expand=True, padx=(6, 0))
-
-        grid = ctk.CTkFrame(self.main_frame, fg_color="transparent")
-        grid.pack(fill="both", expand=True)
-        grid.grid_columnconfigure(0, weight=1, uniform="dash_col")
-        grid.grid_columnconfigure(1, weight=1, uniform="dash_col")
-        grid.grid_rowconfigure(0, weight=1, uniform="dash_row")
-        grid.grid_rowconfigure(1, weight=1, uniform="dash_row")
-
-        s = df['Status_Padrao']
-        v_ent_ok = len(df[s == "Entregue - No Prazo"])
-        v_ent_nok = len(df[s == "Entregue - Fora do Prazo"])
-        v_tra_ok = len(df[s == "Em Trânsito - No Prazo"])
-        v_tra_nok = len(df[s == "Em Trânsito - Fora do Prazo"])
-        
-        self.criar_grafico_barras(grid, 
-                                  ['Entregue\n- No Prazo', 'Entregue\n- Fora do Prazo', 'Em Trânsito\n- No Prazo', 'Em Trânsito\n- Fora do Prazo'], 
-                                  [v_ent_ok, v_ent_nok, v_tra_ok, v_tra_nok], "Status Geral", 
-                                  [COLORS_STATUS["Entregue - No Prazo"], COLORS_STATUS["Entregue - Fora do Prazo"], COLORS_STATUS["Em Trânsito - No Prazo"], COLORS_STATUS["Em Trânsito - Fora do Prazo"]], 0, 0)
-
-        top5_t = df['Transportadora'].value_counts().head(5)
-        self.criar_grafico_barras(grid, self.rotulos_curtos(top5_t.index),
-                                  top5_t.values, "Top 5 Transportadoras (Vol)",
-                                  COLOR_SIDEBAR, 0, 1)
-
-        if 'UF' in df.columns:
-            top_uf = df['UF'].value_counts().head(5)
-            self.criar_grafico_barras(grid, top_uf.index.tolist(), top_uf.values, "Top 5 UF (Vol)", COLOR_ACCENT, 1, 0)
-        else: 
-            self.criar_placeholder_grafico(grid, "Sem UF", 1, 0)
-
-        if 'UF' in df.columns:
-            stats = []
-            for uf in df['UF'].unique():
-                d = df[df['UF'] == uf]
-                tt = len(d)
-                if tt > 5:
-                    at = len(d[d['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)])
-                    sl = ((tt-at)/tt)*100
-                    stats.append((uf, sl))
-            stats.sort(key=lambda x:x[1], reverse=True)
-            top = stats[:5]
-            if top: 
-                self.criar_grafico_barras(grid, [x[0] for x in top], [x[1] for x in top], "Top 5 UF (Melhor SLA)", "#27AE60", 1, 1, is_sla=True)
-            else: 
-                self.criar_placeholder_grafico(grid, "Insuficiente", 1, 1)
-        else: 
-            self.criar_placeholder_grafico(grid, "Sem UF", 1, 1)
-
     def create_kpi_card(self, p, t, v, c):
         """Numero grande, rotulo discreto e um fio colorido no topo.
 
@@ -2891,26 +2195,6 @@ class AppLogistica(ctk.CTk):
                      text_color=COLOR_TEXTO_SUAVE).pack(pady=(0, 14))
         return card
 
-    def criar_grafico_barras(self, p, l, v, t, c, r, col, is_sla=False):
-        f = self.cartao_grafico(p)
-        f.grid(row=r, column=col, padx=5, pady=5, sticky="nsew")
-        fig = Figure(figsize=(4, 3), dpi=90, facecolor=COLOR_CARD)
-        ax = fig.add_subplot(111)
-        ax.set_facecolor(COLOR_CARD)
-        bars = ax.bar(l, v, color=c, width=0.5)
-        self.estilo_eixo(ax, t, n_barras=len(l))
-        ax.tick_params(labelsize=7)
-        fig.subplots_adjust(bottom=0.2)
-        
-        total = sum(v) if not is_sla else 0
-        for bar in bars:
-            height = bar.get_height()
-            if height == 0: continue
-            if is_sla: label = f"{height:.1f}%"
-            else: pct = (height/total*100) if total > 0 else 0; label = f"{int(height)}\n({pct:.1f}%)"
-            ax.text(bar.get_x()+bar.get_width()/2., height, label, ha='center', va='bottom', fontsize=7, fontweight='bold')
-        FigureCanvasTkAgg(fig, master=f).get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
-
     def rotulos_curtos(self, nomes, limite=12):
         """Encurta sem deixar dois rotulos iguais.
 
@@ -2926,198 +2210,6 @@ class AppLogistica(ctk.CTk):
                 return curtos
             tamanho += 4
         return nomes
-
-    def criar_placeholder_grafico(self, p, t, r, c):
-        f = self.cartao_grafico(p)
-        f.grid(row=r, column=c, padx=5, pady=5, sticky="nsew")
-        ctk.CTkLabel(f, text=t, font=FONTE_APOIO,
-                     text_color=COLOR_TEXTO_SUAVE).place(relx=0.5, rely=0.5, anchor="center")
-
-    def aplicar_filtro(self):
-        try:
-            d_i = pd.to_datetime(self.dt_ini.get(), dayfirst=True)
-            d_f = pd.to_datetime(self.dt_fim.get(), dayfirst=True)
-            mask = (self.df_atual['DATA_FILTRO'] >= d_i) & (self.df_atual['DATA_FILTRO'] <= d_f)
-            self.df_dash = self.df_atual.loc[mask].copy()
-            self.show_dashboard()
-        except: 
-            pass
-
-    def limpar_filtro(self):
-        self.df_dash = self.df_atual.copy()
-        self.show_dashboard()
-
-    COLUNAS_AUDITORIA = (("Transportadora", 2, "w"), ("NF", 1, "center"),
-                         ("O que est\u00e1 divergente", 2, "w"))
-
-    def show_auditoria(self):
-        self.limpar_main_frame()
-        self.lbl_page_title.configure(text="Auditoria de Dados")
-
-        self.main_frame.grid_columnconfigure(0, weight=1)
-        self.main_frame.grid_rowconfigure(1, weight=1)
-
-        topo = self.barra(self.main_frame)
-        topo.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-
-        texto = ctk.CTkFrame(topo, fg_color="transparent")
-        texto.pack(side="left", padx=18, pady=12, fill="x", expand=True)
-        ctk.CTkLabel(texto, text="Diverg\u00eancias de cadastro e importa\u00e7\u00e3o",
-                     font=FONTE_SECAO, text_color=COLOR_TEXTO, anchor="w").pack(fill="x")
-        ctk.CTkLabel(texto, text="S\u00e3o os erros que impedem o rastreamento correto das notas.",
-                     font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(fill="x")
-
-        self.var_ocultar = ctk.BooleanVar(value=True)
-        ctk.CTkSwitch(topo, text="S\u00f3 em tr\u00e2nsito", variable=self.var_ocultar,
-                      font=FONTE_CORPO, text_color=COLOR_TEXTO,
-                      command=self.refresh_auditoria_table,
-                      progress_color=COLOR_SIDEBAR, onvalue=True,
-                      offvalue=False).pack(side="left", padx=18)
-
-        self.botao_secundario(topo, "Hist\u00f3rico e ranking",
-                              self.abrir_historico_divergencias, 170).pack(
-            side="right", padx=18, pady=12)
-
-        self.scroll_audit = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
-        self.scroll_audit.grid(row=1, column=0, sticky="nsew")
-
-        acoes = self.barra(self.main_frame)
-        acoes.grid(row=2, column=0, sticky="ew", pady=(10, 0))
-        qtd = len(self.df_auditoria) if self.df_auditoria is not None else 0
-        sigla = self.filial_atual.split(" - ")[0]
-        self.btn_env_audit = ctk.CTkButton(
-            acoes, text=f"Enviar relat\u00f3rio ({qtd} erros) para o time {sigla}",
-            font=("Segoe UI Semibold", 14), height=40, fg_color=COLOR_SIDEBAR,
-            hover_color=COLOR_BTN_HOVER, command=self.enviar_email_interno)
-        self.btn_env_audit.pack(fill="x", padx=18, pady=14)
-
-        self.refresh_auditoria_table()
-
-    def refresh_auditoria_table(self):
-        for w in self.scroll_audit.winfo_children():
-            w.destroy()
-
-        sigla = self.filial_atual.split(" - ")[0]
-        if self.df_auditoria is None or self.df_auditoria.empty:
-            self.aviso_vazio(self.scroll_audit, "Nenhuma diverg\u00eancia",
-                             "Os dados da \u00faltima planilha importada est\u00e3o consistentes.")
-            self.btn_env_audit.configure(state="disabled", text="Nada a reportar")
-            return
-
-        df_show = self.df_auditoria.copy()
-        if self.var_ocultar.get():
-            df_show = df_show[~df_show[COLUNA_SITUACAO].astype(str).str.contains(
-                "Entregue", case=False, na=False)]
-
-        if df_show.empty:
-            self.aviso_vazio(self.scroll_audit, "Nada em tr\u00e2nsito com diverg\u00eancia",
-                             "Desligue o filtro acima para ver tamb\u00e9m o que j\u00e1 foi entregue.")
-            self.btn_env_audit.configure(state="disabled", text="Nada a reportar")
-            return
-
-        quadro = self.moldura_tabela(self.scroll_audit)
-        self.cabecalho_tabela(quadro, self.COLUNAS_AUDITORIA)
-        for _, r in df_show.iterrows():
-            self.linha_tabela(quadro, self.COLUNAS_AUDITORIA,
-                              [r['Transportadora'], r['NF'], r['Divergencias']],
-                              cores={2: COLOR_ERROR}, quebra=360)
-
-        self.btn_env_audit.configure(
-            state="normal",
-            text=f"Enviar relat\u00f3rio ({len(df_show)} erros) para o time {sigla}")
-
-    def enviar_email_interno(self):
-        if self.df_auditoria is None: return
-        self.sincronizar_contatos_e_historico()
-        sigla = self.filial_atual.split(" - ")[0]
-        email_time = self.tratar_emails(self.config_times.get(sigla, ""))
-        
-        if not email_time:
-            messagebox.showerror("Erro", f"Sem e-mails para {sigla}.")
-            return
-
-        df_envio = self.df_auditoria.copy()
-        if self.var_ocultar.get():
-            df_envio = df_envio[~df_envio['Situação'].astype(str).str.contains("Entregue", case=False, na=False)]
-
-        try:
-            outlook = win32.Dispatch('Outlook.Application')
-            mail = outlook.CreateItem(0)
-            self._adicionar_destinatarios(mail, email_time, 1)
-            mail.Subject = f"Ação Necessária: Divergências de Dados - {self.filial_atual}"
-            mail.HTMLBody = self.gerar_html_auditoria(df_envio)
-            # Este continua em rascunho de proposito: vai para o time interno,
-            # e quem manda costuma escrever uma linha antes de enviar. A
-            # mensagem nao pode dizer "enviado" - o e-mail ainda esta aberto.
-            mail.Display()
-            messagebox.showinfo(
-                "Rascunho aberto",
-                "O relatório de auditoria foi aberto no Outlook.\n"
-                "Confira e clique em Enviar.")
-        except Exception as e: 
-            messagebox.showerror("Erro Outlook", str(e))
-
-    def abrir_historico_divergencias(self):
-        if not self.historico_auditoria:
-            messagebox.showinfo("Info", "Ainda não há histórico salvo.")
-            return
-            
-        top = Toplevel(self)
-        top.title("Análise Histórica de Divergências")
-        top.minsize(720, 500)
-        top.configure(bg=COLOR_BG_MAIN)
-        self._centralizar_modal(top, 920, 620)
-        top.transient(self)
-        
-        df_hist = pd.DataFrame(self.historico_auditoria)
-        
-        tabview = ctk.CTkTabview(
-            top, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDA,
-            segmented_button_fg_color="#5B6B86",
-            segmented_button_selected_color=COLOR_SIDEBAR,
-            segmented_button_selected_hover_color=COLOR_BTN_HOVER,
-            segmented_button_unselected_color="#5B6B86",
-            segmented_button_unselected_hover_color="#4A5873",
-            text_color="#FFFFFF")
-        tabview.pack(fill="both", expand=True, padx=20, pady=20)
-        tabview.add("Evolução (Atual)")
-        tabview.add("Ranking Geral")
-        
-        df_filial = df_hist[df_hist['filial'] == self.filial_atual].copy()
-        if not df_filial.empty:
-            df_filial['data_dt'] = parse_datas(df_filial['data'])
-            df_filial = df_filial.sort_values('data_dt')
-            
-            fig1 = Figure(figsize=(8, 5), dpi=100, facecolor=COLOR_CARD)
-            ax1 = fig1.add_subplot(111)
-            ax1.set_facecolor(COLOR_CARD)
-            ax1.plot(df_filial['data'], df_filial['qtd_erros'], marker='o',
-                     color=COLOR_SIDEBAR, linewidth=2)
-            self.estilo_eixo(ax1, f"Evolução de erros - {self.filial_atual}")
-            fig1.tight_layout()
-            
-            FigureCanvasTkAgg(fig1, master=tabview.tab("Evolução (Atual)")).get_tk_widget().pack(fill="both", expand=True)
-        else:
-            self.aviso_vazio(tabview.tab("Evolução (Atual)"),
-                             f"Sem histórico para {self.filial_atual}",
-                             "O histórico começa na primeira importação com divergências.")
-
-        ranking = df_hist.groupby('filial')['qtd_erros'].sum().sort_values(ascending=True)
-        
-        fig2 = Figure(figsize=(8, 5), dpi=100)
-        ax2 = fig2.add_subplot(111)
-        bars = ax2.barh(ranking.index, ranking.values, color=COLOR_SIDEBAR)
-        self.estilo_eixo(ax2, "Ranking acumulado de divergências")
-        ax2.grid(axis="y", visible=False)
-        ax2.grid(axis="x", color=COLOR_BORDA, linewidth=0.8)
-        
-        for bar in bars:
-            width = bar.get_width()
-            ax2.text(width + 0.5, bar.get_y() + bar.get_height()/2, f'{int(width)}',
-                     va='center', fontsize=8, color=COLOR_TEXTO)
-        
-        fig2.tight_layout()
-        FigureCanvasTkAgg(fig2, master=tabview.tab("Ranking Geral")).get_tk_widget().pack(fill="both", expand=True)
 
     # Rotulos do filtro de situacao da lista de contatos.
     TODAS_SITUACOES = "Todas"
@@ -3833,106 +2925,6 @@ class AppLogistica(ctk.CTk):
                 messagebox.showwarning("Salvo Localmente", f"Salvo localmente, mas falhou ao enviar ao Supabase:\n{self.supabase.last_error}")
         else:
             messagebox.showinfo("Sucesso", "Time Salvo localmente!")
-
-    def show_sla(self):
-        self.limpar_main_frame()
-        self.lbl_page_title.configure(text="SLA Detalhado")
-
-        if self.df_dash is None:
-            self.aviso_vazio(self.main_frame, "Sem dados para exibir",
-                             "Importe o tracking no Painel de Disparo.")
-            return
-
-        self.main_frame.grid_columnconfigure(0, weight=0, minsize=280)
-        self.main_frame.grid_columnconfigure(1, weight=1)
-        self.main_frame.grid_rowconfigure(0, weight=1)
-
-        f_list = ctk.CTkFrame(self.main_frame, fg_color=COLOR_CARD, corner_radius=12,
-                              border_width=1, border_color=COLOR_BORDA)
-        f_list.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        ctk.CTkLabel(f_list, text="Transportadora", font=FONTE_ROTULO,
-                     text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(
-            fill="x", padx=16, pady=(14, 8))
-
-        self.scroll_sla = ctk.CTkScrollableFrame(f_list, fg_color="transparent")
-        self.scroll_sla.pack(fill="both", expand=True, padx=6, pady=(0, 6))
-
-        self.f_chart = ctk.CTkFrame(self.main_frame, fg_color="transparent")
-        self.f_chart.grid(row=0, column=1, sticky="nsew")
-
-        self.render_lista_sla("Geral")
-        self.upd_sla(self.df_dash, "Geral")
-
-    def render_lista_sla(self, selecionada):
-        """Lista de transportadoras do SLA, com a atual destacada."""
-        for w in self.scroll_sla.winfo_children():
-            w.destroy()
-
-        def item(texto, nome, df):
-            marcada = nome == selecionada
-            ctk.CTkButton(
-                self.scroll_sla, text=f"  {texto}", font=FONTE_CORPO, height=32,
-                anchor="w", corner_radius=8,
-                fg_color=COLOR_SUPERFICIE if marcada else "transparent",
-                text_color=COLOR_SIDEBAR if marcada else COLOR_TEXTO,
-                hover_color=COLOR_SUPERFICIE,
-                command=lambda: (self.render_lista_sla(nome), self.upd_sla(df, nome))
-            ).pack(fill="x", pady=1)
-
-        item("Geral (todas)", "Geral", self.df_dash)
-        for t in sorted(self.df_dash['Transportadora'].unique()):
-            item(str(t)[:26], t, self.df_dash[self.df_dash['Transportadora'] == t])
-
-    def upd_sla(self, df, t):
-        for w in self.f_chart.winfo_children():
-            w.destroy()
-
-        s = df[COLUNA_SITUACAO].astype(str).str.lower()
-
-        # Os quatro pilares: entregue e em transito, dentro e fora do prazo.
-        v_ent_ok = len(df[s.str.contains("entreg") & s.str.contains("no prazo")])
-        v_ent_nok = len(df[s.str.contains("entreg") & s.str.contains("fora do prazo")])
-        v_tra_ok = len(df[s.str.contains("tr\u00e2nsito") & s.str.contains("no prazo")])
-        v_tra_nok = len(df[s.str.contains("tr\u00e2nsito") & s.str.contains("fora do prazo")])
-        total = v_ent_ok + v_ent_nok + v_tra_ok + v_tra_nok
-
-        cabecalho = ctk.CTkFrame(self.f_chart, fg_color="transparent")
-        cabecalho.pack(fill="x", pady=(0, 10))
-        ctk.CTkLabel(cabecalho, text=t, font=FONTE_TITULO, text_color=COLOR_TEXTO,
-                     anchor="w").pack(side="left")
-        ctk.CTkLabel(cabecalho, text=f"{total} notas", font=FONTE_APOIO,
-                     text_color=COLOR_TEXTO_SUAVE).pack(side="right")
-
-        f = self.cartao_grafico(self.f_chart)
-        f.configure(height=430)
-        f.pack(fill="x")
-        # Sem travar a altura, a figura esticava ate o rodape e as barras
-        # viravam um paredao de cor.
-        f.pack_propagate(False)
-
-        fig = Figure(figsize=(6, 4), dpi=90, facecolor=COLOR_CARD)
-        ax = fig.add_subplot(111)
-        ax.set_facecolor(COLOR_CARD)
-        bars = ax.bar(['Entregue\nno prazo', 'Entregue\nfora do prazo',
-                       'Em tr\u00e2nsito\nno prazo', 'Em tr\u00e2nsito\nfora do prazo'],
-                      [v_ent_ok, v_ent_nok, v_tra_ok, v_tra_nok],
-                      width=0.5,
-                      color=[COLORS_STATUS["Entregue - No Prazo"],
-                             COLORS_STATUS["Entregue - Fora do Prazo"],
-                             COLORS_STATUS["Em Tr\u00e2nsito - No Prazo"],
-                             COLORS_STATUS["Em Tr\u00e2nsito - Fora do Prazo"]])
-        self.estilo_eixo(ax)
-        fig.tight_layout()
-
-        for b in bars:
-            h = b.get_height()
-            pct = (h / total * 100) if total > 0 else 0
-            ax.text(b.get_x() + b.get_width() / 2., h, f'{int(h)}\n({pct:.1f}%)',
-                    ha='center', va='bottom', fontsize=8, fontweight='bold',
-                    color=COLOR_TEXTO)
-
-        FigureCanvasTkAgg(fig, master=f).get_tk_widget().pack(
-            fill="both", expand=True, padx=16, pady=16)
 
     # --- TELA: COMPROVANTES DE ENTREGA ---
     #

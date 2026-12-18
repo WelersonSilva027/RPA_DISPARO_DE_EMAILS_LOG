@@ -557,16 +557,6 @@ class SupabaseSync:
             return None
         return rows[0].get("registros") or []
 
-    def carregar_todas_filiais(self):
-        rows = self._request(
-            "GET",
-            "filiais_dados",
-            params={"select": "filial,registros", "order": "filial.asc"},
-        )
-        if rows is None:
-            return None
-        return {str(r["filial"]): (r.get("registros") or []) for r in rows if r.get("filial")}
-
     def salvar_filial(self, filial, registros):
         payload = [
             {
