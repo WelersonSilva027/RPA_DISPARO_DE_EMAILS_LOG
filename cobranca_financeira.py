@@ -8,10 +8,11 @@ que a tela precisa sai daqui ja normalizado, para que a interface nao tenha
 que saber nada disso.
 
 Por que agrupar por CNPJ e nao por nome: o nome vem da razao social do ERP
-("T R X TRANSPORTES LTDA") e nao bate com a grafia que a operacao usa no
-cadastro de contatos ("TRX"). Pior, o mesmo grupo aparece com nomes
-diferentes ("ALFA TRANSPORTES" e "ALFA TRANSPORTES E LOGISTICA"). O CNPJ e o
-unico identificador estavel do arquivo.
+e nao bate com a grafia que a operacao usa no cadastro de contatos - uma
+empresa que ali e "T R X TRANSPORTES LTDA" esta no cadastro como "TRX".
+Pior, o mesmo grupo aparece em duas linhas, uma como "... TRANSPORTES" e
+outra como "... TRANSPORTES E LOGISTICA". O CNPJ e o unico identificador
+estavel do arquivo.
 """
 import calendar
 import re
@@ -101,11 +102,11 @@ def sugerir_fechamento(tipo, hoje=None):
 def raiz_cnpj(cnpj):
     """Os 8 primeiros digitos: o que e comum as filiais de uma transportadora.
 
-    A Braspress aparece no arquivo com tres CNPJs (...017645, ...012090,
-    ...001641) e a ALFA com dois. Sao filiais da mesma empresa, e a fatura do
-    fechamento e uma so. Agrupar pelo CNPJ inteiro partiria a cobranca em
-    tres e-mails para a mesma transportadora; agrupar pela raiz da o mesmo
-    resultado que o codigo de matriz do ERP, sem depender dele.
+    No primeiro arquivo real, uma transportadora apareceu com tres CNPJs e
+    outra com quatro. Sao filiais da mesma empresa, e a fatura do fechamento
+    e uma so. Agrupar pelo CNPJ inteiro partiria a cobranca em tres e-mails
+    para a mesma transportadora; agrupar pela raiz da o mesmo resultado que
+    o codigo de matriz do ERP, sem depender dele.
     """
     return so_digitos(cnpj)[:8]
 
@@ -113,8 +114,8 @@ def raiz_cnpj(cnpj):
 def chave_email_financeiro(cnpj):
     """Onde o e-mail de cobranca de um parceiro fica guardado no config_app.
 
-    Guardado pela raiz: cadastrar o financeiro da Braspress uma vez vale para
-    as tres filiais dela, hoje e nas que aparecerem depois.
+    Guardado pela raiz: cadastrar o financeiro de uma transportadora uma vez
+    vale para todas as filiais dela, hoje e nas que aparecerem depois.
     """
     return PREFIXO_EMAIL_FINANCEIRO + raiz_cnpj(cnpj)
 

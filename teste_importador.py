@@ -2640,6 +2640,23 @@ checar("data mal digitada barra o disparo antes de qualquer envio",
 checar("a planilha do financeiro nao pode ir para o repositorio",
        "*.xls\n" in open(".gitignore", encoding="utf-8").read(), True)
 
+# E os parceiros que so aparecem NELA tambem nao podem vazar pelo fonte: a
+# primeira versao da tela trazia dois deles em comentario, e isso foi parar
+# no bytecode do .exe publicado. Os termos vao partidos ao meio para a
+# varredura nao encontrar a si mesma.
+# A Braspress fica de fora de proposito: e o exemplo canonico do projeto para
+# explicar normalizacao de nome, e esta no repositorio desde o comeco.
+_PARCEIROS_DA_PLANILHA = ("TT" + "JB", "ACRO" + "LOG", "EURE" + "KA",
+                          "SOL EXPR" + "ESSO", "TEC" + "MAR", "M V " + "G",
+                          "MV" + "G", "D PA" + "ULA", "FAVOR" + "ITA")
+for _arq in _os_par.listdir("."):
+    if not _arq.endswith((".py", ".md", ".spec")):
+        continue
+    _texto = open(_arq, encoding="utf-8").read().upper()
+    _achados = [p for p in _PARCEIROS_DA_PLANILHA
+                if p in _texto and _arq != "teste_importador.py"]
+    checar(f"{_arq}: sem nome de parceiro do financeiro", _achados, [])
+
 print()
 if _falhas:
     print(f"{len(_falhas)} FALHA(S): " + "; ".join(_falhas))
