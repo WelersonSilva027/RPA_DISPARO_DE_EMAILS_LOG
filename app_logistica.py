@@ -214,7 +214,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "36.9"
+VERSAO_APP = "37.0"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
