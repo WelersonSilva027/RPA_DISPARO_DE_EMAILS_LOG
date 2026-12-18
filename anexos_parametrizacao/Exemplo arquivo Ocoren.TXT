@@ -1,0 +1,17 @@
+000TRANSPORTADORA EXEMPLO LTDA        FOTUS ENERGIA SOLAR LTDA           0101250800OCO010108000                         
+340OCORR010108000                                                                                                       
+34100000000000191TRANSPORTADORA EXEMPLO LTDA                                                                            
+342071176540001491  000000010001012025080000CT-e autorizado com 2 volumes e 110 Kg. Destino: MG/CIDADE EXEMPLO          
+342071176540001491  000000020001012025080000CT-e autorizado com 3 volumes e 120 Kg. Destino: RS/CIDADE EXEMPLO          
+342071176540001491  000000030001012025080000CT-e autorizado com 4 volumes e 130 Kg. Destino: PR/CIDADE EXEMPLO          
+342071176540001491  000000040001012025080000CT-e autorizado com 5 volumes e 140 Kg. Destino: BA/CIDADE EXEMPLO          
+342071176540001491  000000050001012025080000CT-e autorizado com 1 volumes e 150 Kg. Destino: SP/CIDADE EXEMPLO          
+342071176540001491  000000060001012025080000CT-e autorizado com 2 volumes e 160 Kg. Destino: MG/CIDADE EXEMPLO          
+342071176540001491  000000070001012025080000CT-e autorizado com 3 volumes e 170 Kg. Destino: RS/CIDADE EXEMPLO          
+342071176540001491  000000080001012025080000CT-e autorizado com 4 volumes e 180 Kg. Destino: PR/CIDADE EXEMPLO          
+342071176540001491  000000090001012025080000CT-e autorizado com 5 volumes e 190 Kg. Destino: BA/CIDADE EXEMPLO          
+342071176540001491  000000100001012025080000CT-e autorizado com 1 volumes e 200 Kg. Destino: SP/CIDADE EXEMPLO          
+342071176540001491  000000110001012025080000CT-e autorizado com 2 volumes e 210 Kg. Destino: MG/CIDADE EXEMPLO          
+342071176540001491  000000120001012025080000CT-e autorizado com 3 volumes e 220 Kg. Destino: RS/CIDADE EXEMPLO          
+342071176540001491  000000130001012025080000CT-e autorizado com 4 volumes e 230 Kg. Destino: PR/CIDADE EXEMPLO          
+342071176540001491  000000140001012025080000CT-e autorizado com 5 volumes e 240 Kg. Destino: BA/CIDADE EXEMPLO          

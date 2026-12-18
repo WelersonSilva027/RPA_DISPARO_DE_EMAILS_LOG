@@ -256,6 +256,7 @@ AREA_COBRANCA = "Monitoramento de Performance &amp; SLA"
 AREA_XML = "Auditoria de Controle e Tracking"
 AREA_PREVENTIVO = "Gestão Preventiva de Entregas"
 AREA_COMPROVANTE = "Documentação Fiscal e Comprovação de Entrega"
+AREA_PARAMETRIZACAO = "Integração e Parametrização de EDI"
 
 # Parametrizacao do SSW, para o comprovante cair direto no TMS Datafrete.
 # Os VALORES nao moram aqui: o repositorio e publico, e um token de
@@ -301,6 +302,70 @@ def chave_ssw_transportadora(nome):
 # antigas eram duas caixas independentes, e "usa SSW e ROUTECH ao mesmo tempo"
 # nunca quis dizer nada. As chaves antigas continuam sendo escritas junto -
 # uma maquina que ainda nao atualizou le so elas, e perderia a marcacao.
+# --- parametrizacao geral ---
+# Pasta com os anexos que acompanham o e-mail. Os exemplos de arquivo EDI que
+# vao aqui NAO sao os arquivos reais: aqueles traziam razao social e CNPJ de
+# uma transportadora, numeros de CT-e e faturas com valor, banco e conta. O
+# anexo serve para a TI do outro lado ver POSICAO DE CAMPO, e mandar a fatura
+# de uma transportadora para outra seria vazamento de dado de terceiro.
+PASTA_ANEXOS_PARAM = "anexos_parametrizacao"
+ANEXOS_PARAM = (
+    "Códigos SSW.pdf",
+    "Lista de Ocorrências SSW.xlsx",
+    "EdiProcedaOCOREN.pdf",
+    "EdiProcedaDocCob.pdf",
+    "Exemplo arquivo Ocoren.TXT",
+    "Exemplo arquivo Ocoren.1.TXT",
+    "Exemplo arquivo DOCCOB.TXT",
+)
+
+PARAM_GERAL = "geral"
+PARAM_COMPROVANTE = "comprovante"
+PARAM_BAIXA = "baixa"
+MODALIDADES_PARAM = (
+    (PARAM_GERAL, "Geral (transportador novo)"),
+    (PARAM_COMPROVANTE, "Parametrização de Comprovantes"),
+    (PARAM_BAIXA, "Parametrização de Baixa de Entregas"),
+)
+ROTULO_PARAM = dict(MODALIDADES_PARAM)
+VALOR_PARAM = {rotulo: valor for valor, rotulo in MODALIDADES_PARAM}
+
+# Os codigos que a transportadora precisa lancar, na ordem em que acontecem na
+# viagem. Vieram da "Lista de Ocorrencias SSW" da propria operacao e foram
+# conferidos contra os arquivos OCOREN de exemplo: la, o codigo 00 e o que a
+# transportadora manda quando autoriza o CT-e, e o 01 quando entrega.
+OCORRENCIAS_PARAM = (
+    ("0", "Processo de Transporte já Iniciado",
+     "CT-e autorizado: é o que abre o rastreio da carga no nosso TMS."),
+    ("96", "Saída de Unidade",
+     "A carga deixou a unidade de origem ou de passagem."),
+    ("48", "Chegada em Unidade de Transbordo",
+     "Parada intermediária, quando a carga troca de veículo ou de filial."),
+    ("98", "Chegada na cidade ou filial de destino",
+     "A carga chegou à praça de destino e entra na fila de entrega."),
+    ("97", "Saída para Entrega",
+     "O veículo saiu para entregar: é o aviso de que a entrega é hoje."),
+    ("1", "Entrega Realizada Normalmente",
+     "Dá baixa na entrega e encerra a contagem de prazo."),
+    (OCOREN_COMPROVANTE, OCOREN_COMPROVANTE_DESCRICAO,
+     "Anexa o comprovante digital ao CT-e. É o que encerra a cobrança."),
+)
+
+# O que cada modalidade cobra com mais forca. O e-mail lista todos os codigos
+# de qualquer jeito - quem recebe precisa da tabela inteira para parametrizar
+# uma vez so - mas os da modalidade saem em negrito e no texto de abertura.
+CODIGOS_DA_MODALIDADE = {
+    # No geral o negrito vai nos QUATRO marcos que a operacao nomeou: emissao
+    # do CT-e, chegada na filial, entrega e comprovante. Os tres de
+    # movimentacao (96, 48, 97) continuam na tabela, para a parametrizacao ser
+    # feita de uma vez so, mas sem negrito - destacar os sete e o mesmo que
+    # nao destacar nenhum.
+    PARAM_GERAL: ("0", "98", "1", OCOREN_COMPROVANTE),
+    PARAM_COMPROVANTE: (OCOREN_COMPROVANTE,),
+    PARAM_BAIXA: ("0", "96", "48", "98", "97", "1"),
+}
+
+
 PREFIXO_SISTEMA_TRANSP = "sistema_transp:"
 SISTEMA_NENHUM = ""
 SISTEMA_SSW = "ssw"
@@ -490,6 +555,7 @@ class AppLogistica(ctk.CTk):
         self.btn_xml = self.criar_btn_menu("📄   Cobrança XML CTE", self.show_painel_xml, master=self.menu_scroll)
         self.btn_entregas = self.criar_btn_menu("📦   Entregas do Dia", self.show_relatorio_entregas, master=self.menu_scroll)
         self.btn_comprov = self.criar_btn_menu("📝   Comprovantes", self.show_comprovantes, master=self.menu_scroll)
+        self.btn_param = self.criar_btn_menu("🔧   Parametrização", self.show_parametrizacao, master=self.menu_scroll)
 
         self._secao_menu("ANÁLISE")
         self.btn_prev = self.criar_btn_menu("⏳   Gestão Preventiva", self.show_preventivo, master=self.menu_scroll)
@@ -3338,19 +3404,27 @@ class AppLogistica(ctk.CTk):
                               ("Unidades", 3, "w"), ("Contato", 3, "w"),
                               ("Sistema", 3, "w"))
 
+    # O peso 3 da terceira coluna e por causa do rotulo, nao do numero: com
+    # 2 cabia "Notas" e "Unidades" saia cortado como "nidades".
     COLUNAS_ESCOLHA = (("", 2, "center"), ("Transportadora", 7, "w"),
-                       ("Notas", 2, "e"), ("Contato", 4, "w"))
+                       ("Notas", 3, "e"), ("Contato", 4, "w"))
     LIMITE_ESCOLHA = 200
 
-    def escolher_transportadoras(self, titulo, pares, filial=None, aviso=""):
+    def escolher_transportadoras(self, titulo, pares, filial=None, aviso="",
+                                 rotulo_qtd="Notas", rotulo_item="nota",
+                                 marcadas=True):
         """Janela para escolher quem vai ser cobrado. Devolve a lista, ou None.
 
         None e "cancelei": o disparo nao acontece. Lista vazia nao volta daqui
         - sem ninguem marcado o botao de disparar fica desligado, para nao
         existir um clique que parece enviar e nao envia.
 
-        Todas comecam marcadas: o caso comum e cobrar todo mundo, e a escolha
-        existe para TIRAR quem nao deve receber hoje.
+        `marcadas` decide como a janela abre, e os dois casos sao opostos de
+        proposito. Numa cobranca a lista ja veio recortada pela planilha do
+        dia: sao as transportadoras com pendencia, o caso comum e cobrar todas
+        e a escolha existe para TIRAR alguem. Na parametrizacao a lista e o
+        cadastro inteiro - quase duzentas - e disparar para todas seria quase
+        sempre engano, entao ninguem vem marcado.
         """
         if not pares:
             return None
@@ -3379,21 +3453,28 @@ class AppLogistica(ctk.CTk):
         corpo.pack(fill="both", expand=True, padx=self.px(18), pady=self.px(10))
 
         def resumir():
-            marcadas = [n for n, v in marcas.items() if v.get()]
-            notas = sum(q for n, q in pares if n in marcadas)
+            # Nome proprio: "marcadas" e o parametro que diz como a janela
+            # abre, e sombrea-lo aqui dentro fazia o segundo caso ler o
+            # primeiro.
+            escolhidas = [n for n, v in marcas.items() if v.get()]
+            notas = sum(q for n, q in pares if n in escolhidas)
             lbl_resumo.configure(
-                text=f"{len(marcadas)} de {len(pares)} transportadora(s) · "
-                     f"{notas} nota(s)")
-            btn_ok.configure(state="normal" if marcadas else "disabled")
+                text=f"{len(escolhidas)} de {len(pares)} transportadora(s) · "
+                     f"{notas} {rotulo_item}(s)")
+            btn_ok.configure(state="normal" if escolhidas else "disabled")
 
+        colunas = tuple(
+            (rotulo_qtd, peso, ancora) if titulo_col == "Notas"
+            else (titulo_col, peso, ancora)
+            for titulo_col, peso, ancora in self.COLUNAS_ESCOLHA)
         quadro = self.moldura_tabela(corpo)
-        self.cabecalho_tabela(quadro, self.COLUNAS_ESCOLHA)
+        self.cabecalho_tabela(quadro, colunas)
         for nome, qtd in pares:
-            var = ctk.BooleanVar(value=True)
+            var = ctk.BooleanVar(value=marcadas)
             marcas[nome] = var
             tem_email = bool(self.emails_da_transportadora(nome, filial))
             self.linha_tabela(
-                quadro, self.COLUNAS_ESCOLHA,
+                quadro, colunas,
                 ["", nome, contab.numero(qtd),
                  "ok" if tem_email else "sem e-mail"],
                 cores={3: COLOR_SUCCESS if tem_email else COLOR_ERROR},
@@ -3983,6 +4064,450 @@ class AppLogistica(ctk.CTk):
     LIMITE_DETALHE_ENVIOS = 80
     TODAS_UNIDADES = "Todas as unidades"
     TODOS_TIPOS = "Todos os tipos"
+
+    # --- parametrizacao geral ---
+    # Tela propria porque a cobranca aqui nao e de um documento atrasado: e do
+    # ajuste que faz TODO o resto funcionar. Enquanto a transportadora nao
+    # lanca os codigos certos, nada chega ao nosso TMS - nem o rastreio, nem a
+    # baixa, nem o comprovante - e as outras telas ficam cobrando o sintoma.
+    TITULO_PARAM = {
+        PARAM_GERAL: "Parametrização de EDI — envio de ocorrências e comprovantes",
+        PARAM_COMPROVANTE: "Parametrização do envio de comprovantes de entrega",
+        PARAM_BAIXA: "Parametrização das ocorrências de entrega",
+    }
+    ASSUNTO_PARAM = {
+        PARAM_GERAL: "Parametrização de EDI — FOTUS Distribuidora Solar",
+        PARAM_COMPROVANTE: "Parametrização do envio de comprovantes — FOTUS",
+        PARAM_BAIXA: "Parametrização das ocorrências de entrega — FOTUS",
+    }
+    ABERTURA_PARAM = {
+        PARAM_GERAL: [
+            "Vocês passam a atender a <b>FOTUS Distribuidora Solar</b>, e para "
+            "que a operação funcione dos dois lados precisamos que o envio de "
+            "informações seja parametrizado desde o início.",
+            "Trabalhamos com <b>EDI no padrão Proceda</b>. Toda a visibilidade "
+            "da carga — e a baixa da cobrança no fim — vem das ocorrências que "
+            "vocês lançam. Os códigos abaixo são os que o nosso sistema espera:",
+        ],
+        PARAM_COMPROVANTE: [
+            "Precisamos ajustar com vocês o <b>envio dos comprovantes de "
+            "entrega</b>. Hoje eles não estão chegando ao nosso sistema, e sem "
+            "o comprovante a cobrança de atraso continua sendo disparada "
+            "mesmo depois de a carga ter sido entregue.",
+            "O comprovante chega até nós pelo EDI, anexado ao CT-e. O código "
+            "abaixo é o que faz essa ligação:",
+        ],
+        PARAM_BAIXA: [
+            "Precisamos ajustar com vocês o <b>lançamento das ocorrências de "
+            "entrega</b>. Sem elas, a carga fica sem movimentação no nosso "
+            "sistema e aparece como atrasada mesmo já tendo sido entregue.",
+            "Os códigos abaixo acompanham a carga do embarque à entrega, na "
+            "ordem em que acontecem:",
+        ],
+    }
+
+    def _anexos_parametrizacao(self):
+        """Os anexos do e-mail: os que existem e os que faltaram."""
+        pasta = resource_path(PASTA_ANEXOS_PARAM)
+        achados, faltando = [], []
+        for nome in ANEXOS_PARAM:
+            caminho = os.path.join(pasta, nome)
+            if os.path.exists(caminho):
+                achados.append(caminho)
+            else:
+                faltando.append(nome)
+        return achados, faltando
+
+    def _tabela_ocorrencias_param(self, modalidade):
+        """A tabela de códigos. Todos aparecem; os da modalidade vão em negrito.
+
+        A tabela inteira sai mesmo quando a cobrança é de um item só: quem vai
+        mexer na parametrização prefere fazer tudo de uma vez a ser chamado de
+        novo daqui a um mês pelo código seguinte.
+        """
+        chave = CODIGOS_DA_MODALIDADE.get(modalidade, ())
+        linhas = []
+        for codigo, nome, porque in OCORRENCIAS_PARAM:
+            abre, fecha = ("<b>", "</b>") if codigo in chave else ("", "")
+            linhas.append(
+                f"<tr><td>{abre}{html.escape(codigo)}{fecha}</td>"
+                f"<td>{abre}{html.escape(nome)}{fecha}</td>"
+                # A coluna de explicacao e texto corrido: centralizada, como
+                # as demais celulas da folha de estilo, fica dificil de ler.
+                f'<td style="text-align:left">{html.escape(porque)}</td></tr>')
+        return ("<table><tr><th>Código</th><th>Ocorrência</th>"
+                "<th>O que ele informa</th></tr>" + "".join(linhas) + "</table>")
+
+    def _bloco_sistema_param(self, transportadora):
+        """Como pedir a parametrização, conforme o sistema da transportadora.
+
+        Quatro situações, não duas. Quem usa ROUTECH já envia por lá e só
+        precisa lançar o código certo; quem usa SSW tem um responsável que
+        mexe na tela de parametrização; quem tem sistema próprio precisa
+        acionar a TI de casa; e de quem ainda não foi classificado não dá para
+        presumir nada — nesse caso o texto cobre os dois caminhos.
+        """
+        sistema = self.sistema_da_transportadora(transportadora)
+        if sistema == SISTEMA_ROUTECH:
+            return (
+                "<p>Pelo nosso cadastro, vocês operam com o <b>ROUTECH</b>, que "
+                "já se comunica com o nosso sistema. Nesse caso não há nada a "
+                "configurar: o que pedimos é que as ocorrências acima sejam "
+                "<b>lançadas nos eventos certos</b> — é o lançamento, e não o "
+                "sistema, que faz a informação chegar até nós.</p>")
+        dados = self.parametros_ssw()
+        if not dados:
+            return ""
+        url, token, cnpj = (html.escape(v) for v in dados)
+        if sistema == SISTEMA_PROPRIO:
+            abertura = (
+                "<p>Como o envio é feito por <b>sistema próprio de vocês</b>, "
+                "pedimos que <b>acionem o time de TI interno</b> para "
+                "parametrizar o envio para o nosso sistema, com os dados "
+                "abaixo:</p>")
+        elif sistema == SISTEMA_SSW:
+            abertura = (
+                "<p>Pelo nosso cadastro vocês utilizam o <b>SSW</b>. Pedimos "
+                "que o responsável atualize a <b>parametrização de envio</b> "
+                "com os dados abaixo:</p>")
+        else:
+            abertura = (
+                "<p>Para que esses lançamentos cheguem até nós, o envio precisa "
+                "apontar para o nosso sistema. Se vocês utilizam o <b>SSW</b>, "
+                "o responsável deve atualizar a parametrização de envio; se o "
+                "sistema for <b>próprio</b>, o time de TI de vocês faz esse "
+                "ajuste. Em qualquer um dos casos, os dados são estes:</p>")
+        return (
+            abertura +
+            "<table>"
+            "<tr><th>Campo</th><th>Valor</th></tr>"
+            f"<tr><td><b>URL</b></td><td>{url}</td></tr>"
+            f"<tr><td><b>TOKEN</b></td><td>{token}</td></tr>"
+            f"<tr><td><b>CNPJ</b></td><td>{cnpj}</td></tr>"
+            "</table>")
+
+    def gerar_html_parametrizacao(self, transportadora, modalidade):
+        """O corpo do e-mail de parametrização."""
+        paragrafos = list(self.ABERTURA_PARAM.get(
+            modalidade, self.ABERTURA_PARAM[PARAM_GERAL]))
+        corpo = self._tabela_ocorrencias_param(modalidade)
+        corpo += self._bloco_sistema_param(transportadora)
+        corpo += (
+            '<div class="destaque">'
+            "<p><b>O mais importante:</b> o comprovante de entrega deve ser "
+            f"anexado com o código <b>{OCOREN_COMPROVANTE} – "
+            f"{OCOREN_COMPROVANTE_DESCRICAO}</b>.</p>"
+            "<p>É esse código que liga o documento ao CT-e no nosso TMS, que "
+            "já está parametrizado para recebê-lo. Anexado sob outro código, o "
+            "comprovante não chega até nós e a cobrança de atraso continua "
+            "sendo enviada, mesmo com a carga entregue.</p>"
+            "</div>")
+        _achados, faltando = self._anexos_parametrizacao()
+        if len(faltando) < len(ANEXOS_PARAM):
+            corpo += (
+                "<p>Seguem em anexo a tabela de códigos, os layouts do padrão "
+                "Proceda (OCOREN e DOCCOB) e arquivos de exemplo já no formato "
+                "esperado.</p>")
+        corpo += (
+            "<p>Qualquer dúvida na configuração, é só responder a este e-mail "
+            "que acompanhamos o ajuste com vocês.</p>")
+        return self.montar_email_transportadora(
+            self.TITULO_PARAM.get(modalidade, self.TITULO_PARAM[PARAM_GERAL]),
+            paragrafos, corpo, self.filial_atual, AREA_PARAMETRIZACAO)
+
+    def copia_da_parametrizacao(self, transportadora):
+        """Quem entra em cópia. O time do SSW só quando o assunto é dele."""
+        partes = [self.emails_do_time(self.sigla_filial(
+            self.var_filial_param.get() if hasattr(self, "var_filial_param") else ""))]
+        if hasattr(self, "entry_cc_param"):
+            partes.append(self.entry_cc_param.get())
+        if self.usa_ssw(transportadora):
+            partes.append(self.emails_time_ssw())
+        return self.unir_emails(*partes)
+
+    def _enviar_parametrizacao(self, transportadora, modalidade):
+        """Manda o e-mail de parametrização para uma transportadora."""
+        email_to = self.emails_da_transportadora(transportadora)
+        if not email_to:
+            self.log(f"⚠️ {transportadora}: sem e-mail cadastrado. "
+                     f"Cadastre em Gestão de Contatos.")
+            return False
+        email_cc = self.copia_da_parametrizacao(transportadora)
+        outlook = win32.Dispatch('Outlook.Application')
+        mail = outlook.CreateItem(0)
+        self._adicionar_destinatarios(mail, email_to, 1)
+        self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
+        mail.Subject = self.ASSUNTO_PARAM.get(
+            modalidade, self.ASSUNTO_PARAM[PARAM_GERAL])
+        mail.HTMLBody = self.gerar_html_parametrizacao(transportadora, modalidade)
+        self.anexar_logo(mail)
+        achados, faltando = self._anexos_parametrizacao()
+        for caminho in achados:
+            mail.Attachments.Add(caminho)
+        if faltando:
+            # Sem os anexos o e-mail ainda vale - a tabela de codigos esta no
+            # corpo - mas quem recebe perde o layout e os exemplos.
+            self.log(f"⚠️ Anexo(s) não encontrado(s): {', '.join(faltando)}. "
+                     f"O e-mail saiu sem eles.")
+        mail.Send()
+        self.registrar_historico(
+            transportadora, 1, filial=self.filial_atual,
+            tipo=contab.TIPO_PARAMETRIZACAO,
+            destinatarios=self._texto_destinatarios(email_to, email_cc))
+        self.log(f"✅ {transportadora}: parametrização enviada "
+                 f"({len(achados)} anexo(s)). {self._texto_destinatarios(email_to, email_cc)}")
+        return True
+
+    def _modalidade_param(self):
+        rotulo = self.var_modalidade_param.get()
+        return VALOR_PARAM.get(rotulo, PARAM_GERAL)
+
+    def _pares_parametrizacao(self):
+        """[(transportadora, quantas unidades atende)], do cadastro.
+
+        A lista nao vem de planilha: parametrizacao se cobra de quem esta no
+        cadastro, nao de quem apareceu no tracking de hoje.
+        """
+        termo = ((self.entry_busca_param.get() or "").strip().lower()
+                 if hasattr(self, "entry_busca_param") else "")
+        pares = []
+        for grupo in self.grupos_transportadoras():
+            nome = grupo["nome"]
+            if termo and termo not in nome.lower():
+                continue
+            pares.append((nome, len(grupo.get("unidades") or [])))
+        return pares
+
+    def acao_disparar_parametrizacao(self):
+        """Dispara a parametrização para as transportadoras escolhidas."""
+        modalidade = self._modalidade_param()
+        pares = self._pares_parametrizacao()
+        if not pares:
+            messagebox.showinfo("Nada a cobrar",
+                                "Nenhuma transportadora no cadastro com esse filtro.")
+            return
+        escolhidas = self.escolher_transportadoras(
+            f"{ROTULO_PARAM[modalidade]}: quem vai receber",
+            pares, rotulo_qtd="Unidades", rotulo_item="unidade",
+            marcadas=False,
+            aviso="Nenhuma vem marcada: a parametrização é cobrada de quem "
+                  "você escolher, não do cadastro inteiro.")
+        if not escolhidas:
+            self.log("⏹️ Disparo de parametrização cancelado.")
+            return
+
+        self.sincronizar_contatos_e_historico()
+        self.log(f"--- PARAMETRIZAÇÃO: {ROTULO_PARAM[modalidade]} ---")
+        enviados, falhas = 0, 0
+        for i, nome in enumerate(escolhidas):
+            if i:
+                # Mesmo respiro dos outros disparos em lote: o Outlook
+                # enfileira melhor do que em rajada.
+                self.update()
+                time.sleep(5)
+            try:
+                if self._enviar_parametrizacao(nome, modalidade):
+                    enviados += 1
+                else:
+                    falhas += 1
+            except Exception as e:
+                falhas += 1
+                self.log(f"❌ {nome}: {e}")
+        self.log(f"--- FIM: {enviados} enviado(s), {falhas} sem envio ---")
+        messagebox.showinfo(
+            "Parametrização",
+            f"{enviados} e-mail(s) enviado(s)."
+            + (f"\n{falhas} não saíram — veja o log." if falhas else ""))
+        self.atualizar_previa_parametrizacao()
+
+    def show_parametrizacao(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="Parametrização de EDI")
+
+        self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_rowconfigure(0, weight=1)
+        passos = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
+        passos.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
+
+        # --- 1. o que cobrar ---
+        c1 = self.cartao(passos, 1, "Escolher o que cobrar",
+                         "Os três e-mails levam a tabela completa de códigos e "
+                         "os mesmos anexos. O que muda é o texto de abertura e "
+                         "quais códigos saem em negrito.")
+        self.var_modalidade_param = ctk.StringVar(value=ROTULO_PARAM[PARAM_GERAL])
+        ctk.CTkSegmentedButton(
+            c1, values=[r for _v, r in MODALIDADES_PARAM],
+            variable=self.var_modalidade_param, font=FONTE_CORPO,
+            height=36, selected_color=COLOR_SIDEBAR,
+            selected_hover_color=COLOR_BTN_HOVER,
+            command=lambda _v=None: self._descrever_modalidade()).pack(
+            anchor="w", fill="x")
+        self.lbl_modalidade = ctk.CTkLabel(
+            c1, text="", font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+            anchor="w", justify="left", wraplength=self.px(900))
+        self.lbl_modalidade.pack(fill="x", pady=(10, 0))
+
+        # --- 2. copia ---
+        c2 = self.cartao(passos, 2, "Conferir quem recebe a cópia",
+                         "O time da filial escolhida entra em cópia, direto do "
+                         "cadastro. O time do SSW entra sozinho, e só nas "
+                         "transportadoras marcadas como SSW.")
+        grade = ctk.CTkFrame(c2, fg_color="transparent")
+        grade.pack(fill="x")
+        grade.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(grade, text="Filial", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").grid(
+            row=0, column=0, sticky="w", pady=(0, 4))
+        ctk.CTkLabel(grade, text="E-mails em cópia (além do time)",
+                     font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
+                     anchor="w").grid(row=0, column=1, sticky="w",
+                                      padx=(12, 0), pady=(0, 4))
+        # A filial em foco pode ser "Geral", que nao e unidade nenhuma e nao
+        # tem time: nesse caso o seletor abre em "Nenhum" e a copia sai so com
+        # o que for digitado ao lado.
+        atual = self.sigla_filial()
+        self.var_filial_param = ctk.StringVar(
+            value=atual if atual in SIGLAS_TIMES else self.SEM_FILIAL)
+        ctk.CTkOptionMenu(
+            grade, values=[self.SEM_FILIAL] + list(SIGLAS_TIMES),
+            variable=self.var_filial_param,
+            width=120, height=34, font=FONTE_CORPO, fg_color=COLOR_SIDEBAR,
+            button_color=COLOR_BTN_HOVER,
+            command=self._mostrar_time_param).grid(row=1, column=0, sticky="w")
+        self.entry_cc_param = ctk.CTkEntry(
+            grade, placeholder_text="nome@empresa.com.br; outro@empresa.com.br",
+            height=34, font=FONTE_CORPO, border_color=COLOR_BORDA)
+        self.entry_cc_param.grid(row=1, column=1, sticky="ew", padx=(12, 0))
+
+        # --- 3. transportadoras ---
+        c3 = self.cartao(passos, 3, "Conferir o sistema de cada transportadora",
+                         "O texto do e-mail muda conforme o sistema: SSW fala "
+                         "com o responsável pela parametrização, Próprio pede "
+                         "o time de TI interno, ROUTECH só pede o lançamento "
+                         "certo. A marcação é a mesma da tela de Comprovantes.")
+        busca = ctk.CTkFrame(c3, fg_color="transparent")
+        busca.pack(fill="x", pady=(0, 10))
+        # Sem textvariable de proposito: com ele o CustomTkinter entende que
+        # a caixa ja esta preenchida e nunca mostra o texto de ajuda.
+        self.entry_busca_param = ctk.CTkEntry(
+            busca, height=34, font=FONTE_CORPO, border_color=COLOR_BORDA,
+            placeholder_text="Buscar transportadora pelo nome...")
+        self.entry_busca_param.pack(side="left", fill="x", expand=True)
+        self.entry_busca_param.bind(
+            "<KeyRelease>", lambda _e: self.atualizar_previa_parametrizacao())
+        self.lbl_resumo_param = ctk.CTkLabel(
+            busca, text="", font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE)
+        self.lbl_resumo_param.pack(side="left", padx=14)
+
+        # Sem rolagem propria: a pagina ja rola, e area rolavel dentro de
+        # area rolavel faz a roda do mouse mover uma ou outra conforme onde o
+        # ponteiro esta. O botao de disparo nao depende mais disso - ele fica
+        # fixo embaixo.
+        self.quadro_param = ctk.CTkFrame(c3, fg_color="transparent")
+        self.quadro_param.pack(fill="x")
+
+        # --- disparo: barra fixa, fora da area rolavel ---
+        # Nas outras telas o botao de disparo e o ultimo cartao e exige
+        # rolagem. Aqui nao da: a lista do cadastro tem quase duzentas linhas
+        # e empurrava o botao para fora da tela - quem abria a tela nao via o
+        # que fazer nela. Numa tela cujo proposito e disparar, o botao fica
+        # sempre a vista.
+        self.main_frame.grid_rowconfigure(1, weight=0)
+        self.main_frame.grid_rowconfigure(2, weight=0)
+        acao = self.barra(self.main_frame)
+        acao.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        dentro = ctk.CTkFrame(acao, fg_color="transparent")
+        dentro.pack(fill="x", padx=18, pady=14)
+        ctk.CTkButton(
+            dentro, text="📨  Escolher e disparar parametrização",
+            font=("Segoe UI Semibold", 15), height=46, width=self.px(360),
+            fg_color=COLOR_SUCCESS, hover_color="#1E8449",
+            command=self.acao_disparar_parametrizacao).pack(side="left")
+        achados, faltando = self._anexos_parametrizacao()
+        texto_anexos = (
+            "Nenhuma transportadora vem marcada na janela de escolha.\n"
+            f"Vão {len(achados)} anexos: tabela de códigos, layouts OCOREN e "
+            "DOCCOB e os arquivos de exemplo.")
+        if faltando:
+            # Aqui vale listar: o nome e a pista de qual arquivo repor.
+            texto_anexos += f"\nFALTAM: {', '.join(faltando)}"
+        ctk.CTkLabel(dentro, text=texto_anexos, font=FONTE_APOIO,
+                     text_color=COLOR_ERROR if faltando else COLOR_TEXTO_SUAVE,
+                     anchor="w", justify="left",
+                     wraplength=self.px(820)).pack(side="left", padx=(16, 0))
+
+        # O log fica fora da area rolavel, como no Painel e no XML: ele
+        # precisa estar visivel enquanto o lote dispara.
+        self.txt_log_operacoes = self.painel_log(self.main_frame, 2)
+
+        self._descrever_modalidade()
+        self._mostrar_time_param(self.var_filial_param.get())
+        self.atualizar_previa_parametrizacao()
+
+    DESCRICAO_PARAM = {
+        PARAM_GERAL: "Para quem acabou de entrar: pede a parametrização "
+                     "inteira, do embarque ao comprovante. Saem em negrito os "
+                     "quatro marcos — emissão do CT-e, chegada na filial, "
+                     "entrega e comprovante.",
+        PARAM_COMPROVANTE: "Para quem entrega mas não manda o canhoto. "
+                           "Destaca o código 61, que é o que liga o "
+                           "comprovante ao CT-e no nosso TMS.",
+        PARAM_BAIXA: "Para quem entrega e a carga continua aparecendo em "
+                     "trânsito. Destaca os códigos de movimentação e de "
+                     "entrega, do embarque à baixa.",
+    }
+
+    def _descrever_modalidade(self):
+        if hasattr(self, "lbl_modalidade") and self.lbl_modalidade.winfo_exists():
+            self.lbl_modalidade.configure(
+                text=self.DESCRICAO_PARAM.get(self._modalidade_param(), ""))
+
+    def _mostrar_time_param(self, sigla):
+        """Traz para o campo o time da filial escolhida, igual ao painel."""
+        if not hasattr(self, "entry_cc_param"):
+            return
+        self.entry_cc_param.delete(0, "end")
+        self.entry_cc_param.insert(0, self.config_times.get(str(sigla or ""), ""))
+
+    SEM_FILIAL = "Nenhum"
+    COLUNAS_PARAM = (("Transportadora", 6, "w"), ("Unidades", 2, "e"),
+                     ("Contato", 3, "w"), ("Sistema", 3, "w"))
+    LIMITE_PARAM = 60
+
+    def atualizar_previa_parametrizacao(self):
+        """Redesenha a lista de transportadoras com a coluna Sistema."""
+        if not hasattr(self, "quadro_param") or not self.quadro_param.winfo_exists():
+            return
+        for w in self.quadro_param.winfo_children():
+            w.destroy()
+        pares = self._pares_parametrizacao()
+        self.lbl_resumo_param.configure(
+            text=f"{len(pares)} transportadora(s) no cadastro")
+        if not pares:
+            ctk.CTkLabel(self.quadro_param,
+                         text="Nenhuma transportadora com esse nome.",
+                         font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+                         anchor="w").pack(fill="x")
+            return
+        quadro = self.moldura_tabela(self.quadro_param)
+        self.cabecalho_tabela(quadro, self.COLUNAS_PARAM)
+        self.marcas_sistema = {}
+        for nome, unidades in pares[:self.LIMITE_PARAM]:
+            tem_email = bool(self.emails_da_transportadora(nome))
+            self.linha_tabela(
+                quadro, self.COLUNAS_PARAM,
+                [nome, str(unidades), "ok" if tem_email else "sem e-mail", ""],
+                cores={2: COLOR_SUCCESS if tem_email else COLOR_ERROR},
+                widgets={3: lambda pai, n=nome: self._menu_sistema(pai, n)})
+        sobra = len(pares) - self.LIMITE_PARAM
+        if sobra > 0:
+            ctk.CTkLabel(
+                self.quadro_param,
+                text=f"+ {sobra} não listada(s) aqui. Use a busca para marcar "
+                     f"o sistema de uma delas — todas entram na janela de "
+                     f"escolha do disparo.",
+                font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+                anchor="w").pack(fill="x", pady=(6, 0))
 
     def show_contabilizacao(self):
         self.limpar_main_frame()

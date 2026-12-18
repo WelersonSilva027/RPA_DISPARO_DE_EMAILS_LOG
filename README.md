@@ -526,6 +526,8 @@ Este repositório tem o código, não os dados. Ficam de fora, pelo `.gitignore`
   `db_config_times.json` — contatos de transportadoras, e-mails do time e
   histórico real de entregas;
 - `dados_filiais/` e qualquer `.xlsx` — relatórios de tracking das filiais;
+- os arquivos EDI **originais** da raiz (`Exemplo arquivo *.TXT` e os PDFs) —
+  ver "Os anexos de parametrização não são os arquivos reais";
 - `.env` e `db_supabase_config.json` — a URL do projeto Supabase e as chaves.
 
 **A URL do Supabase e a chave do aplicativo não aparecem em lugar nenhum do
@@ -973,3 +975,95 @@ em lugar nenhum nem é método da classe. Ele achou uma chamada a
 `_salvar_filial_cache_e_supabase` — `AttributeError` na importação de qualquer
 planilha, o caminho mais usado do app. Nenhum teste da suíte pegaria: é um
 método que ninguém testa chamando um método que deixou de existir.
+
+### A tela de Parametrização
+
+Pedido em 18/12/2026. As outras telas cobram sintoma: a carga atrasou, o
+canhoto não chegou, o CT-e não foi emitido. Quase sempre a causa é a mesma —
+a transportadora não lança as ocorrências que o nosso TMS espera, ou lança sob
+código errado. Esta tela cobra a causa.
+
+Três modalidades, no mesmo e-mail-base:
+
+| Modalidade | Para quem | O que sai em negrito |
+| --- | --- | --- |
+| Geral (transportador novo) | quem acabou de entrar | os quatro marcos: `0`, `98`, `1`, `61` |
+| Parametrização de Comprovantes | entrega mas não manda o canhoto | só o `61` |
+| Parametrização de Baixa de Entregas | entrega e a carga segue "em trânsito" | `0`, `96`, `48`, `98`, `97`, `1` |
+
+**A tabela inteira sai nas três.** Quem vai mexer na parametrização prefere
+fazer tudo de uma vez a ser chamado de novo daqui a um mês pelo código
+seguinte. O que muda é o texto de abertura e o negrito.
+
+Os sete códigos vieram da *Lista de Ocorrências SSW* da própria operação e
+foram conferidos contra os arquivos OCOREN de exemplo: lá, o registro `342`
+traz `00` quando a transportadora autoriza o CT-e e `01` quando entrega — o
+que confirma que o `0` é mesmo o marco de emissão, e não um código de
+abertura genérico.
+
+#### O texto muda conforme o sistema, e são quatro casos
+
+A mesma marcação da tela de Comprovantes (`sistema_transp:`) decide o texto:
+
+- **SSW** — pede que o responsável atualize a parametrização de envio, e põe
+  o time do SSW em cópia;
+- **Próprio** — pede que acionem a TI interna, **sem** o time do SSW em
+  cópia: quem vai mexer é a TI da transportadora, e o time do SSW não tem o
+  que fazer num assunto que não é do SSW;
+- **ROUTECH** — não recebe URL, token nem CNPJ. O ROUTECH já se comunica com
+  o nosso sistema; o que falta é o lançamento no código certo, e mandar dados
+  de parametrização para quem não precisa deles é ruído;
+- **ainda não classificado** — recebe os dois caminhos no mesmo parágrafo. É
+  o caso comum em "transportador novo": ninguém sabe ainda qual sistema a
+  empresa usa, e presumir erra metade das vezes.
+
+#### A janela de escolha abre ao contrário
+
+As três cobranças abrem com todas marcadas; a parametrização abre com
+**nenhuma**. Não é inconsistência: numa cobrança a lista já veio recortada
+pela planilha do dia — são as transportadoras com pendência, o caso comum é
+cobrar todas e a escolha existe para *tirar* alguém. Aqui a lista é o cadastro
+inteiro, quase duzentas empresas, e disparar para todas seria quase sempre
+engano. `escolher_transportadoras(marcadas=False)`.
+
+#### O botão de disparo não rola
+
+Nas outras telas o disparo é o último cartão e exige rolagem. Aqui não dava:
+a lista do cadastro empurrava o botão para fora da tela, e quem abria a tela
+não via o que fazer nela. O botão ficou numa barra fixa, fora da área rolável.
+
+### Os anexos de parametrização não são os arquivos reais
+
+Os sete anexos ficam em `anexos_parametrizacao/` e vão dentro do pacote. Três
+deles são exemplos de arquivo EDI, e os originais **não podiam ser
+publicados**:
+
+- traziam razão social e CNPJ de uma transportadora real, números de CT-e com
+  destino e peso;
+- o `DOCCOB` é um arquivo de cobrança: trazia faturas com valor, banco, conta
+  e vencimento.
+
+São dois problemas diferentes, e o segundo é pior que o primeiro. O
+repositório é público e **o ZIP da release também** — qualquer um baixa. E,
+mesmo que não fossem públicos, mandar a fatura de uma transportadora como
+"exemplo" para outra transportadora é expor dado de terceiro a um
+concorrente.
+
+O que vai publicado tem o mesmo layout, coluna a coluna, com empresa fictícia
+(`TRANSPORTADORA EXEMPLO LTDA`, CNPJ `00000000000191`), valores neutros e
+datas fixas. **Continuam lá, de propósito**, a razão social e o CNPJ da FOTUS:
+é o que a transportadora precisa reconhecer no arquivo, e já eram públicos.
+
+O anexo serve para a TI do outro lado ver **posição de campo** — e para isso o
+dado verdadeiro não acrescenta nada.
+
+> A planilha de códigos também carregava **nome e sobrenome de duas pessoas do
+> time** nos metadados do arquivo (`creator`, `lastModifiedBy`). Isso iria no
+> repositório público e em todo e-mail enviado a transportadora. Foi
+> substituído pelo nome da empresa.
+
+Um teste da suíte varre os três arquivos a cada rodada procurando o nome da
+transportadora, o CNPJ dela, o banco e as cidades de destino, e confere que o
+layout de largura fixa continua de pé. Se alguém repuser o arquivo original
+por cima do sanitizado — o caminho mais provável de recaída —, a suíte acusa
+antes de a versão ser publicada.

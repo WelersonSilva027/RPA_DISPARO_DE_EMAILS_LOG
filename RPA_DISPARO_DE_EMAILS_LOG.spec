@@ -21,6 +21,10 @@ a = Analysis(
     datas=[
         ('*.png', '.'),
         ('icon.ico', '.'),
+        # Anexos do e-mail de parametrizacao. Vao na pasta, nao soltos
+        # na raiz, porque sao sete arquivos com nome de documento e
+        # ficariam misturados com as DLLs do pacote.
+        ('anexos_parametrizacao/*', 'anexos_parametrizacao'),
     ],
     hiddenimports=[
         # Camada de sincronizacao e suas dependencias

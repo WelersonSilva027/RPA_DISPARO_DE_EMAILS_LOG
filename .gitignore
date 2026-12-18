@@ -41,3 +41,21 @@ relatorios_entregas/
 relatorios_envios/
 E-mails Transportadores por Unidade.xlsx
 *.xlsx
+
+# Anexos de parametrizacao: o que vai publicado e a pasta anexos_parametrizacao/,
+# com os exemplos SEM dado real. Os arquivos originais ficam de fora: os .TXT
+# traziam razao social e CNPJ de uma transportadora, numeros de CT-e e uma
+# fatura com valor, banco e conta. O repositorio e publico e o ZIP da release
+# tambem - o que entra aqui qualquer um baixa.
+/Exemplo arquivo DOCCOB.TXT
+/Exemplo arquivo Ocoren.TXT
+/Exemplo arquivo Ocoren.1.TXT
+/Códigos SSW.pdf
+/EdiProcedaDocCob.pdf
+/EdiProcedaOCOREN.pdf
+/Lista de Ocorrências SSW.xlsx
+
+# A regra *.xlsx acima existe para nao vazar planilha de dados da
+# operacao. A tabela de codigos de anexos_parametrizacao/ e o oposto
+# disso - e documentacao publica do padrao, e precisa ir no pacote.
+!anexos_parametrizacao/*.xlsx

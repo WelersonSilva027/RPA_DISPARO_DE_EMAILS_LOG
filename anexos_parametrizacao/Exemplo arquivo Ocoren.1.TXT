@@ -1,0 +1,4 @@
+000TRANSPORTADORA EXEMPLO LTDA        FOTUS ENERGIA SOLAR LTDA           0101250800OCO010108000                         
+340OCORR010108000                                                                                                       
+34100000000000191TRANSPORTADORA EXEMPLO LTDA                                                                            
+342071176540001491  000000010101012025080000MERC ENTREGUE-INFORM VIA CELULAR (SSWMOBILE)                                

@@ -1886,11 +1886,13 @@ for _nome in ("acao_disparar", "acao_disparar_preventivo_geral", "acao_disparar_
 
 _esc = corpo_metodo("escolher_transportadoras")
 checar("cancelar devolve None, nao lista vazia", 'if not escolha["ok"]' in _esc, True)
-checar("todas comecam marcadas", "ctk.BooleanVar(value=True)" in _esc, True)
+checar("a marcacao inicial e parametro, nao fixa",
+       "ctk.BooleanVar(value=marcadas)" in _esc, True)
+checar("e o padrao continua sendo marcar todas", "marcadas=True" in _esc, True)
 checar("a janela mostra quem esta sem e-mail cadastrado",
        "sem e-mail" in _esc, True)
 checar("e nao deixa disparar sem ninguem marcado",
-       'state="normal" if marcadas else "disabled"' in _esc, True)
+       'state="normal" if escolhidas else "disabled"' in _esc, True)
 checar("a janela prende o foco ate ser respondida",
        "grab_set()" in _esc and "wait_window()" in _esc, True)
 
@@ -2305,6 +2307,126 @@ _chamadas_mortas = sorted({
     and n.func.attr not in _proprios and n.func.attr not in _HERDADOS
     and n.func.attr not in _atribuidos and n.func.attr not in _de_classe})
 checar("nenhum self.X() aponta para metodo inexistente", _chamadas_mortas, [])
+
+print("parametrizacao: a tela que cobra o ajuste de EDI")
+import os as _os_par
+
+_NS_APP = {}
+for _no in ast.parse(_fonte_app).body:
+    if (isinstance(_no, ast.Assign) and len(_no.targets) == 1
+            and isinstance(_no.targets[0], ast.Name)):
+        try:
+            _NS_APP[_no.targets[0].id] = eval(
+                compile(ast.Expression(_no.value), "<app>", "eval"), {}, _NS_APP)
+        except Exception:
+            pass          # o que depende de import nao e constante de texto
+A_OCORRENCIAS = _NS_APP["OCORRENCIAS_PARAM"]
+A_ANEXOS = _NS_APP["ANEXOS_PARAM"]
+
+_param = corpo_metodo("acao_disparar_parametrizacao")
+# Os tres disparos de cobranca abrem com todo mundo marcado; a parametrizacao
+# abre com ninguem. A lista dela e o cadastro inteiro: disparar para 194
+# transportadoras de uma vez seria quase sempre engano.
+checar("a parametrizacao abre sem ninguem marcado",
+       "marcadas=False" in _param, True)
+for _acao in ("acao_disparar", "acao_disparar_preventivo_geral", "acao_disparar_xml"):
+    checar(f"{_acao} continua abrindo com todas marcadas",
+           "marcadas=" in corpo_metodo(_acao), False)
+checar("cancelar para antes de qualquer envio",
+       vem_antes(_param, "if not escolhidas", "_enviar_parametrizacao"), True)
+checar("a lista sai do cadastro, nao de planilha",
+       "grupos_transportadoras()" in corpo_metodo("_pares_parametrizacao"), True)
+
+_html_par = corpo_metodo("gerar_html_parametrizacao")
+_tab_par = corpo_metodo("_tabela_ocorrencias_param")
+checar("o e-mail monta a tabela de codigos",
+       "_tabela_ocorrencias_param" in _html_par, True)
+checar("todos os codigos entram na tabela",
+       "for codigo, nome, porque in OCORRENCIAS_PARAM" in _tab_par, True)
+checar("e os da modalidade saem em negrito",
+       "CODIGOS_DA_MODALIDADE" in _tab_par and "<b>" in _tab_par, True)
+checar("o comprovante tem caixa de destaque propria",
+       'class="destaque"' in _html_par and "OCOREN_COMPROVANTE" in _html_par, True)
+
+# Os sete codigos que a operacao pediu, com o 61 no fim.
+_cods = [c for c, _n, _p in A_OCORRENCIAS]
+checar("os sete codigos estao na ordem da viagem",
+       _cods, ["0", "96", "48", "98", "97", "1", "61"])
+checar("e o comprovante e o ultimo", _cods[-1], "61")
+
+# Destacar os sete e o mesmo que nao destacar nenhum: no geral o negrito vai
+# nos quatro marcos que a operacao nomeou.
+_DEST = _NS_APP["CODIGOS_DA_MODALIDADE"]
+checar("o geral destaca os quatro marcos",
+       sorted(_DEST[_NS_APP["PARAM_GERAL"]]), ["0", "1", "61", "98"])
+checar("o de comprovante destaca so o 61",
+       list(_DEST[_NS_APP["PARAM_COMPROVANTE"]]), ["61"])
+checar("e o de baixa nao destaca o 61",
+       "61" in _DEST[_NS_APP["PARAM_BAIXA"]], False)
+checar("mas a tabela inteira sai nos tres",
+       all(len(A_OCORRENCIAS) == 7 for _ in _DEST), True)
+
+_sis_par = corpo_metodo("_bloco_sistema_param")
+checar("ROUTECH nao recebe dados de parametrizacao",
+       vem_antes(_sis_par, "SISTEMA_ROUTECH", "parametros_ssw"), True)
+checar("sistema proprio chama a TI interna",
+       "time de TI interno" in _sis_par, True)
+checar("e quem nao foi classificado recebe os dois caminhos",
+       "sistema for <b>pr\u00f3prio</b>" in _sis_par, True)
+
+_cop_par = corpo_metodo("copia_da_parametrizacao")
+checar("o time do SSW so entra em copia de quem usa SSW",
+       "if self.usa_ssw(transportadora)" in _cop_par, True)
+checar("e a copia da filial sai do cadastro",
+       "emails_do_time" in _cop_par, True)
+
+_env_par = corpo_metodo("_enviar_parametrizacao")
+checar("o disparo entra na contabilizacao",
+       "contab.TIPO_PARAMETRIZACAO" in _env_par, True)
+checar("com rastro de para quem foi",
+       "_texto_destinatarios" in _env_par, True)
+checar("sem e-mail cadastrado nao envia",
+       vem_antes(_env_par, "if not email_to", "mail.Send()"), True)
+checar("o e-mail leva os anexos",
+       "mail.Attachments.Add(caminho)" in _env_par, True)
+checar("e avisa no log quando algum anexo falta",
+       "faltando" in _env_par and "self.log" in _env_par, True)
+
+# --- os anexos ---
+_pasta_anexos = _os_par.path.join(_os_par.path.dirname(_os_par.path.abspath("app_logistica.py")),
+                                  "anexos_parametrizacao")
+_presentes = sorted(_os_par.listdir(_pasta_anexos)) if _os_par.path.isdir(_pasta_anexos) else []
+checar("a pasta de anexos tem os sete arquivos", len(_presentes), 7)
+for _nome_anexo in A_ANEXOS:
+    checar(f"anexo presente: {_nome_anexo}",
+           _os_par.path.exists(_os_par.path.join(_pasta_anexos, _nome_anexo)), True)
+
+# Este e o teste que importa mais: o repositorio e publico e o ZIP da release
+# tambem. Se alguem repuser o arquivo ORIGINAL por cima do sanitizado, o dado
+# de uma transportadora - e uma fatura com valor, banco e conta - vai junto
+# para qualquer um que baixe o pacote.
+_PROIBIDO = ("TRX", "00000000000191", "BANCO EXEMPLO", "CIDADE EXEMPLO A", "CIDADE EXEMPLO B",
+             "CIDADE EXEMPLO C", "CIDADE EXEMPLO D")
+for _txt in ("Exemplo arquivo Ocoren.TXT", "Exemplo arquivo Ocoren.1.TXT",
+             "Exemplo arquivo DOCCOB.TXT"):
+    _caminho = _os_par.path.join(_pasta_anexos, _txt)
+    if not _os_par.path.exists(_caminho):
+        checar(f"{_txt}: existe", False, True)
+        continue
+    _conteudo = open(_caminho, encoding="latin-1").read()
+    _achados = [p for p in _PROIBIDO if p.lower() in _conteudo.lower()]
+    checar(f"{_txt}: sem dado real de terceiro", _achados, [])
+    _linhas_txt = [l for l in _conteudo.splitlines() if l.strip()]
+    _larguras = {len(l) for l in _linhas_txt}
+    checar(f"{_txt}: layout de largura fixa preservado", len(_larguras), 1)
+
+_meta = _os_par.path.join(_pasta_anexos, "Lista de Ocorr\u00eancias SSW.xlsx")
+if _os_par.path.exists(_meta):
+    import openpyxl as _xl
+    _props = _xl.load_workbook(_meta).properties
+    checar("a planilha nao leva nome de pessoa nos metadados",
+           [v for v in (_props.creator, _props.lastModifiedBy)
+            if v and "FOTUS" not in str(v)], [])
 
 print()
 if _falhas:
