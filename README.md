@@ -790,3 +790,47 @@ suíte: as checagens de ordem usavam `texto.index`, que **estoura** quando a
 âncora some e interrompe tudo que vem depois. Agora passam por `vem_antes()`,
 que trata âncora ausente como falha, não como acidente.
 
+### A cópia da cobrança sai do cadastro, não do campo da tela
+
+Relatado em 18/12/2026: *"não está disparando para novos integrantes e e-mails
+das filiais, mesmo sincronizando novamente o banco"*.
+
+A sincronização estava certa. Comparando o banco com a instalação real
+(`%LOCALAPPDATA%\FOTUS`, não a pasta do projeto — rodando pelo `.exe` os dados
+moram lá), os times das oito filiais e os 240 contatos batiam, sem nada
+faltando.
+
+O problema era **de onde cada disparo tira a cópia**:
+
+| Disparo | Fonte da cópia | Pegava integrante novo? |
+| --- | --- | --- |
+| Preventivo | `config_times`, no envio | sim |
+| Comprovante | `emails_do_time()`, no envio | sim |
+| **Atraso (lote e individual)** | **texto do campo da tela** | **não** |
+
+O campo é preenchido uma vez, quando a tela monta ou a planilha entra. Quem
+fosse cadastrado depois ficava de fora — e, como `acao_disparar` sincroniza
+com o banco antes de enviar, o dado novo chegava a `config_times` e mesmo
+assim não ia para o e-mail. Daí o relato: sincronizar não adiantava.
+
+Agora os dois disparos de atraso usam `copia_da_cobranca()`, que lê o time do
+cadastro **na hora do envio** e soma o que estiver digitado no campo, sem
+repetir ninguém (a comparação ignora caixa). Tirar alguém da cópia se faz na
+Gestão de Contatos, que é a fonte — não apagando do campo.
+
+O seletor de filial do passo 2 nunca foi lido por ninguém: trocar a filial ali
+não mudava a cópia nem o disparo, e dava a entender que mudava. Agora ele traz
+o time da filial escolhida para o campo. O time da filial **da planilha** entra
+em cópia de qualquer forma, no envio.
+
+#### O rastro deixou de ser só do comprovante
+
+Foi essa pergunta — "para quem este e-mail foi?" — que abriu o diagnóstico, e
+só a cobrança de comprovante sabia responder: dos 548 disparos no histórico,
+12 tinham destinatário registrado, todos de comprovante.
+
+Os seis disparos (atraso, preventivo e XML, em lote e individuais) agora
+gravam `destinatarios` no histórico, e a coluna **Enviado para** da
+Contabilização passa a valer para todos. Registro antigo continua aparecendo
+como `não registrado`, sem fingir que não teve envio.
+

@@ -1358,6 +1358,52 @@ class AppLogistica(ctk.CTk):
         if not texto: return ""
         return ";".join([e.strip() for e in str(texto).replace(",", ";").replace("\n", ";").split(";") if e.strip()])
 
+    def copia_da_cobranca(self, sigla=None):
+        """Quem entra em copia numa cobranca de atraso.
+
+        O time da filial e lido do CADASTRO, na hora do envio, e nao do campo
+        da tela. O campo e preenchido uma vez, quando a tela monta ou a
+        planilha entra; integrante cadastrado depois disso ficava de fora
+        mesmo com o banco ja sincronizado - a cobranca saia para a lista de
+        minutos atras, e nada na tela denunciava isso.
+
+        O que estiver digitado no campo continua valendo e e somado: ele serve
+        para incluir alguem pontualmente. Tirar alguem da copia se faz na
+        Gestao de Contatos, que e a fonte, e nao apagando do campo.
+        """
+        partes = [self.emails_do_time(sigla or self.sigla_filial())]
+        if hasattr(self, "entry_cc"):
+            partes.append(self.entry_cc.get())
+        return self.unir_emails(*partes)
+
+    def _mostrar_time_da_filial(self, sigla):
+        """Traz para o campo o time da filial escolhida no menu.
+
+        O time da filial da PLANILHA entra em copia de qualquer jeito, no
+        envio. Este menu serve para puxar o time de outra filial quando a
+        cobranca interessa as duas.
+        """
+        if not hasattr(self, "entry_cc"):
+            return
+        self.entry_cc.delete(0, "end")
+        self.entry_cc.insert(0, self.config_times.get(str(sigla or ""), ""))
+
+    @staticmethod
+    def unir_emails(*textos):
+        """Junta listas de e-mail sem repetir ninguem, na ordem de entrada.
+
+        A comparacao ignora caixa: o mesmo endereco escrito de dois jeitos e
+        a mesma pessoa, e apareceria duas vezes no registro do disparo.
+        """
+        vistos, saida = set(), []
+        for texto in textos:
+            for e in str(texto or "").replace(",", ";").replace("\n", ";").split(";"):
+                e = e.strip()
+                if e and e.lower() not in vistos:
+                    vistos.add(e.lower())
+                    saida.append(e)
+        return ";".join(saida)
+
     def _adicionar_destinatarios(self, mail, emails_str, tipo=1, evitar=None):
         """ tipo 1 = To, 2 = CC
 
@@ -1901,7 +1947,7 @@ class AppLogistica(ctk.CTk):
         cond2 = df['Situação'].astype(str).str.contains("Trânsito", case=False, na=False)
         pendentes = df[cond1 & cond2]
         count = 0
-        email_cc = self.tratar_emails(self.entry_cc.get())
+        email_cc = self.copia_da_cobranca()
         force = self.var_force_send.get()
         
         for t in pendentes['Transportadora'].unique():
@@ -1921,7 +1967,9 @@ class AppLogistica(ctk.CTk):
                     self.anexar_logo(mail)
                     mail.HTMLBody = corpo
                     mail.Send()
-                    self.registrar_historico(t, len(df_t))
+                    self.registrar_historico(
+                        t, len(df_t),
+                        destinatarios=self._texto_destinatarios(email_to, email_cc))
                     self.log(f"✅ Enviado: {t} ({len(df_t)} notas)")
                     count += 1
                     self.update()
@@ -1966,13 +2014,15 @@ class AppLogistica(ctk.CTk):
             outlook = win32.Dispatch('Outlook.Application')
             mail = outlook.CreateItem(0)
             self._adicionar_destinatarios(mail, email_to, 1)
-            self._adicionar_destinatarios(mail, self.tratar_emails(self.entry_cc.get()), 2,
-                                          evitar=email_to)
+            email_cc = self.copia_da_cobranca()
+            self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
             mail.Subject = f"Pendência de Entrega - {target} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
             self.anexar_logo(mail)
             mail.HTMLBody = corpo
             mail.Send()
-            self.registrar_historico(target, len(df_target))
+            self.registrar_historico(
+                target, len(df_target),
+                destinatarios=self._texto_destinatarios(email_to, email_cc))
             self.log(f"✅ Enviado para {target}!")
             messagebox.showinfo("Sucesso", f"Enviado para {target}")
         except Exception as e:
@@ -2177,7 +2227,8 @@ class AppLogistica(ctk.CTk):
 
         # --- 2. destinatarios ---
         c2 = self.cartao(passos, 2, "Conferir quem recebe a cópia",
-                         "O time da filial entra em CC de todas as cobranças.")
+                         "O time da filial entra em cópia sempre, direto do "
+                         "cadastro. O que for digitado aqui é somado.")
         grade = ctk.CTkFrame(c2, fg_color="transparent")
         grade.pack(fill="x")
         grade.grid_columnconfigure(1, weight=1)
@@ -2189,9 +2240,12 @@ class AppLogistica(ctk.CTk):
                      text_color=COLOR_TEXTO_SUAVE, anchor="w").grid(
             row=0, column=1, sticky="w", padx=(12, 0), pady=(0, 4))
 
+        # O menu nao tinha acao nenhuma: trocar a filial aqui nao mudava a
+        # copia nem o disparo, e dava a entender que mudava.
         self.opt_filial_painel = ctk.CTkOptionMenu(
             grade, values=list(self.config_times.keys()), width=120, height=34,
-            font=FONTE_CORPO, fg_color=COLOR_SIDEBAR, button_color=COLOR_BTN_HOVER)
+            font=FONTE_CORPO, fg_color=COLOR_SIDEBAR, button_color=COLOR_BTN_HOVER,
+            command=self._mostrar_time_da_filial)
         self.opt_filial_painel.grid(row=1, column=0, sticky="w")
         self.entry_cc = ctk.CTkEntry(
             grade, placeholder_text="nome@fotus.com.br; outro@fotus.com.br",
@@ -2370,7 +2424,9 @@ class AppLogistica(ctk.CTk):
                     self.anexar_logo(mail)
                     mail.HTMLBody = self.gerar_html_preventivo(t, df_t)
                     mail.Send()
-                    self.registrar_historico(t, len(df_t), tipo=contab.TIPO_PREVENTIVO)
+                    self.registrar_historico(
+                        t, len(df_t), tipo=contab.TIPO_PREVENTIVO,
+                        destinatarios=self._texto_destinatarios(email_to, email_cc))
                     self.log(f"✅ Preventivo enviado: {t} ({len(df_t)} notas)")
                     count += 1
                     self.update()
@@ -2415,7 +2471,9 @@ class AppLogistica(ctk.CTk):
             self.anexar_logo(mail)
             mail.HTMLBody = self.gerar_html_preventivo(target, df_t)
             mail.Send()
-            self.registrar_historico(target, len(df_t), tipo=contab.TIPO_PREVENTIVO)
+            self.registrar_historico(
+                target, len(df_t), tipo=contab.TIPO_PREVENTIVO,
+                destinatarios=self._texto_destinatarios(email_to, email_cc))
             self.log(f"✅ Preventivo enviado para {target} ({len(df_t)} notas).")
             messagebox.showinfo("Sucesso", f"Preventivo enviado para {target}!")
         except Exception as e: messagebox.showerror("Erro", str(e))
@@ -5357,8 +5415,9 @@ class AppLogistica(ctk.CTk):
                     
                 mail.HTMLBody = corpo
                 mail.Send()
-                self.registrar_historico(t, len(df_t), filial=self.filial_xml,
-                                         tipo=contab.TIPO_XML)
+                self.registrar_historico(
+                    t, len(df_t), filial=self.filial_xml, tipo=contab.TIPO_XML,
+                    destinatarios=self._texto_destinatarios(email_to, email_cc))
                 self.log(f"✅ E-mail XML enviado para {t}.")
                 count += 1
                 self.update()
@@ -5407,8 +5466,9 @@ class AppLogistica(ctk.CTk):
             # A tela de XML tem filial propria, detectada na planilha, e ela
             # pode nao ser a filial em foco no topo do app. Sem passar isto o
             # disparo entrava na Contabilizacao pela unidade errada.
-            self.registrar_historico(target, len(df_target), filial=self.filial_xml,
-                                     tipo=contab.TIPO_XML)
+            self.registrar_historico(
+                target, len(df_target), filial=self.filial_xml, tipo=contab.TIPO_XML,
+                destinatarios=self._texto_destinatarios(email_to, email_cc))
             self.log(f"✅ E-mail XML individual enviado para {target}.")
             messagebox.showinfo("Sucesso", f"Enviado para {target}!")
         except Exception as e:

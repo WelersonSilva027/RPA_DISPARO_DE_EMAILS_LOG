@@ -1739,6 +1739,108 @@ checar("a tabela aceita um widget numa coluna", "widgets" in _lt, True)
 checar("e as outras colunas seguem texto simples", "tk.Label(linha" in _lt, True)
 
 
+print("cobranca de atraso: a copia sai do cadastro, nao da tela")
+# Relatado em 18/12/2026: "nao esta disparando para novos integrantes e
+# emails das filiais, mesmo sincronizando novamente o banco". Os dados
+# chegavam - banco e instalacao estavam identicos -, mas a cobranca de atraso
+# era a UNICA que montava a copia a partir do texto da caixa da tela. A caixa
+# e preenchida quando a tela monta; quem fosse cadastrado depois ficava de
+# fora, e nada na tela denunciava. O preventivo e o comprovante sempre leram
+# o cadastro na hora do envio.
+_defs = {n.name: n for n in ast.walk(ast.parse(_fonte_app))
+         if isinstance(n, ast.FunctionDef)}
+_usados = ("copia_da_cobranca", "unir_emails", "emails_do_time",
+           "sigla_filial", "tratar_emails", "_mostrar_time_da_filial")
+_ns_cc = {}
+exec(compile(ast.Module(body=[_defs[n] for n in _usados], type_ignores=[]),
+             "<copia>", "exec"), _ns_cc)
+
+
+class _CaixaFalsa:
+    """O campo de e-mails da tela."""
+    def __init__(self, texto=""):
+        self._texto = texto
+
+    def get(self):
+        return self._texto
+
+    def delete(self, *_a):
+        self._texto = ""
+
+    def insert(self, _pos, texto):
+        self._texto = texto
+
+
+class _AppCopia:
+    def __init__(self, time_da_filial, digitado=""):
+        self.filial_atual = "SP - Sao Paulo"
+        self.config_times = {"SP": time_da_filial}
+        self.entry_cc = _CaixaFalsa(digitado)
+
+    for _n in _usados:
+        locals()[_n] = _ns_cc[_n]
+    unir_emails = staticmethod(_ns_cc["unir_emails"])
+    del _n
+
+
+# O caso do relato: a caixa guarda a lista de quando a tela montou; o cadastro
+# ja tem o integrante novo.
+_app = _AppCopia("a@fotus.invalido;b@fotus.invalido;nova@fotus.invalido",
+                 digitado="a@fotus.invalido;b@fotus.invalido")
+_copia = _app.copia_da_cobranca()
+checar("integrante cadastrado depois entra na copia",
+       "nova@fotus.invalido" in _copia, True)
+checar("e os que ja estavam continuam", 
+       all(e in _copia for e in ("a@fotus.invalido", "b@fotus.invalido")), True)
+checar("sem ninguem repetido", len(_copia.split(";")), 3)
+
+# O que a pessoa digita a mais continua valendo.
+_app2 = _AppCopia("a@fotus.invalido", digitado="extra@fotus.invalido")
+checar("o endereco digitado na hora e somado",
+       sorted(_app2.copia_da_cobranca().split(";")),
+       ["a@fotus.invalido", "extra@fotus.invalido"])
+
+# Mesmo endereco escrito em caixas diferentes e a mesma pessoa.
+_app3 = _AppCopia("Pessoa@Fotus.Invalido", digitado="pessoa@fotus.invalido")
+checar("caixa diferente nao vira destinatario duplicado",
+       len(_app3.copia_da_cobranca().split(";")), 1)
+
+# Filial sem time cadastrado nao pode estourar nem inventar endereco.
+_app4 = _AppCopia("", digitado="")
+checar("filial sem time cadastrado devolve vazio", _app4.copia_da_cobranca(), "")
+
+# unir_emails: a ordem de entrada e preservada, o separator vira ";"
+checar("junta listas com virgula e quebra de linha",
+       _ns_cc["unir_emails"]("a@x.in, b@x.in", "c@x.in\nd@x.in"),
+       "a@x.in;b@x.in;c@x.in;d@x.in")
+checar("e nao deixa campo vazio virar endereco",
+       _ns_cc["unir_emails"]("", None, "  ;  "), "")
+
+# O menu de filial nao fazia nada: nem mudava a copia, nem o disparo.
+_app5 = _AppCopia("a@fotus.invalido")
+_app5.config_times["GO"] = "go1@fotus.invalido;go2@fotus.invalido"
+_app5._mostrar_time_da_filial("GO")
+checar("escolher outra filial traz o time dela para o campo",
+       _app5.entry_cc.get(), "go1@fotus.invalido;go2@fotus.invalido")
+
+# A fonte da copia, nos dois disparos de atraso.
+for _nome in ("acao_disparar", "acao_disparar_individual"):
+    _corpo = ast.get_source_segment(_fonte_app, _defs[_nome])
+    checar(f"{_nome}: a copia vem do cadastro",
+           "copia_da_cobranca()" in _corpo, True)
+    checar(f"{_nome}: e nao do texto da caixa",
+           "entry_cc.get()" in _corpo, False)
+
+# Sem rastro nao ha como responder "para quem foi?" - foi essa pergunta que
+# abriu o diagnostico, e so o comprovante sabia responder.
+for _nome in ("acao_disparar", "acao_disparar_individual",
+              "acao_disparar_preventivo_geral", "acao_disparar_preventivo_individual",
+              "acao_disparar_xml", "acao_disparar_individual_xml"):
+    _corpo = ast.get_source_segment(_fonte_app, _defs[_nome])
+    checar(f"{_nome}: registra para quem o e-mail foi",
+           "_texto_destinatarios(" in _corpo, True)
+
+
 print("comprovante: um e-mail por destinatario")
 # O defeito relatado: "nao copia todos da unidade que importamos e que ja
 # possui o contato salvo". A transportadora que entrega por duas filiais caia
