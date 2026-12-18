@@ -1844,6 +1844,57 @@ for _nome in ("acao_disparar", "acao_disparar_individual",
            "_texto_destinatarios(" in _corpo, True)
 
 
+print("disparo em lote: escolher quem vai ser cobrado")
+# Pedido de 18/12/2026: selecao manual de qual transportador cobrar. Uma
+# janela so para as tres telas, em vez de tres listas na interface - e ela
+# substitui a confirmacao, que no atraso em lote nao existia: o clique
+# disparava para todo mundo na hora.
+_pares = _ns_cc.get("_pares_para_escolha")
+if _pares is None:
+    _defs_esc = {n.name: n for n in ast.walk(ast.parse(_fonte_app))
+                 if isinstance(n, ast.FunctionDef)}
+    _ns_esc = {}
+    exec(compile(ast.Module(body=[_defs_esc["_pares_para_escolha"]],
+                            type_ignores=[]), "<escolha>", "exec"), _ns_esc)
+    _pares = _ns_esc["_pares_para_escolha"]
+
+_df_esc = _pd.DataFrame({"Transportadora": ["zeta", "ALFA", "ALFA", "beta", "ALFA"],
+                         "NF": [1, 2, 3, 4, 5]})
+checar("conta as notas de cada transportadora",
+       dict(_pares(_df_esc, "Transportadora")),
+       {"ALFA": 3, "beta": 1, "zeta": 1})
+checar("em ordem alfabetica, nao na ordem da planilha",
+       [n for n, _q in _pares(_df_esc, "Transportadora")],
+       ["ALFA", "beta", "zeta"])
+checar("planilha vazia nao oferece ninguem",
+       _pares(_pd.DataFrame({"Transportadora": []}), "Transportadora"), [])
+checar("coluna que nao existe tambem nao estoura",
+       _pares(_df_esc, "Transportador"), [])
+checar("nem planilha nenhuma", _pares(None, "Transportadora"), [])
+
+# Cancelar nao pode enviar nada, e os tres tem de usar a lista escolhida.
+for _nome in ("acao_disparar", "acao_disparar_preventivo_geral", "acao_disparar_xml"):
+    _corpo = corpo_metodo(_nome)
+    checar(f"{_nome}: pergunta quem vai ser cobrado",
+           "escolher_transportadoras(" in _corpo, True)
+    checar(f"{_nome}: e envia so para quem foi escolhido",
+           "for t in escolhidas:" in _corpo, True)
+    _parar = _corpo.find("if not escolhidas:")
+    _enviar = _corpo.find("mail.Send()")
+    checar(f"{_nome}: cancelar para antes de qualquer envio",
+           _parar >= 0 and _enviar >= 0 and _parar < _enviar, True)
+
+_esc = corpo_metodo("escolher_transportadoras")
+checar("cancelar devolve None, nao lista vazia", 'if not escolha["ok"]' in _esc, True)
+checar("todas comecam marcadas", "ctk.BooleanVar(value=True)" in _esc, True)
+checar("a janela mostra quem esta sem e-mail cadastrado",
+       "sem e-mail" in _esc, True)
+checar("e nao deixa disparar sem ninguem marcado",
+       'state="normal" if marcadas else "disabled"' in _esc, True)
+checar("a janela prende o foco ate ser respondida",
+       "grab_set()" in _esc and "wait_window()" in _esc, True)
+
+
 print("comprovante: um sistema por transportadora")
 # SSW, ROUTECH e sistema proprio sao alternativas: eram duas caixas
 # independentes, e dava para marcar as duas - combinacao que nunca quis dizer

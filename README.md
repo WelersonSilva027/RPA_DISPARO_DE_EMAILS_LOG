@@ -875,3 +875,47 @@ A troca também tornou os recortes **exatos**, e isso revelou testes que contava
 ocorrências num bloco maior do que o método que diziam medir — ajustados para
 somar explicitamente os métodos que cobrem.
 
+### Escolher quem vai ser cobrado
+
+Pedido em 18/12/2026: seleção manual de qual transportadora cobrar. Vale para
+os três disparos em lote — **atraso, preventivo e XML CTE**.
+
+Em vez de três listas de marcação nas três telas, que têm layouts bem
+diferentes, é uma janela só, aberta ao clicar em disparar:
+
+```
+Cobrança de atraso: quem vai ser cobrado
+5 de 5 transportadora(s) · 28 nota(s)
+
+  [x]  ALFA CARGAS           12   ok
+  [x]  BETA TRANSPORTES       7   ok
+  [x]  DELTA EXPRESSO         5   ok
+  [x]  EPSILON RODOVIARIO     1   ok
+  [x]  GAMA LOGISTICA         3   sem e-mail
+
+  [Marcar todas] [Desmarcar todas]      [Cancelar] [Disparar]
+```
+
+Decisões que valem registrar:
+
+- **Todas começam marcadas.** O caso comum é cobrar todo mundo; a escolha
+  existe para *tirar* quem não deve receber hoje.
+- **A lista é alfabética**, não na ordem da planilha — ela serve para procurar
+  um nome e desmarcar, e a ordem da planilha muda a cada importação.
+- **Quem está sem e-mail cadastrado aparece em vermelho**, mas continua
+  marcado: a janela informa, não decide por você.
+- **Cancelar devolve `None` e nada é enviado.** Sem ninguém marcado o botão de
+  disparar fica desligado — não existe clique que pareça enviar e não envie.
+- A janela **substitui a confirmação** que o preventivo e o XML já tinham. O
+  disparo de atraso em lote não tinha nenhuma: o clique saía para todo mundo
+  na hora.
+
+#### Um defeito que só aparece executando
+
+A coluna da caixa de marcação usa âncora `"center"`. Em célula de texto a
+âncora vai para o `Label` e `"center"` é válido; no caminho de `widgets`, ela
+virava `sticky` do `grid`, que só entende `n/e/s/w` — e derrubava a janela
+inteira com `TclError`. Nenhum teste estrutural pegaria isso; a janela aberta
+de verdade pegou na primeira tentativa. `linha_tabela()` agora traduz
+`"center"` para `""`, que no grid é exatamente "não grudar em lado nenhum".
+

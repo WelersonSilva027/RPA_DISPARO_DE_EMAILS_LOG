@@ -1969,11 +1969,19 @@ class AppLogistica(ctk.CTk):
         cond1 = df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)
         cond2 = df['Situação'].astype(str).str.contains("Trânsito", case=False, na=False)
         pendentes = df[cond1 & cond2]
+        # Escolher quem recebe, e de quebra a confirmacao que faltava: este
+        # era o unico disparo em lote que saia direto do clique.
+        escolhidas = self.escolher_transportadoras(
+            "Cobrança de atraso: quem vai ser cobrado",
+            self._pares_para_escolha(pendentes, "Transportadora"))
+        if not escolhidas:
+            self.log("⏹️ Disparo cancelado.")
+            return
         count = 0
         email_cc = self.copia_da_cobranca()
         force = self.var_force_send.get()
-        
-        for t in pendentes['Transportadora'].unique():
+
+        for t in escolhidas:
             if not force and self.verificar_envio_hoje(t):
                 self.log(f"⏹️ Pulei {t} (Já enviado hoje).")
                 continue
@@ -2180,8 +2188,14 @@ class AppLogistica(ctk.CTk):
         for i, (_titulo, _peso, ancora) in enumerate(colunas):
             fabrica = (widgets or {}).get(i)
             if fabrica is not None:
-                fabrica(linha).grid(row=0, column=i, sticky=ancora,
-                                    padx=self.px(14), pady=self.px(4))
+                # A ancora de uma celula de TEXTO e a do Label, e ali "center"
+                # vale. Aqui ela vira sticky do grid, que so entende n/e/s/w -
+                # "center" derrubava a tela inteira com TclError. No grid,
+                # centralizar e nao grudar em lado nenhum.
+                fabrica(linha).grid(
+                    row=0, column=i,
+                    sticky="" if ancora == "center" else ancora,
+                    padx=self.px(14), pady=self.px(4))
                 continue
             tk.Label(linha, text=str(valores[i]), anchor=ancora,
                      font=FONTE_ROTULO if i in destaque else FONTE_CORPO,
@@ -2431,10 +2445,14 @@ class AppLogistica(ctk.CTk):
         self.sincronizar_contatos_e_historico()
         count = 0
         email_cc = self.tratar_emails(self.config_times.get(self.filial_atual.split(" - ")[0], ""))
-        transp_list = self.df_preventivo['Transportadora'].unique()
-        if not messagebox.askyesno("Confirmar", f"Enviar preventivo para {len(transp_list)} transportadoras?"): return
-        
-        for t in transp_list:
+        escolhidas = self.escolher_transportadoras(
+            "Preventivo: quem vai receber",
+            self._pares_para_escolha(self.df_preventivo, "Transportadora"))
+        if not escolhidas:
+            self.log("⏹️ Preventivo cancelado.")
+            return
+
+        for t in escolhidas:
             email_to = self.emails_da_transportadora(t)
             if email_to:
                 df_t = self.df_preventivo[self.df_preventivo['Transportadora'] == t]
@@ -4304,6 +4322,120 @@ class AppLogistica(ctk.CTk):
                 font=FONTE_APOIO, text_color=COLOR_INFO, anchor="w",
                 wraplength=self.px(760), justify="left").pack(fill="x", pady=(6, 0))
 
+    def _caixa_marca(self, pai, variavel, acao=None):
+        """Caixa de marcacao do tamanho de uma celula de tabela."""
+        return ctk.CTkCheckBox(
+            pai, variable=variavel, text="", width=self.px(18),
+            checkbox_width=self.px(18), checkbox_height=self.px(18),
+            fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
+            bg_color=COLOR_CARD, command=acao)
+
+    @staticmethod
+    def _pares_para_escolha(df, coluna):
+        """[(transportadora, quantas notas)], na ordem alfabetica.
+
+        Ordem alfabetica, e nao a da planilha: a lista existe para procurar
+        um nome e desmarcar, e a ordem da planilha muda a cada importacao.
+        """
+        if df is None or df.empty or coluna not in df.columns:
+            return []
+        contagem = df[coluna].astype(str).value_counts()
+        return sorted(((nome, int(qtd)) for nome, qtd in contagem.items()),
+                      key=lambda par: par[0].upper())
+
+    COLUNAS_ESCOLHA = (("", 2, "center"), ("Transportadora", 7, "w"),
+                       ("Notas", 2, "e"), ("Contato", 4, "w"))
+    LIMITE_ESCOLHA = 200
+
+    def escolher_transportadoras(self, titulo, pares, filial=None, aviso=""):
+        """Janela para escolher quem vai ser cobrado. Devolve a lista, ou None.
+
+        None e "cancelei": o disparo nao acontece. Lista vazia nao volta daqui
+        - sem ninguem marcado o botao de disparar fica desligado, para nao
+        existir um clique que parece enviar e nao envia.
+
+        Todas comecam marcadas: o caso comum e cobrar todo mundo, e a escolha
+        existe para TIRAR quem nao deve receber hoje.
+        """
+        if not pares:
+            return None
+        pares = list(pares)[:self.LIMITE_ESCOLHA]
+        escolha = {"ok": False}
+        marcas = {}
+
+        janela = Toplevel(self)
+        janela.title(titulo)
+        janela.geometry(f"{self.px(620)}x{self.px(560)}")
+        janela.configure(bg=COLOR_BG_MAIN)
+        janela.transient(self)
+        janela.grab_set()
+
+        ctk.CTkLabel(janela, text=titulo, font=FONTE_SECAO,
+                     text_color=COLOR_TEXTO).pack(pady=(self.px(18), self.px(4)))
+        lbl_resumo = ctk.CTkLabel(janela, text="", font=FONTE_APOIO,
+                                  text_color=COLOR_TEXTO_SUAVE)
+        lbl_resumo.pack()
+        if aviso:
+            ctk.CTkLabel(janela, text=aviso, font=FONTE_APOIO,
+                         text_color=COLOR_ACCENT, wraplength=self.px(560),
+                         justify="left").pack(pady=(self.px(6), 0))
+
+        corpo = ctk.CTkScrollableFrame(janela, fg_color="transparent")
+        corpo.pack(fill="both", expand=True, padx=self.px(18), pady=self.px(10))
+
+        def resumir():
+            marcadas = [n for n, v in marcas.items() if v.get()]
+            notas = sum(q for n, q in pares if n in marcadas)
+            lbl_resumo.configure(
+                text=f"{len(marcadas)} de {len(pares)} transportadora(s) · "
+                     f"{notas} nota(s)")
+            btn_ok.configure(state="normal" if marcadas else "disabled")
+
+        quadro = self.moldura_tabela(corpo)
+        self.cabecalho_tabela(quadro, self.COLUNAS_ESCOLHA)
+        for nome, qtd in pares:
+            var = ctk.BooleanVar(value=True)
+            marcas[nome] = var
+            tem_email = bool(self.emails_da_transportadora(nome, filial))
+            self.linha_tabela(
+                quadro, self.COLUNAS_ESCOLHA,
+                ["", nome, contab.numero(qtd),
+                 "ok" if tem_email else "sem e-mail"],
+                cores={3: COLOR_SUCCESS if tem_email else COLOR_ERROR},
+                widgets={0: lambda pai, v=var: self._caixa_marca(pai, v, resumir)})
+
+        rodape = ctk.CTkFrame(janela, fg_color="transparent")
+        rodape.pack(fill="x", padx=self.px(18), pady=(0, self.px(16)))
+
+        def marcar_todas(valor):
+            for v in marcas.values():
+                v.set(valor)
+            resumir()
+
+        self.botao_secundario(rodape, "Marcar todas",
+                              lambda: marcar_todas(True), 120).pack(side="left")
+        self.botao_secundario(rodape, "Desmarcar todas",
+                              lambda: marcar_todas(False), 130).pack(
+            side="left", padx=self.px(8))
+
+        def confirmar():
+            escolha["ok"] = True
+            janela.destroy()
+
+        btn_ok = ctk.CTkButton(
+            rodape, text="Disparar", font=("Segoe UI Semibold", 14),
+            height=self.px(38), width=self.px(140), fg_color=COLOR_SUCCESS,
+            hover_color="#1E8449", command=confirmar)
+        btn_ok.pack(side="right")
+        self.botao_secundario(rodape, "Cancelar", janela.destroy, 110).pack(
+            side="right", padx=self.px(8))
+
+        resumir()
+        janela.wait_window()
+        if not escolha["ok"]:
+            return None
+        return [n for n, v in marcas.items() if v.get()]
+
     def _menu_sistema(self, pai, transportadora):
         """O seletor da coluna Sistema da previa."""
         atual = self.sistema_da_transportadora(transportadora)
@@ -5502,17 +5634,21 @@ class AppLogistica(ctk.CTk):
         if not self._edi_preenchido(): return
         df = self.df_xml
         
-        resp = messagebox.askyesno("Confirmar Disparo em Lote", f"Deseja disparar para TODAS as {len(df['Transportador'].unique())} transportadoras?")
-        if not resp: return
+        escolhidas = self.escolher_transportadoras(
+            "Cobrança de XML: quem vai ser cobrado",
+            self._pares_para_escolha(df, "Transportador"), filial=self.filial_xml)
+        if not escolhidas:
+            self.log("⏹️ Disparo de XML cancelado.")
+            return
 
         if self.sincronizar_contatos_e_historico():
             self.log("☁️ Contatos sincronizados em tempo real via Supabase.")
-        
+
         count = 0
-        
+
         email_cc = self.tratar_emails(self.entry_cc_xml.get())
-        
-        for t in df['Transportador'].unique():
+
+        for t in escolhidas:
             email_to = self.emails_da_transportadora(t, self.filial_xml)
             df_t = df[df['Transportador'] == t]
             corpo = self.gerar_html_cobranca_xml(t, df_t)
