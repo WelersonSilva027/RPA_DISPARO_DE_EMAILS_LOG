@@ -41,6 +41,11 @@ relatorios_entregas/
 relatorios_envios/
 E-mails Transportadores por Unidade.xlsx
 *.xlsx
+# O relatorio do financeiro (Importacao de XML de Notas) traz razao social e
+# CNPJ das transportadoras, valores de frete e NOME DE PESSOA FISICA dos
+# destinatarios das cargas. O repositorio e publico: nenhuma planilha .xls da
+# operacao pode entrar.
+*.xls
 
 # Anexos de parametrizacao: o que vai publicado e a pasta anexos_parametrizacao/,
 # com os exemplos SEM dado real. Os arquivos originais ficam de fora: os .TXT

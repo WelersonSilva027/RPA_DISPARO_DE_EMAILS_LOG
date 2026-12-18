@@ -1119,3 +1119,93 @@ No primeiro ensaio, os três e-mails de parametrização abriam em "Vocês passa
 a atender a FOTUS Distribuidora Solar" — sem dizer com quem falavam. Os outros
 quatro modelos todos cumprimentam pelo nome. A saudação nominal foi
 acrescentada, e a suíte passou a cobrar.
+
+### Cobranças Financeiras: a fatura que trava o fechamento
+
+A cada fechamento o financeiro descobre que uma parte das transportadoras
+ainda não mandou a fatura dos CT-e do período — e sem fatura o documento não
+é lançado dentro do prazo contábil. A cobrança saía a mão, um e-mail por
+parceiro, relendo a planilha do ERP a cada vez.
+
+A tela **Cobranças Financeiras** (menu OPERAÇÃO) importa essa planilha, junta
+os CT-e por transportadora e dispara um e-mail para cada uma, com as datas do
+fechamento que você preencher.
+
+#### A planilha não foi feita para isto
+
+O arquivo é o relatório "Importação de XML de Notas": 87 colunas, 35 delas
+vazias, duas linhas antes dos títulos de verdade e números em ponto
+flutuante. Quem lê e normaliza é [cobranca_financeira.py](cobranca_financeira.py),
+separado da interface justamente para poder ser testado sem abrir janela.
+
+Três armadilhas desse arquivo, todas com teste:
+
+- **o CNPJ vem como `float`.** `7117654000149.0` perdeu o zero à esquerda, e
+  tirar só os caracteres não numéricos transforma isso em `71176540001490` —
+  catorze dígitos, CNPJ nenhum. A normalização recompõe antes de formatar;
+- **a chave de acesso veio truncada** para `3.2261266806302e+43`. Não dá para
+  usar, e por isso o e-mail identifica o documento por CT-e e nota fiscal;
+- **a mesma transportadora aparece com vários CNPJs.** No primeiro arquivo
+  real, uma transportadora veio com três filiais e outra com quatro. Agrupar
+  pelo CNPJ inteiro partiria a cobrança em três e-mails para a mesma empresa.
+
+#### Por que o agrupamento é pela raiz do CNPJ
+
+O nome do parceiro vem da razão social do ERP e não bate com a grafia que a
+operação usa: uma empresa que no ERP é `T R X TRANSPORTES LTDA` está no
+cadastro de contatos como `TRX`. Dos 18 parceiros do primeiro arquivo real,
+**só 3 casavam por nome**. Pior, o mesmo grupo aparece em duas linhas, uma
+como `… TRANSPORTES` e outra como `… TRANSPORTES E LOGISTICA`.
+
+A raiz de 8 dígitos do CNPJ é o único identificador estável do arquivo, e dá
+o mesmo resultado que o código de matriz do ERP sem depender dele. Os 18
+nomes viram 15 transportadoras de verdade.
+
+#### O contato financeiro é outro cadastro
+
+Pelo mesmo motivo — e porque o endereço que recebe cobrança de frete
+raramente é o que recebe cobrança de atraso — a tela tem cadastro próprio: a
+tabela lista os parceiros da planilha e você digita o e-mail de cada um na
+primeira vez. Fica guardado **pela raiz do CNPJ**, então cadastrar uma
+transportadora uma vez vale para todas as filiais dela, inclusive as que
+aparecerem depois.
+
+Quem não tem e-mail de cobrança é pulado, aparece no log pelo nome e o aviso
+diz quantos ficaram de fora. O disparo nunca cobra às cegas.
+
+#### As datas são as da tela, e não as que o app calcularia
+
+O prazo contábil muda com feriado e com o calendário de cada mês. O app
+**sugere** referência, prazo e vencimento ao abrir, e o que vale no e-mail é
+o que estiver nos campos — inclusive o horário ("meio-dia"). As sugestões
+reproduzem os dois modelos que o financeiro usa hoje:
+
+| | referência | prazo | vencimento |
+| --- | --- | --- | --- |
+| Quinzenal, feito em 14/12/2026 | 1ª quinz. Dezembro/2026 | quinta, 17/12 | 30/12/2026 |
+| Mensal, feito em 04/01/2027 | 2ª quinz. Dezembro/2026 | quinta, 07/01 | 30/01/2027 |
+
+Duas regras que não eram óbvias e estão no teste: o prazo cai sempre na
+próxima quinta-feira (nunca hoje), e o vencimento é o dia 30 **do mês do
+prazo** — não do mês seguinte. O fechamento mensal cobra a 2ª quinzena,
+porque a 1ª já saiu na cobrança quinzenal; feito nos primeiros dias do mês,
+fecha o mês que acabou de passar.
+
+> O teste percorre 400 dias de calendário conferindo as três regras. Foi ele
+> que pegou fevereiro bissexto: a primeira versão esperava que o vencimento
+> caísse em 28 ou 30, e 2028 tem 29.
+
+#### Quando a lista fica longa demais
+
+Um parceiro do primeiro arquivo real tinha **68 CT-e**. A tabela inteira no
+corpo do e-mail vira uma parede que ninguém lê, mas o número e o valor
+precisam aparecer. Passando do limite da tela (15 por padrão, editável, 0 =
+sempre listar tudo), o e-mail troca a relação por uma frase com a contagem e
+o total, e oferece a lista completa em resposta.
+
+#### A planilha do financeiro não pode entrar no repositório
+
+Ela traz razão social e CNPJ das transportadoras, valor de cada frete e
+**nome de pessoa física** dos destinatários das cargas. O `.gitignore` passou
+a barrar `*.xls` inteiro, e um teste confere que a regra continua lá. O que a
+suíte usa é uma planilha de mentira montada dentro do próprio teste.

@@ -2487,14 +2487,18 @@ def _const_da_classe(nome):
 
 
 _modelos = [v for v, _r in _const_da_classe("MODELOS_TESTE")]
-checar("os sete modelos estao na lista", len(_modelos), 7)
+checar("os dez modelos estao na lista", len(_modelos), 10)
 _bloco_desc = _fonte_app[_fonte_app.index("    DESCRICAO_TESTE = {"):]
 _bloco_desc = _bloco_desc[:_bloco_desc.index("\n    def ")]
 for _m in _modelos:
     checar(f"{_m}: tem descricao na tela", f'"{_m}"' in _bloco_desc, True)
-    checar(f"{_m}: tem dados ou modalidade no gerador",
-           f'"{_m}"' in _monta_teste or f'"{_m}"' in corpo_metodo("_dados_teste")
-           or _m.startswith("param_"), True)
+    # O ramo pode ser pelo nome inteiro ou pelo prefixo da familia
+    # ("param_", "fin_"): o que nao pode e um modelo na lista sem gerador.
+    _familia = _m.split("_")[0] + "_"
+    checar(f"{_m}: tem ramo no gerador",
+           any(f'"{_chave}"' in _texto
+               for _chave in (_m, _familia)
+               for _texto in (_monta_teste, corpo_metodo("_dados_teste"))), True)
 
 # A previa so grava um arquivo local - nao existe caminho dela para o Outlook.
 _previa = corpo_metodo("acao_previa_teste")
@@ -2513,6 +2517,128 @@ checar("a parametrizacao cumprimenta pelo nome",
 
 checar("o menu leva a tela de teste",
        "self.show_teste_emails" in _fonte_app, True)
+
+
+print()
+print("cobranca financeira: o fechamento que cobra a fatura")
+import cobranca_financeira as _fin
+
+
+# --- numeros que vem da planilha do ERP ---
+checar("o CNPJ perde o zero a esquerda no float e e recomposto",
+       _fin.normalizar_cnpj("7117654000149.0"), "07117654000149")
+checar("e o formatado nao engole o .0 como digito",
+       _fin.formatar_cnpj("7117654000149.0"), "07.117.654/0001-49")
+checar("CPF de 11 digitos nao vira CNPJ inventado",
+       _fin.normalizar_cnpj("2927125619.0"), "2927125619")
+checar("a raiz junta as filiais da mesma transportadora",
+       _fin.raiz_cnpj("11111111000170") == _fin.raiz_cnpj("11111111000259"), True)
+checar("o contato financeiro e guardado pela raiz",
+       _fin.chave_email_financeiro("11111111000170"), "financeiro_email:11111111")
+checar("valor sai no formato do Brasil", _fin.texto_valor(1642.5), "R$ 1.642,50")
+checar("valor ausente nao quebra o e-mail", _fin.texto_valor(None), "—")
+checar("o numero do documento perde os zeros do ERP",
+       _fin.texto_documento("000215509"), "215509")
+checar("documento vazio vira travessao",
+       _fin.texto_documento(float("nan")), _fin.SEM_DOCUMENTO)
+
+# Planilha de mentira, com CNPJ inventado: a real traz razao social e CNPJ de
+# transportadora, valor de cada frete e NOME DE PESSOA FISICA dos
+# destinatarios das cargas. Nada dela entra no repositorio, nem como exemplo.
+def _doc(cnpj, cte, dia, valor, cancelado=False):
+    return {"transportadora": "EXEMPLO " + cnpj[:4], "cnpj": cnpj, "cte": cte,
+            "nf": "2156" + cte, "emissao": _dt(2026, 12, dia),
+            "valor": valor, "cancelado": cancelado,
+            "situacao": _fin.SITUACAO_CANCELADO if cancelado else "Uso autorizado"}
+
+_amostra = [
+    _doc("11111111000170", "101", 10, 100.0),
+    _doc("11111111000259", "102", 12, 200.0),
+    _doc("22222222000133", "103", 11, 50.0),
+    _doc("22222222000133", "104", 9, 75.0, cancelado=True),
+]
+_grupos = _fin.agrupar(_amostra)
+checar("as duas filiais da mesma empresa viram um grupo so", len(_grupos), 2)
+_juntos = [g for g in _grupos if g["raiz"] == "11111111"][0]
+checar("o grupo soma as filiais", (_juntos["quantidade"], _juntos["total"]), (2, 300.0))
+checar("e guarda os CNPJs que apareceram", len(_juntos["cnpjs"]), 2)
+checar("o cancelado fica de fora por padrao",
+       sum(g["quantidade"] for g in _grupos), 3)
+checar("mas entra quando a tela pede",
+       sum(g["quantidade"] for g in _fin.agrupar(_amostra, incluir_cancelados=True)), 4)
+checar("e sao contados para o aviso da tela", _fin.contar_cancelados(_amostra), 1)
+checar("o grupo lista do documento mais antigo para o mais novo",
+       [l["cte"] for l in _juntos["linhas"]], ["101", "102"])
+checar("o resumo fecha com a soma dos grupos",
+       _fin.resumo(_grupos)["total"], 350.0)
+checar("planilha trocada e recusada, sem estourar",
+       _fin.colunas_que_faltam(_pd.DataFrame({"Outra": [1]})), list(_fin.OBRIGATORIAS))
+_vazio, _erro = _fin.ler(__file__)
+checar("arquivo que nao e planilha devolve erro, nao excecao",
+       (_vazio, bool(_erro)), ([], True))
+
+# --- as datas do fechamento, percorrendo o calendario ---
+# Os dois casos abaixo sao os modelos que o financeiro usa hoje, com as datas
+# que estao neles. Se a regra mudar, e aqui que aparece.
+checar("quinzenal reproduz o modelo de 14/12/2026",
+       _fin.sugerir_fechamento(_fin.FECHAMENTO_QUINZENAL, _date(2026, 12, 14)),
+       ("1ª quinz. Dezembro/2026", _date(2026, 12, 17), _date(2026, 12, 30)))
+checar("mensal reproduz o modelo de 04/01/2027",
+       _fin.sugerir_fechamento(_fin.FECHAMENTO_MENSAL, _date(2027, 1, 4)),
+       ("2ª quinz. Dezembro/2026", _date(2027, 1, 7), _date(2027, 1, 30)))
+checar("depois do dia 15 a quinzena vira a segunda",
+       _fin.sugerir_fechamento(_fin.FECHAMENTO_QUINZENAL, _date(2026, 12, 18))[0],
+       "2ª quinz. Dezembro/2026")
+checar("o mensal feito no comeco de janeiro fecha dezembro do ano anterior",
+       _fin.sugerir_fechamento(_fin.FECHAMENTO_MENSAL, _date(2027, 1, 8))[0],
+       "2ª quinz. Dezembro/2026")
+checar("passado o dia 10, o mensal ja fala do mes corrente",
+       _fin.sugerir_fechamento(_fin.FECHAMENTO_MENSAL, _date(2027, 1, 20))[0],
+       "2ª quinz. Janeiro/2027")
+
+_todos = [_fin.sugerir_fechamento(_fin.FECHAMENTO_QUINZENAL, _date(2027, 1, 1)
+                                  + _td(days=_i)) for _i in range(400)]
+checar("o prazo cai sempre numa quinta-feira",
+       {_fin.dia_da_semana(_p) for _r, _p, _v in _todos}, {"QUINTA FEIRA"})
+checar("e nunca e hoje nem uma data passada",
+       all(_p > _date(2027, 1, 1) + _td(days=_i)
+           for _i, (_r, _p, _v) in enumerate(_todos)), True)
+checar("o vencimento cai no mes do prazo",
+       {(_v.month == _p.month) for _r, _p, _v in _todos}, {True})
+# 30, ou o ultimo do mes quando nao chega la. Escrito como a regra e nao
+# como a lista de dias porque fevereiro bissexto tem 29 - a primeira versao
+# deste teste so esperava 28 e acusou um acerto como se fosse defeito.
+import calendar as _cal
+checar("e no dia 30, ou no ultimo do mes quando o mes e mais curto",
+       {_v.day == min(30, _cal.monthrange(_v.year, _v.month)[1])
+        for _r, _p, _v in _todos}, {True})
+
+# --- o que a tela faz com isso ---
+_envio_fin = corpo_metodo("_enviar_financeiro")
+_disparo_fin = corpo_metodo("acao_disparar_financeiro")
+_tabela_fin = corpo_metodo("_tabela_financeiro")
+checar("a tela existe", bool(corpo_metodo("show_cobranca_financeira")), True)
+checar("o disparo registra na Contabilizacao como fatura",
+       "tipo=contab.TIPO_FINANCEIRO" in _envio_fin, True)
+checar("o tipo novo esta na lista da contabilizacao",
+       contab.TIPO_FINANCEIRO in contab.TIPOS, True)
+checar("e tem rotulo nos dois tamanhos",
+       bool(contab.ROTULO_TIPO.get(contab.TIPO_FINANCEIRO))
+       and bool(contab.ROTULO_CURTO.get(contab.TIPO_FINANCEIRO)), True)
+checar("quem nao tem e-mail de cobranca e pulado, nao cobrado as cegas",
+       "if not email_to:" in _envio_fin, True)
+checar("e o disparo avisa quem ficou de fora",
+       "sem_contato" in _disparo_fin, True)
+checar("o usuario escolhe quem vai ser cobrado",
+       "escolher_transportadoras" in _disparo_fin, True)
+checar("a lista longa vira contagem e valor, nao uma parede de linhas",
+       "if limite and len(linhas) > limite:" in _tabela_fin, True)
+checar("as datas usadas no e-mail sao as dos campos, nao recalculadas",
+       "_sugerir_fechamento" in _disparo_fin, False)
+checar("data mal digitada barra o disparo antes de qualquer envio",
+       vem_antes(_disparo_fin, "_dados_fechamento", "_enviar_financeiro"), True)
+checar("a planilha do financeiro nao pode ir para o repositorio",
+       "*.xls\n" in open(".gitignore", encoding="utf-8").read(), True)
 
 print()
 if _falhas:

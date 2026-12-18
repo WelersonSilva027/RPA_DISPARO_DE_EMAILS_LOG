@@ -30,9 +30,10 @@ TIPO_XML = "xml_cte"
 TIPO_PREVENTIVO = "preventivo"
 TIPO_COMPROVANTE = "comprovante"
 TIPO_PARAMETRIZACAO = "parametrizacao"
+TIPO_FINANCEIRO = "financeiro"
 
 TIPOS = (TIPO_COBRANCA, TIPO_XML, TIPO_PREVENTIVO, TIPO_COMPROVANTE,
-         TIPO_PARAMETRIZACAO)
+         TIPO_PARAMETRIZACAO, TIPO_FINANCEIRO)
 
 ROTULO_TIPO = {
     TIPO_COBRANCA: "Cobrança de atraso",
@@ -40,6 +41,7 @@ ROTULO_TIPO = {
     TIPO_PREVENTIVO: "Acompanhamento preventivo",
     TIPO_COMPROVANTE: "Comprovante de entrega",
     TIPO_PARAMETRIZACAO: "Parametrização",
+    TIPO_FINANCEIRO: "Cobrança de fatura",
 }
 
 # Versao curta, para rotulo de eixo de grafico, onde o nome inteiro empilharia
@@ -50,6 +52,7 @@ ROTULO_CURTO = {
     TIPO_PREVENTIVO: "Preventivo",
     TIPO_COMPROVANTE: "Comprovante",
     TIPO_PARAMETRIZACAO: "Parametrização",
+    TIPO_FINANCEIRO: "Fatura",
 }
 
 # Marca que a versao antiga colava no nome da transportadora. Continua sendo

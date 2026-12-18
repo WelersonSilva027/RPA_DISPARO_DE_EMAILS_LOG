@@ -12,6 +12,7 @@ import numpy as np
 import io
 import base64
 import glob
+import calendar
 import shutil
 import sys
 import time
@@ -20,6 +21,7 @@ from supabase_sync import SupabaseSync
 import importador_transportadoras as imp_transp
 import cadastro_transportadoras as cad_transp
 import comprovantes as comp
+import cobranca_financeira as fin
 import relatorio_entregas as rel_entregas
 import contabilizacao as contab
 import atualizador
@@ -214,7 +216,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "37.1"
+VERSAO_APP = "37.2"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -256,6 +258,16 @@ AREA_COBRANCA = "Monitoramento de Performance &amp; SLA"
 AREA_XML = "Auditoria de Controle e Tracking"
 AREA_PREVENTIVO = "Gestão Preventiva de Entregas"
 AREA_COMPROVANTE = "Documentação Fiscal e Comprovação de Entrega"
+AREA_FINANCEIRO = "Faturamento e Fechamento de Frete"
+
+# Fechamento de fatura: o financeiro cobra em dois ritmos, e o texto do
+# e-mail muda so na palavra e nas datas.
+FECHAMENTO_QUINZENAL = fin.FECHAMENTO_QUINZENAL
+FECHAMENTO_MENSAL = fin.FECHAMENTO_MENSAL
+FECHAMENTOS = ((FECHAMENTO_QUINZENAL, "Quinzenal"), (FECHAMENTO_MENSAL, "Mensal"))
+ROTULO_FECHAMENTO = dict(FECHAMENTOS)
+VALOR_FECHAMENTO = {rotulo: valor for valor, rotulo in FECHAMENTOS}
+
 AREA_PARAMETRIZACAO = "Integração e Parametrização de EDI"
 
 # Parametrizacao do SSW, para o comprovante cair direto no TMS Datafrete.
@@ -556,6 +568,7 @@ class AppLogistica(ctk.CTk):
         self.btn_entregas = self.criar_btn_menu("📦   Entregas do Dia", self.show_relatorio_entregas, master=self.menu_scroll)
         self.btn_comprov = self.criar_btn_menu("📝   Comprovantes", self.show_comprovantes, master=self.menu_scroll)
         self.btn_param = self.criar_btn_menu("🔧   Parametrização", self.show_parametrizacao, master=self.menu_scroll)
+        self.btn_fin = self.criar_btn_menu("💰   Cobranças Financeiras", self.show_cobranca_financeira, master=self.menu_scroll)
 
         self._secao_menu("ANÁLISE")
         self.btn_prev = self.criar_btn_menu("⏳   Gestão Preventiva", self.show_preventivo, master=self.menu_scroll)
@@ -4516,6 +4529,522 @@ class AppLogistica(ctk.CTk):
                 font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
                 anchor="w").pack(fill="x", pady=(6, 0))
 
+    # --- cobranca de faturas do fechamento ---
+    # O fechamento do financeiro trava quando a transportadora nao manda a
+    # fatura dos CT-e do periodo. Ate aqui a cobranca saia a mao, um e-mail
+    # por parceiro, relendo a planilha do ERP a cada vez.
+    #
+    # A planilha e o "Importacao de XML de Notas", que nao foi feita para
+    # isto: quem le e normaliza e o modulo cobranca_financeira. Esta tela
+    # cuida so do que o usuario decide - as datas do fechamento, o tamanho da
+    # lista e para quem vai.
+    TITULO_FINANCEIRO = {
+        FECHAMENTO_QUINZENAL: "Fechamento Quinzenal — Envio de Fatura",
+        FECHAMENTO_MENSAL: "Fechamento Mensal — Envio de Fatura",
+    }
+    ASSUNTO_FINANCEIRO = {
+        FECHAMENTO_QUINZENAL: "Fechamento quinzenal — envio de fatura | FOTUS",
+        FECHAMENTO_MENSAL: "Fechamento mensal — envio de fatura | FOTUS",
+    }
+    # Peso 6 na primeira coluna: razao social do ERP e longa ("FL BRASIL
+    # HOLDING LOGISTICA E TRANSPORTE") e, com peso 4, o nome saia cortado
+    # justamente onde o usuario precisa reconhecer de quem e a linha.
+    COLUNAS_FINANCEIRO = [
+        ("Transportadora", 6, "w"), ("CT-e sem fatura", 1, "center"),
+        ("Valor no período", 2, "e"), ("E-mail de cobrança", 4, "w"),
+    ]
+    LIMITE_LISTAGEM_PADRAO = 15
+
+    def _dia_da_semana(self, data):
+        return fin.dia_da_semana(data)
+
+    def _sugerir_fechamento(self, tipo, hoje=None):
+        return fin.sugerir_fechamento(tipo, hoje)
+
+    def _data_do_campo(self, entry, rotulo):
+        """Lê dd/mm/aaaa de um campo. Devolve None e avisa se não der."""
+        texto = str(entry.get() or "").strip()
+        try:
+            return datetime.strptime(texto, "%d/%m/%Y").date()
+        except ValueError:
+            messagebox.showwarning(
+                "Data inválida",
+                f"O campo \"{rotulo}\" precisa estar no formato dd/mm/aaaa.\n\n"
+                f"Está assim: {texto or '(vazio)'}")
+            return None
+
+    def _dados_fechamento(self):
+        """O que o usuário preencheu, já conferido. None se algo não serve."""
+        prazo = self._data_do_campo(self.entry_prazo_fin, "Prazo para a fatura")
+        if prazo is None:
+            return None
+        vencimento = self._data_do_campo(self.entry_venc_fin, "Vencimento")
+        if vencimento is None:
+            return None
+        referencia = str(self.entry_ref_fin.get() or "").strip()
+        if not referencia:
+            messagebox.showwarning(
+                "Falta a referência",
+                "Preencha a referência do fechamento (ex.: 1ª quinz. "
+                "Dezembro/2026). É o que diz ao transportador qual período "
+                "está sendo cobrado.")
+            return None
+        return {
+            "tipo": VALOR_FECHAMENTO.get(self.var_tipo_fin.get(),
+                                         FECHAMENTO_QUINZENAL),
+            "referencia": referencia,
+            "prazo": prazo,
+            "vencimento": vencimento,
+            "horario": str(self.entry_hora_fin.get() or "").strip() or "meio-dia",
+            "limite": self._limite_listagem(),
+            "com_valor": bool(self.var_valor_fin.get()),
+        }
+
+    def _limite_listagem(self):
+        """Quantos CT-e a tabela do e-mail mostra antes de virar resumo."""
+        try:
+            limite = int(str(self.entry_limite_fin.get() or "").strip())
+        except ValueError:
+            return self.LIMITE_LISTAGEM_PADRAO
+        return max(0, limite)
+
+    def _tabela_financeiro(self, grupo, limite, com_valor):
+        """A relação de CT-e, ou o resumo quando a lista fica longa demais.
+
+        Um parceiro do arquivo de teste tinha 68 documentos: a tabela inteira
+        no corpo do e-mail vira uma parede que ninguém lê, e ainda assim o
+        número e o valor precisam aparecer.
+        """
+        linhas = grupo["linhas"]
+        total = fin.texto_valor(grupo["total"])
+        if limite and len(linhas) > limite:
+            return (
+                '<div class="destaque">'
+                f"<p>São <b>{len(linhas)} CT-e</b> emitidos no período, somando "
+                f"<b>{total}</b>, ainda sem fatura lançada no nosso sistema.</p>"
+                "<p>A relação completa é extensa e fica à disposição: é só "
+                "responder a este e-mail que enviamos documento a documento.</p>"
+                "</div>")
+
+        cabecalho = ["<tr><th>CT-e</th><th>Nota fiscal</th><th>Emissão</th>"]
+        if com_valor:
+            cabecalho.append("<th>Valor</th>")
+        corpo = ["".join(cabecalho) + "</tr>"]
+        for linha in linhas:
+            emissao = linha["emissao"].strftime("%d/%m/%Y") if linha["emissao"] else "—"
+            celulas = [f"<td>{html.escape(linha['cte'])}</td>",
+                       f"<td>{html.escape(linha['nf'])}</td>",
+                       f"<td>{emissao}</td>"]
+            if com_valor:
+                celulas.append(f"<td>{fin.texto_valor(linha['valor'])}</td>")
+            corpo.append("<tr>" + "".join(celulas) + "</tr>")
+        if com_valor:
+            corpo.append(
+                f"<tr><th colspan=\"3\">Total — {len(linhas)} CT-e</th>"
+                f"<th>{total}</th></tr>")
+        else:
+            corpo.append(f"<tr><th colspan=\"3\">Total — {len(linhas)} CT-e</th></tr>")
+        return "<table>" + "".join(corpo) + "</table>"
+
+    def gerar_html_financeiro(self, grupo, dados):
+        """O corpo do e-mail de cobrança de fatura."""
+        tipo = dados["tipo"]
+        qual = "quinzenal" if tipo == FECHAMENTO_QUINZENAL else "mensal"
+        prazo = dados["prazo"]
+        paragrafos = [
+            f"Prezados(as), <b>{html.escape(str(grupo['transportadora']))}</b>,",
+            f"Estamos em <b>fechamento {qual}</b> e, como é de conhecimento "
+            "dos senhores, temos prazo contábil para o lançamento de todos os "
+            "CT-e relacionados.",
+            "Solicitamos, por gentileza, o envio da fatura referente ao "
+            f"fechamento <b>{html.escape(dados['referencia'])}</b> até o "
+            f"<b>{html.escape(dados['horario'])} de "
+            f"{self._dia_da_semana(prazo)}, {prazo:%d/%m}</b>.",
+            "Lembramos que a fatura deve ter vencimento em "
+            f"<b>{dados['vencimento']:%d/%m/%Y}</b>.",
+        ]
+        corpo = self._tabela_financeiro(grupo, dados["limite"], dados["com_valor"])
+        corpo += (
+            "<p>Caso alguma fatura já tenha sido enviada, pedimos a gentileza "
+            "de nos reencaminhar junto com o boleto, para conferirmos o "
+            "lançamento.</p>"
+            "<p>Certos de vossa compreensão e parceria, ficamos no aguardo.</p>")
+        return self.montar_email_transportadora(
+            self.TITULO_FINANCEIRO.get(tipo, self.TITULO_FINANCEIRO[FECHAMENTO_QUINZENAL]),
+            paragrafos, corpo, self.filial_atual, AREA_FINANCEIRO)
+
+    # --- cadastro de contato financeiro ---
+    def email_financeiro(self, grupo):
+        """E-mail de cobrança guardado para a raiz do CNPJ do parceiro."""
+        return str(self.config_app.get(
+            fin.chave_email_financeiro(grupo.get("raiz") or ""), "") or "").strip()
+
+    def _guardar_email_financeiro(self, raiz, emails):
+        """Grava o contato financeiro de um parceiro, local e no banco."""
+        chave = fin.PREFIXO_EMAIL_FINANCEIRO + str(raiz or "")
+        valor = self.tratar_emails(emails)
+        if self.config_app.get(chave, "") == valor:
+            return False
+        self.config_app[chave] = valor
+        self.salvar_json(ARQUIVO_CONFIG_APP, self.config_app)
+        self.supabase.salvar_config_app(chave, valor)
+        return True
+
+    def _guardar_contatos_da_tela(self):
+        """Grava os campos de e-mail da tabela. Devolve quantos mudaram.
+
+        Chamado pelo botão e também pelo disparo: quem acabou de digitar o
+        contato e clicou direto em disparar não pode perder o que escreveu.
+        """
+        return sum(bool(self._guardar_email_financeiro(raiz, campo.get()))
+                   for raiz, campo in getattr(self, "campos_email_fin", {}).items())
+
+    def acao_salvar_contatos_financeiro(self):
+        salvos = self._guardar_contatos_da_tela()
+        self.log(f"💾 Contatos financeiros: {salvos} alterado(s).")
+        messagebox.showinfo(
+            "Contatos salvos",
+            f"{salvos} contato(s) financeiro(s) alterado(s).\n\n"
+            "Ficam guardados pela raiz do CNPJ, então valem para todas as "
+            "filiais da mesma transportadora.")
+
+    # --- importacao ---
+    def acao_importar_financeiro(self):
+        caminho = filedialog.askopenfilename(
+            title="Planilha do financeiro (Importação de XML de Notas)",
+            filetypes=[("Planilhas", "*.xls *.xlsx"), ("Todos", "*.*")])
+        if not caminho:
+            return
+        linhas, erro = fin.ler(caminho)
+        if erro:
+            self.log(f"❌ {erro}")
+            messagebox.showerror("Planilha não lida", erro)
+            return
+        self.linhas_fin = linhas
+        self.cancelados_fin = fin.contar_cancelados(linhas)
+        self.log(f"📥 Planilha do financeiro: {len(linhas)} documento(s), "
+                 f"{self.cancelados_fin} cancelado(s).")
+        # Vai ao banco sempre: e daqui que vem o config_app, onde moram os
+        # contatos financeiros. Se um colega cadastrou o e-mail de um parceiro
+        # hoje de manha, a tabela precisa ja abrir com ele preenchido.
+        self.sincronizar_contatos_e_historico()
+        self.render_financeiro()
+
+    def _grupos_financeiro(self):
+        if not getattr(self, "linhas_fin", None):
+            return []
+        return fin.agrupar(self.linhas_fin,
+                           incluir_cancelados=bool(self.var_cancelados_fin.get()))
+
+    # --- disparo ---
+    def acao_disparar_financeiro(self):
+        grupos = self._grupos_financeiro()
+        if not grupos:
+            messagebox.showwarning(
+                "Sem planilha", "Importe a planilha do financeiro primeiro.")
+            return
+        dados = self._dados_fechamento()
+        if dados is None:
+            return
+
+        self._guardar_contatos_da_tela()
+        sem_contato = [g["transportadora"] for g in grupos
+                       if not self.email_financeiro(g)]
+        if sem_contato:
+            self.log("⚠️ Sem e-mail de cobrança, serão pulados: "
+                     + ", ".join(sem_contato))
+        com_contato = [g for g in grupos if self.email_financeiro(g)]
+        if not com_contato:
+            messagebox.showwarning(
+                "Nenhum contato financeiro",
+                "Nenhum parceiro da planilha tem e-mail de cobrança "
+                "cadastrado.\n\nPreencha a coluna \"E-mail de cobrança\" na "
+                "tabela antes de disparar.")
+            return
+
+        pares = [(g["transportadora"], g["quantidade"]) for g in com_contato]
+        escolhidas = self.escolher_transportadoras(
+            f"{ROTULO_FECHAMENTO[dados['tipo']]}: quem vai ser cobrado",
+            pares, rotulo_qtd="CT-e", rotulo_item="CT-e",
+            aviso=(f"{len(sem_contato)} parceiro(s) ficaram de fora por não "
+                   "terem e-mail de cobrança." if sem_contato else ""))
+        if not escolhidas:
+            self.log("Disparo do fechamento cancelado.")
+            return
+
+        enviados, falhas = 0, 0
+        for grupo in com_contato:
+            if grupo["transportadora"] not in escolhidas:
+                continue
+            if self._enviar_financeiro(grupo, dados):
+                enviados += 1
+            else:
+                falhas += 1
+        self.log(f"✅ Fechamento: {enviados} cobrança(s) enviada(s), "
+                 f"{falhas} falha(s).")
+        messagebox.showinfo(
+            "Disparo concluído",
+            f"{enviados} cobrança(s) de fatura enviada(s).\n"
+            f"{falhas} falha(s).\n"
+            f"{len(sem_contato)} parceiro(s) sem e-mail de cobrança.")
+        self.render_financeiro()
+
+    def _enviar_financeiro(self, grupo, dados):
+        email_to = self.email_financeiro(grupo)
+        if not email_to:
+            return False
+        email_cc = self.unir_emails(
+            self.entry_cc_fin.get() if hasattr(self, "entry_cc_fin") else "")
+        try:
+            outlook = win32.Dispatch('Outlook.Application')
+            mail = outlook.CreateItem(0)
+            self._adicionar_destinatarios(mail, email_to, 1)
+            self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
+            mail.Subject = self.ASSUNTO_FINANCEIRO.get(
+                dados["tipo"], self.ASSUNTO_FINANCEIRO[FECHAMENTO_QUINZENAL])
+            mail.HTMLBody = self.gerar_html_financeiro(grupo, dados)
+            self.anexar_logo(mail)
+            mail.Send()
+        except Exception as e:
+            self.log(f"❌ {grupo['transportadora']}: {e}")
+            return False
+        self.log(f"📨 {grupo['transportadora']}: {grupo['quantidade']} CT-e "
+                 f"({fin.texto_valor(grupo['total'])}) → {email_to}")
+        self.registrar_historico(
+            grupo["transportadora"], grupo["quantidade"],
+            filial=self.filial_atual, tipo=contab.TIPO_FINANCEIRO,
+            destinatarios=self._texto_destinatarios(email_to, email_cc))
+        return True
+
+    # --- tela ---
+    def show_cobranca_financeira(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="Cobranças Financeiras")
+
+        self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_rowconfigure(0, weight=1)
+        self.scroll_fin = passos = ctk.CTkScrollableFrame(
+            self.main_frame, fg_color="transparent")
+        passos.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
+
+        c1 = self.cartao(passos, 1, "Importar a planilha do financeiro",
+                         "O relatório \"Importação de XML de Notas\" do ERP, "
+                         "com os CT-e que ainda não têm fatura lançada.")
+        linha1 = ctk.CTkFrame(c1, fg_color="transparent")
+        linha1.pack(fill="x")
+        ctk.CTkButton(
+            linha1, text="📂  Escolher arquivo...", font=FONTE_CORPO, height=38,
+            width=self.px(200), fg_color=COLOR_SIDEBAR,
+            hover_color=COLOR_BTN_HOVER,
+            command=self.acao_importar_financeiro).pack(side="left")
+        # O resumo fica em linha propria, e nao ao lado do botao: com 15
+        # transportadoras e o aviso dos cancelados ele passa de cem
+        # caracteres e era cortado na borda do cartao.
+        self.lbl_resumo_fin = ctk.CTkLabel(
+            c1, text="Nenhuma planilha carregada.", font=FONTE_CORPO,
+            text_color=COLOR_TEXTO_SUAVE, anchor="w", justify="left",
+            wraplength=self.px(900))
+        self.lbl_resumo_fin.pack(fill="x", pady=(10, 0))
+        self.var_cancelados_fin = ctk.BooleanVar(value=False)
+        self.chk_cancelados_fin = ctk.CTkCheckBox(
+            c1, text="Incluir também os CT-e cancelados",
+            variable=self.var_cancelados_fin, font=FONTE_APOIO,
+            checkbox_width=18, checkbox_height=18,
+            command=self.render_financeiro)
+        self.chk_cancelados_fin.pack(anchor="w", pady=(10, 0))
+
+        c2 = self.cartao(passos, 2, "Datas do fechamento",
+                         "É o que muda a cada quinzena. Nada aqui é calculado "
+                         "sozinho na hora do envio: vale o que estiver nos "
+                         "campos.")
+        self.var_tipo_fin = ctk.StringVar(value=ROTULO_FECHAMENTO[FECHAMENTO_QUINZENAL])
+        ctk.CTkSegmentedButton(
+            c2, values=[r for _v, r in FECHAMENTOS], variable=self.var_tipo_fin,
+            font=FONTE_CORPO, height=34, selected_color=COLOR_SIDEBAR,
+            selected_hover_color=COLOR_BTN_HOVER,
+            command=self._trocar_tipo_fechamento).pack(anchor="w", pady=(0, 12))
+
+        grade = ctk.CTkFrame(c2, fg_color="transparent")
+        grade.pack(fill="x")
+        for i in range(4):
+            grade.grid_columnconfigure(i, weight=1)
+        rotulos = ("Referência do fechamento", "Prazo para a fatura",
+                   "Horário limite", "Vencimento da fatura")
+        for i, texto in enumerate(rotulos):
+            ctk.CTkLabel(grade, text=texto, font=FONTE_ROTULO,
+                         text_color=COLOR_TEXTO_SUAVE, anchor="w").grid(
+                row=0, column=i, sticky="w", padx=(0 if i == 0 else 12, 0),
+                pady=(0, 4))
+        self.entry_ref_fin = ctk.CTkEntry(grade, height=34, font=FONTE_CORPO,
+                                          border_color=COLOR_BORDA)
+        self.entry_ref_fin.grid(row=1, column=0, sticky="ew")
+        self.entry_prazo_fin = ctk.CTkEntry(grade, height=34, font=FONTE_CORPO,
+                                            border_color=COLOR_BORDA)
+        self.entry_prazo_fin.grid(row=1, column=1, sticky="ew", padx=(12, 0))
+        self.entry_hora_fin = ctk.CTkEntry(grade, height=34, font=FONTE_CORPO,
+                                           border_color=COLOR_BORDA)
+        self.entry_hora_fin.grid(row=1, column=2, sticky="ew", padx=(12, 0))
+        self.entry_venc_fin = ctk.CTkEntry(grade, height=34, font=FONTE_CORPO,
+                                           border_color=COLOR_BORDA)
+        self.entry_venc_fin.grid(row=1, column=3, sticky="ew", padx=(12, 0))
+        self.lbl_previa_fin = ctk.CTkLabel(
+            c2, text="", font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+            anchor="w", justify="left", wraplength=self.px(900))
+        self.lbl_previa_fin.pack(fill="x", pady=(10, 0))
+        for campo in (self.entry_ref_fin, self.entry_prazo_fin,
+                      self.entry_hora_fin, self.entry_venc_fin):
+            campo.bind("<KeyRelease>", lambda _e: self.atualizar_previa_fin())
+        self._preencher_datas_fechamento(FECHAMENTO_QUINZENAL)
+
+        c3 = self.cartao(passos, 3, "Como listar os CT-e",
+                         "Alguns parceiros têm dezenas de documentos no "
+                         "período. Passando do limite, o e-mail troca a "
+                         "tabela pela contagem e pelo valor total.")
+        opcoes = ctk.CTkFrame(c3, fg_color="transparent")
+        opcoes.pack(fill="x")
+        ctk.CTkLabel(opcoes, text="Listar até", font=FONTE_CORPO,
+                     text_color=COLOR_TEXTO).pack(side="left")
+        self.entry_limite_fin = ctk.CTkEntry(
+            opcoes, width=self.px(70), height=32, font=FONTE_CORPO,
+            justify="center", border_color=COLOR_BORDA)
+        self.entry_limite_fin.insert(0, str(self.LIMITE_LISTAGEM_PADRAO))
+        self.entry_limite_fin.pack(side="left", padx=8)
+        ctk.CTkLabel(opcoes, text="CT-e por e-mail (0 = sempre listar tudo)",
+                     font=FONTE_CORPO, text_color=COLOR_TEXTO).pack(side="left")
+        self.var_valor_fin = ctk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            c3, text="Mostrar o valor de cada CT-e e o total no e-mail",
+            variable=self.var_valor_fin, font=FONTE_APOIO,
+            checkbox_width=18, checkbox_height=18).pack(anchor="w", pady=(10, 0))
+
+        c4 = self.cartao(passos, 4, "Para quem vai a cobrança",
+                         "O contato financeiro é guardado pela raiz do CNPJ: "
+                         "vale para todas as filiais da transportadora e já "
+                         "vem preenchido nas próximas quinzenas.")
+        linha4 = ctk.CTkFrame(c4, fg_color="transparent")
+        linha4.pack(fill="x", pady=(0, 10))
+        ctk.CTkLabel(linha4, text="E-mails em cópia (time do financeiro)",
+                     font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
+                     anchor="w").pack(anchor="w", pady=(0, 4))
+        self.entry_cc_fin = ctk.CTkEntry(
+            linha4, height=34, font=FONTE_CORPO, border_color=COLOR_BORDA,
+            placeholder_text="financeiro@fotus.com.br; outro@fotus.com.br")
+        self.entry_cc_fin.pack(fill="x")
+        self.quadro_tabela_fin = ctk.CTkFrame(c4, fg_color="transparent")
+        self.quadro_tabela_fin.pack(fill="x")
+
+        acao = self.barra(self.main_frame)
+        acao.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        self.main_frame.grid_rowconfigure(1, weight=0)
+        self.main_frame.grid_rowconfigure(2, weight=0)
+        dentro = ctk.CTkFrame(acao, fg_color="transparent")
+        dentro.pack(fill="x", padx=18, pady=14)
+        self.btn_disparar_fin = ctk.CTkButton(
+            dentro, text="🚀  Disparar cobrança de fatura",
+            font=("Segoe UI Semibold", 15), height=46, width=self.px(280),
+            fg_color=COLOR_SUCCESS, hover_color="#1E8449", state="disabled",
+            command=self.acao_disparar_financeiro)
+        self.btn_disparar_fin.pack(side="left")
+        self.botao_secundario(dentro, "💾  Salvar contatos",
+                              self.acao_salvar_contatos_financeiro, 180).pack(
+            side="left", padx=(10, 0))
+        ctk.CTkLabel(
+            dentro,
+            text="Um e-mail por transportadora, com os CT-e dela.\n"
+                 "Quem não tiver e-mail de cobrança é pulado e aparece no log.",
+            font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE, anchor="w",
+            justify="left").pack(side="left", padx=(16, 0))
+
+        self.txt_log_operacoes = self.painel_log(self.main_frame, 2)
+        self.render_financeiro()
+
+    def _trocar_tipo_fechamento(self, _rotulo=None):
+        self._preencher_datas_fechamento(
+            VALOR_FECHAMENTO.get(self.var_tipo_fin.get(), FECHAMENTO_QUINZENAL))
+
+    def _preencher_datas_fechamento(self, tipo):
+        referencia, prazo, vencimento = self._sugerir_fechamento(tipo)
+        for campo, valor in ((self.entry_ref_fin, referencia),
+                             (self.entry_prazo_fin, prazo.strftime("%d/%m/%Y")),
+                             (self.entry_venc_fin, vencimento.strftime("%d/%m/%Y"))):
+            campo.delete(0, "end")
+            campo.insert(0, valor)
+        self.entry_hora_fin.delete(0, "end")
+        self.entry_hora_fin.insert(0, "meio-dia")
+        self.atualizar_previa_fin()
+
+    def atualizar_previa_fin(self):
+        """Mostra a frase do prazo montada, com o dia da semana da data."""
+        if not hasattr(self, "lbl_previa_fin") or not self.lbl_previa_fin.winfo_exists():
+            return
+        try:
+            prazo = datetime.strptime(
+                str(self.entry_prazo_fin.get() or "").strip(), "%d/%m/%Y").date()
+        except ValueError:
+            self.lbl_previa_fin.configure(
+                text="Prazo em formato não reconhecido — use dd/mm/aaaa.")
+            return
+        referencia = str(self.entry_ref_fin.get() or "").strip() or "(sem referência)"
+        horario = str(self.entry_hora_fin.get() or "").strip() or "meio-dia"
+        self.lbl_previa_fin.configure(
+            text=f"No e-mail: \"…fatura referente ao fechamento {referencia} "
+                 f"até o {horario} de {self._dia_da_semana(prazo)}, "
+                 f"{prazo:%d/%m}\".")
+
+    def render_financeiro(self):
+        """Redesenha o resumo e a tabela de parceiros da planilha."""
+        if not hasattr(self, "quadro_tabela_fin") or not self.quadro_tabela_fin.winfo_exists():
+            return
+        for w in self.quadro_tabela_fin.winfo_children():
+            w.destroy()
+        self.campos_email_fin = {}
+
+        grupos = self._grupos_financeiro()
+        if not grupos:
+            self.btn_disparar_fin.configure(state="disabled")
+            ctk.CTkLabel(self.quadro_tabela_fin,
+                         text="Importe a planilha para ver os parceiros.",
+                         font=FONTE_CORPO, text_color=COLOR_TEXTO_SUAVE).pack(
+                anchor="w", pady=10)
+            return
+
+        resumo = fin.resumo(grupos)
+        cancelados = getattr(self, "cancelados_fin", 0)
+        aviso = ""
+        if cancelados and not self.var_cancelados_fin.get():
+            aviso = (f" · {cancelados} CT-e cancelado(s) fora da conta — "
+                     "marque a caixa acima para incluí-los")
+        elif cancelados:
+            aviso = f" · com os {cancelados} cancelado(s) incluídos"
+        self.lbl_resumo_fin.configure(
+            text=f"{resumo['parceiros']} transportadora(s) · "
+                 f"{resumo['documentos']} CT-e sem fatura · "
+                 f"{fin.texto_valor(resumo['total'])}{aviso}")
+
+        quadro = self.moldura_tabela(self.quadro_tabela_fin)
+        self.cabecalho_tabela(quadro, self.COLUNAS_FINANCEIRO)
+        for grupo in grupos:
+            nome = grupo["transportadora"]
+            if len(grupo["cnpjs"]) > 1:
+                nome += f"  ({len(grupo['cnpjs'])} CNPJs)"
+
+            def campo(master, g=grupo):
+                entry = ctk.CTkEntry(
+                    master, height=30, font=FONTE_CORPO,
+                    border_color=COLOR_BORDA, width=self.px(260),
+                    placeholder_text="faturamento@transportadora.com.br")
+                guardado = self.email_financeiro(g)
+                if guardado:
+                    entry.insert(0, guardado)
+                self.campos_email_fin[g["raiz"]] = entry
+                return entry
+
+            self.linha_tabela(
+                quadro, self.COLUNAS_FINANCEIRO,
+                [nome, grupo["quantidade"], fin.texto_valor(grupo["total"]), ""],
+                widgets={3: campo})
+        self.btn_disparar_fin.configure(state="normal")
+
     # --- teste de e-mails ---
     # Mandar o primeiro e-mail de um modelo novo direto para a transportadora
     # e descobrir o erro de portugues, o campo em branco ou o bloco que nao
@@ -4540,6 +5069,9 @@ class AppLogistica(ctk.CTk):
         ("param_geral", "Parametrização: transportador novo"),
         ("param_comprovante", "Parametrização: comprovantes"),
         ("param_baixa", "Parametrização: baixa de entregas"),
+        ("fin_quinzenal", "Financeiro: fechamento quinzenal"),
+        ("fin_mensal", "Financeiro: fechamento mensal"),
+        ("fin_longo", "Financeiro: lista longa (vira resumo)"),
     )
     ROTULO_MODELO_TESTE = dict(MODELOS_TESTE)
     VALOR_MODELO_TESTE = {r: v for v, r in MODELOS_TESTE}
@@ -4580,6 +5112,21 @@ class AppLogistica(ctk.CTk):
                  "Emissão": (hoje - timedelta(days=8)).strftime("%d/%m/%Y"),
                  "Destino": "GO/CIDADE EXEMPLO"},
             ])
+        if modelo.startswith("fin_"):
+            # Quarenta documentos no modelo "longo" para passar do limite e
+            # mostrar o resumo; seis nos outros, que cabem na tabela.
+            quantos = 40 if modelo == "fin_longo" else 6
+            linhas = [
+                {"transportadora": self.TESTE_TRANSPORTADORA,
+                 "cnpj": "00000000000191", "cte": str(90100 + i),
+                 "nf": str(215600 + i),
+                 "emissao": datetime.combine(hoje - timedelta(days=16 - (i % 14)),
+                                             datetime.min.time()),
+                 "valor": 180.0 + i * 37.5, "cancelado": False,
+                 "situacao": "Uso autorizado"}
+                for i in range(quantos)]
+            grupos = fin.agrupar(linhas)
+            return grupos[0] if grupos else None
         if modelo == "comprovante":
             return [
                 {"unidade": "SP", "ctrc": "CTE-9101",
@@ -4615,6 +5162,9 @@ class AppLogistica(ctk.CTk):
                 return self.gerar_html_cobranca_xml(nome, self._dados_teste(modelo))
             if modelo == "comprovante":
                 return self.gerar_html_comprovante(nome, self._dados_teste(modelo))
+            if modelo.startswith("fin_"):
+                return self.gerar_html_financeiro(self._dados_teste(modelo),
+                                                  self._fechamento_de_teste(modelo))
             modalidade = {"param_geral": PARAM_GERAL,
                           "param_comprovante": PARAM_COMPROVANTE,
                           "param_baixa": PARAM_BAIXA}.get(modelo, PARAM_GERAL)
@@ -4626,12 +5176,23 @@ class AppLogistica(ctk.CTk):
                 self.config_app[chave] = antes["sistema"]
             self.filial_atual, self.filial_xml = antes["filial"], antes["xml"]
 
+    def _fechamento_de_teste(self, modelo):
+        """Datas de exemplo do fechamento, calculadas de hoje."""
+        tipo = FECHAMENTO_MENSAL if modelo == "fin_mensal" else FECHAMENTO_QUINZENAL
+        referencia, prazo, vencimento = self._sugerir_fechamento(tipo)
+        return {"tipo": tipo, "referencia": referencia, "prazo": prazo,
+                "vencimento": vencimento, "horario": "meio-dia",
+                "limite": self.LIMITE_LISTAGEM_PADRAO, "com_valor": True}
+
     def _assunto_teste(self, modelo):
         if modelo.startswith("param_"):
             modalidade = {"param_geral": PARAM_GERAL,
                           "param_comprovante": PARAM_COMPROVANTE,
                           "param_baixa": PARAM_BAIXA}[modelo]
             base = self.ASSUNTO_PARAM[modalidade]
+        elif modelo.startswith("fin_"):
+            base = self.ASSUNTO_FINANCEIRO[
+                self._fechamento_de_teste(modelo)["tipo"]]
         else:
             base = {
                 "cobranca": "Pendência de Entrega — FOTUS Distribuidora Solar",
@@ -4802,6 +5363,11 @@ class AppLogistica(ctk.CTk):
                              "voltado a quem entrega e não manda o canhoto.",
         "param_baixa": "A mesma tabela, com os códigos de movimentação em "
                        "negrito e o 61 fora do destaque.",
+        "fin_quinzenal": "Seis CT-e sem fatura, com valor e total, e o prazo "
+                         "montado a partir das datas sugeridas para hoje.",
+        "fin_mensal": "O mesmo, no texto do fechamento mensal.",
+        "fin_longo": "Quarenta CT-e: passa do limite de 15 e o e-mail troca a "
+                     "tabela pela contagem e pelo valor total.",
     }
 
     def _descrever_teste(self):
