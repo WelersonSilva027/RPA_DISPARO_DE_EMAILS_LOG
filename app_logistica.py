@@ -298,6 +298,29 @@ def chave_ssw_transportadora(nome):
     return PREFIXO_SSW_TRANSP + imp_transp.normalizar_nome(str(nome or ""))
 
 
+# Qual sistema de comprovante a transportadora usa. E UM eixo so: as marcas
+# antigas eram duas caixas independentes, e "usa SSW e ROUTECH ao mesmo tempo"
+# nunca quis dizer nada. As chaves antigas continuam sendo escritas junto -
+# uma maquina que ainda nao atualizou le so elas, e perderia a marcacao.
+PREFIXO_SISTEMA_TRANSP = "sistema_transp:"
+SISTEMA_NENHUM = ""
+SISTEMA_SSW = "ssw"
+SISTEMA_ROUTECH = "routech"
+SISTEMA_PROPRIO = "proprio"
+
+# Rotulo mostrado na tela para cada valor gravado.
+SISTEMAS = ((SISTEMA_NENHUM, "Nenhum"),
+            (SISTEMA_SSW, "SSW"),
+            (SISTEMA_ROUTECH, "ROUTECH"),
+            (SISTEMA_PROPRIO, "Próprio"))
+ROTULO_SISTEMA = dict(SISTEMAS)
+VALOR_SISTEMA = {rotulo: valor for valor, rotulo in SISTEMAS}
+
+
+def chave_sistema_transportadora(nome):
+    return PREFIXO_SISTEMA_TRANSP + imp_transp.normalizar_nome(str(nome or ""))
+
+
 def chave_routech_transportadora(nome):
     return PREFIXO_ROUTECH_TRANSP + imp_transp.normalizar_nome(str(nome or ""))
 
@@ -4001,9 +4024,10 @@ class AppLogistica(ctk.CTk):
 
         # --- 3. previa ---
         c3 = self.cartao(passos, 3, "Conferir o que será cobrado",
-                         "Marque quem usa SSW para receber as instruções de "
-                         "parametrização, e quem usa ROUTECH para ficar de fora "
-                         "da cobrança — esses já anexam o canhoto por lá.")
+                         "Diga qual sistema cada transportadora usa: SSW e "
+                         "Próprio recebem as instruções de parametrização, "
+                         "ROUTECH fica de fora da cobrança — esses já anexam "
+                         "o canhoto por lá.")
         self.lbl_resumo_comprov = ctk.CTkLabel(
             c3, text="Carregue a planilha para ver.", font=FONTE_CORPO,
             text_color=COLOR_TEXTO_SUAVE, anchor="w")
@@ -4240,29 +4264,24 @@ class AppLogistica(ctk.CTk):
         self.opt_transp_comprov.set(nomes[0])
 
         quadro = self.moldura_tabela(self.quadro_previa_comprov)
+        # Uma coluna so para o sistema: SSW, ROUTECH e proprio sao alternativas,
+        # nao caixas independentes. Com duas caixas dava para marcar as duas.
         colunas = (("Transportadora", 4, "w"), ("Comprovantes", 2, "e"),
                    ("Unidades", 3, "w"), ("Contato", 3, "w"),
-                   ("SSW", 1, "w"), ("ROUTECH", 1, "w"))
+                   ("Sistema", 2, "w"))
         self.cabecalho_tabela(quadro, colunas)
-        self.marcas_ssw, self.marcas_routech = {}, {}
+        self.marcas_sistema = {}
         for nome, qtd in resumo["por_transportadora"][:self.LIMITE_PREVIA_COMPROV]:
             unidades = comp.unidades_do_grupo(grupos[nome])
             texto_contato, cor_contato = self._situacao_contato(nome, grupos[nome])
-            v_ssw = ctk.BooleanVar(value=self.usa_ssw(nome))
-            v_rt = ctk.BooleanVar(value=self.usa_routech(nome))
-            self.marcas_ssw[nome] = v_ssw
-            self.marcas_routech[nome] = v_rt
             self.linha_tabela(
                 quadro, colunas,
                 [nome, contab.numero(qtd), ", ".join(unidades),
-                 texto_contato, "", ""],
+                 texto_contato, ""],
                 cores={1: COLOR_SIDEBAR, 3: cor_contato},
                 destaque=(1,),
                 widgets={
-                    4: lambda pai, n=nome, v=v_ssw: self._caixa_marca(
-                        pai, v, lambda: self.marcar_ssw(n, v.get())),
-                    5: lambda pai, n=nome, v=v_rt: self._caixa_marca(
-                        pai, v, lambda: self.marcar_routech(n, v.get()))})
+                    4: lambda pai, n=nome: self._menu_sistema(pai, n)})
         sobra = len(resumo["por_transportadora"]) - self.LIMITE_PREVIA_COMPROV
         if sobra > 0:
             ctk.CTkLabel(self.quadro_previa_comprov,
@@ -4285,12 +4304,18 @@ class AppLogistica(ctk.CTk):
                 font=FONTE_APOIO, text_color=COLOR_INFO, anchor="w",
                 wraplength=self.px(760), justify="left").pack(fill="x", pady=(6, 0))
 
-    def _caixa_marca(self, pai, variavel, acao):
-        """A caixinha das colunas SSW e ROUTECH da previa."""
-        return ctk.CTkCheckBox(
-            pai, variable=variavel, text="", width=20, checkbox_width=18,
-            checkbox_height=18, fg_color=COLOR_SIDEBAR,
-            hover_color=COLOR_BTN_HOVER, bg_color=COLOR_CARD, command=acao)
+    def _menu_sistema(self, pai, transportadora):
+        """O seletor da coluna Sistema da previa."""
+        atual = self.sistema_da_transportadora(transportadora)
+        var = ctk.StringVar(value=ROTULO_SISTEMA.get(atual, "Nenhum"))
+        self.marcas_sistema[transportadora] = var
+        return ctk.CTkOptionMenu(
+            pai, variable=var, values=[rotulo for _v, rotulo in SISTEMAS],
+            width=self.px(96), height=self.px(24), font=FONTE_APOIO,
+            fg_color=COLOR_SIDEBAR, button_color=COLOR_BTN_HOVER,
+            bg_color=COLOR_CARD, dropdown_font=FONTE_APOIO,
+            command=lambda rotulo, n=transportadora: self.marcar_sistema(
+                n, VALOR_SISTEMA.get(rotulo, SISTEMA_NENHUM)))
 
     def _situacao_contato(self, nome, linhas):
         """(texto, cor) da coluna Contato, olhando TODAS as unidades do grupo.
@@ -4388,43 +4413,120 @@ class AppLogistica(ctk.CTk):
     def _marca_ligada(self, chave):
         return str(self.config_app.get(chave, "")).strip() == "1"
 
-    def _gravar_marca(self, chave, ligado, rotulo, transportadora):
-        """Guarda uma marca por transportadora no banco e no cache local.
+    def _gravar_config(self, chave, valor, rotulo, transportadora):
+        """Guarda um parametro por transportadora no banco e no cache local.
 
-        Nao e so preferencia de tela: a marca decide quem recebe instrucao de
-        SSW, quando o time do SSW entra em copia e quem fica de fora do
-        disparo por usar ROUTECH. Se ficasse so na maquina, cada pessoa
-        cobraria de um jeito.
+        Nao e so preferencia de tela: decide quem recebe instrucao de
+        parametrizacao, quando o time do SSW entra em copia e quem fica de
+        fora do disparo. Se ficasse so na maquina, cada pessoa cobraria de um
+        jeito.
         """
-        self.config_app[chave] = "1" if ligado else ""
+        self.config_app[chave] = valor
         self.salvar_json(ARQUIVO_CONFIG_APP, self.config_app)
         if self.supabase.is_configured() and \
-                not self.supabase.salvar_config_app(chave, self.config_app[chave]):
-            self.log(f"⚠️ Marca de {rotulo} de {transportadora} salva só nesta "
+                not self.supabase.salvar_config_app(chave, valor):
+            self.log(f"⚠️ {rotulo} de {transportadora} salvo só nesta "
                      f"máquina; o banco não respondeu.")
+
+    def sistema_da_transportadora(self, transportadora):
+        """Qual sistema de comprovante esta transportadora usa.
+
+        Le a chave nova; faltando ela, deduz das duas marcas antigas. Ninguem
+        precisa remarcar o que ja estava configurado, e uma base que nunca
+        viu a chave nova continua respondendo certo.
+        """
+        # Ausente e diferente de vazio. "" e o valor de "Nenhum", escolhido a
+        # mao, e precisa vencer a marca antiga; chave que nunca existiu e que
+        # cai no formato anterior. Tratar os dois como iguais fazia TODA
+        # transportadora ainda nao remarcada responder "nenhum" - as 34 ja
+        # configuradas perderiam a marcacao de uma vez.
+        bruto = self.config_app.get(chave_sistema_transportadora(transportadora))
+        if bruto is not None:
+            valor = str(bruto).strip().lower()
+            if valor in ROTULO_SISTEMA:
+                return valor
+        if self._marca_ligada(chave_ssw_transportadora(transportadora)):
+            return SISTEMA_SSW
+        if self._marca_ligada(chave_routech_transportadora(transportadora)):
+            return SISTEMA_ROUTECH
+        return SISTEMA_NENHUM
+
+    def marcar_sistema(self, transportadora, sistema):
+        """Grava o sistema da transportadora, e so um por vez.
+
+        As marcas antigas sao escritas junto, em espelho: uma maquina que
+        ainda nao atualizou le apenas ssw_transp/routech_transp, e sem isto a
+        transportadora apareceria la como se nao usasse sistema nenhum.
+        "Proprio" nao tem equivalente antigo - la ela fica sem instrucao, que
+        e o comportamento daquela versao.
+        """
+        sistema = sistema if sistema in ROTULO_SISTEMA else SISTEMA_NENHUM
+        self._gravar_config(chave_sistema_transportadora(transportadora),
+                            sistema, "Sistema", transportadora)
+        self._gravar_config(chave_ssw_transportadora(transportadora),
+                            "1" if sistema == SISTEMA_SSW else "",
+                            "Marca de SSW", transportadora)
+        self._gravar_config(chave_routech_transportadora(transportadora),
+                            "1" if sistema == SISTEMA_ROUTECH else "",
+                            "Marca de ROUTECH", transportadora)
+        # Marcar a primeira transportadora como SSW e o momento em que o time
+        # do SSW sem endereco passa a importar: o aviso do passo 4 sai dali.
+        self._status_ssw()
+        # O sistema muda quem entra no disparo, entao a previa e refeita:
+        # marcar ROUTECH e ver a transportadora sair da lista. Depois do
+        # evento, e nao durante: remontar a tabela destroi o proprio controle
+        # que acabou de ser usado.
+        self.after_idle(self.atualizar_previa_comprovantes)
+
+    def transportadoras_com_sistema(self, sistema):
+        """Nomes normalizados marcados com um sistema.
+
+        Varre os dois formatos: a chave nova e, para quem ainda nao foi
+        remarcado, a marca antiga equivalente. Contar so um dos dois daria
+        numero errado no meio da transicao.
+        """
+        achados = set()
+        for chave, valor in self.config_app.items():
+            texto = str(valor or "").strip()
+            if chave.startswith(PREFIXO_SISTEMA_TRANSP):
+                if texto.lower() == sistema:
+                    achados.add(chave[len(PREFIXO_SISTEMA_TRANSP):])
+                elif texto.lower() in ROTULO_SISTEMA:
+                    # Marcado com OUTRO sistema: a chave nova manda, entao a
+                    # marca antiga dele nao pode contar mais abaixo.
+                    achados.discard(chave[len(PREFIXO_SISTEMA_TRANSP):])
+        antigos = {SISTEMA_SSW: PREFIXO_SSW_TRANSP,
+                   SISTEMA_ROUTECH: PREFIXO_ROUTECH_TRANSP}
+        prefixo = antigos.get(sistema)
+        if prefixo:
+            for chave, valor in self.config_app.items():
+                if not chave.startswith(prefixo) or str(valor).strip() != "1":
+                    continue
+                nome = chave[len(prefixo):]
+                # De novo: so a chave que EXISTE manda. Ausente cai aqui.
+                atual = self.config_app.get(PREFIXO_SISTEMA_TRANSP + nome)
+                if atual is not None:
+                    atual = str(atual).strip().lower()
+                    if atual in ROTULO_SISTEMA and atual != sistema:
+                        continue
+                achados.add(nome)
+        return sorted(achados)
 
     def usa_ssw(self, transportadora):
         """Esta transportadora foi marcada como usuaria do SSW?"""
-        return self._marca_ligada(chave_ssw_transportadora(transportadora))
-
-    def marcar_ssw(self, transportadora, ligado):
-        self._gravar_marca(chave_ssw_transportadora(transportadora), ligado,
-                           "SSW", transportadora)
-        # Marcar a primeira transportadora e o momento em que o time do SSW
-        # sem endereco passa a importar: o aviso do passo 4 aparece ali.
-        self._status_ssw()
+        return self.sistema_da_transportadora(transportadora) == SISTEMA_SSW
 
     def usa_routech(self, transportadora):
         """Esta transportadora anexa o canhoto pelo ROUTECH?"""
-        return self._marca_ligada(chave_routech_transportadora(transportadora))
+        return self.sistema_da_transportadora(transportadora) == SISTEMA_ROUTECH
 
-    def marcar_routech(self, transportadora, ligado):
-        self._gravar_marca(chave_routech_transportadora(transportadora), ligado,
-                           "ROUTECH", transportadora)
-        # A marca muda quem entra no disparo, entao a previa e refeita: marcar
-        # e ver a transportadora sair da lista. Depois do evento, e nao durante:
-        # remontar a tabela destroi a propria caixinha que acabou de ser clicada.
-        self.after_idle(self.atualizar_previa_comprovantes)
+    def usa_sistema_proprio(self, transportadora):
+        """Sistema proprio: cobra a parametrizacao, sem o time do SSW em copia.
+
+        Quem parametriza do outro lado e a TI da propria transportadora, e o
+        time do SSW nao tem o que fazer num assunto que nao e do SSW.
+        """
+        return self.sistema_da_transportadora(transportadora) == SISTEMA_PROPRIO
 
     def emails_time_ssw(self):
         """O e-mail do time do SSW, se cadastrado."""
@@ -4442,9 +4544,7 @@ class AppLogistica(ctk.CTk):
         # O quarto campo e opcional, mas ficar em branco com transportadoras
         # marcadas quase sempre e esquecimento, nao escolha: as instrucoes
         # saem e o time do SSW nao fica sabendo de nenhuma delas.
-        marcadas = sum(1 for chave, valor in self.config_app.items()
-                       if chave.startswith(PREFIXO_SSW_TRANSP)
-                       and str(valor).strip() == "1")
+        marcadas = len(self.transportadoras_com_sistema(SISTEMA_SSW))
         if marcadas and not self.emails_time_ssw():
             self.lbl_ssw.configure(
                 text=f"As instruções vão no e-mail, mas o time do SSW está sem "
@@ -4482,23 +4582,38 @@ class AppLogistica(ctk.CTk):
             messagebox.showinfo("Salvo", "Parametrização do SSW salva.")
 
     def _bloco_ssw_email(self, transportadora):
-        """O trecho que ensina a parametrizar o SSW, ou vazio.
+        """O trecho que pede a parametrizacao do envio de comprovantes.
 
-        So sai para quem foi marcado como usuario do SSW: mandar instrucao de
-        um sistema que a transportadora nao tem e ruido, e e por isso que o
-        time do SSW tambem nao precisa ver essas cobrancas.
+        Sai para quem usa SSW e para quem usa sistema proprio, com a mesma
+        tabela de dados e textos diferentes: num caso quem mexe e o
+        responsavel pelo SSW, no outro e a TI da propria transportadora.
+        Quem usa ROUTECH ja anexa por la, e quem nao usa sistema nenhum
+        recebe o e-mail limpo - instrucao de um sistema que a transportadora
+        nao tem e so ruido.
         """
-        if not self.usa_ssw(transportadora):
+        sistema = self.sistema_da_transportadora(transportadora)
+        if sistema not in (SISTEMA_SSW, SISTEMA_PROPRIO):
             return ""
         dados = self.parametros_ssw()
         if not dados:
             return ""
         url, token, cnpj = (html.escape(v) for v in dados)
+        if sistema == SISTEMA_PROPRIO:
+            abertura = (
+                "<p>Como o envio dos comprovantes é feito por sistema próprio "
+                "de vocês, pedimos que <b>acionem o time de TI interno</b> para "
+                "parametrizar o envio dos comprovantes digitais para o nosso "
+                "sistema, com os dados abaixo. Feito isso, os comprovantes "
+                "passam a chegar automaticamente, sem necessidade de resposta "
+                "a este e-mail:</p>")
+        else:
+            abertura = (
+                "<p>Caso utilizem o sistema <b>SSW</b>, pedimos que o responsável "
+                "atualize a <b>parametrização na parte de comprovante de entrega</b> "
+                "com os dados abaixo. Assim os comprovantes passam a chegar "
+                "automaticamente, sem necessidade de resposta a este e-mail:</p>")
         return (
-            "<p>Caso utilizem o sistema <b>SSW</b>, pedimos que o responsável "
-            "atualize a <b>parametrização na parte de comprovante de entrega</b> "
-            "com os dados abaixo. Assim os comprovantes passam a chegar "
-            "automaticamente, sem necessidade de resposta a este e-mail:</p>"
+            abertura +
             "<table>"
             "<tr><th>Campo</th><th>Valor</th></tr>"
             f"<tr><td><b>URL</b></td><td>{url}</td></tr>"

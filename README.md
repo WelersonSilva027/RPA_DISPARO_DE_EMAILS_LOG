@@ -686,21 +686,46 @@ O agrupamento é pelo **conjunto de endereços**, não pelo texto do cadastro:
 `"a@x; b@x"` e `"B@X;a@x"` são o mesmo destino e rendem um e-mail só. Sem isso,
 caprichos de digitação do cadastro multiplicariam a mensagem.
 
-### SSW e ROUTECH: duas marcas, uma tabela
+### Um sistema por transportadora
 
-As duas vivem em `config_app`, com as chaves `ssw_transp:<nome normalizado>` e
-`routech_transp:<nome normalizado>`. Não precisaram de tabela nova: `config_app`
-já é chave/valor. São independentes de propósito — uma transportadora pode usar
-os dois sistemas, um só ou nenhum, e as perguntas que elas respondem são
-diferentes:
+Eram duas caixas independentes — "Usa SSW" e "Usa ROUTECH" — e dava para marcar
+as duas, combinação que nunca quis dizer nada. Viraram **uma coluna só**, com
+quatro valores:
 
-| Marca | O que decide |
-|---|---|
-| SSW | se o e-mail leva as instruções de parametrização, e se o time do SSW entra em cópia |
-| ROUTECH | se a transportadora entra no disparo |
+| Sistema | Instruções de parametrização | Time do SSW em cópia | Entra no disparo |
+|---|---|---|---|
+| SSW | sim, texto para o responsável pelo SSW | sim | sim |
+| Próprio | sim, texto para a TI da transportadora | **não** | sim |
+| ROUTECH | não — já anexam o canhoto por lá | não | não |
+| Nenhum | não | não | sim |
 
-Desligar uma marca grava `""`, não apaga a linha: `config_app` também não aceita
-DELETE.
+"Próprio" é a transportadora que não usa SSW nem o nosso ROUTECH. O e-mail leva
+os mesmos dados de integração e o mesmo destaque do código 61, mas pede que
+**acionem o time de TI interno** — quem parametriza do outro lado é a TI deles,
+e o time do SSW não tem o que fazer num assunto que não é do SSW.
+
+Tudo vive em `config_app`, que já é chave/valor: a chave nova é
+`sistema_transp:<nome normalizado>`.
+
+#### Ninguém precisou ser remarcado
+
+As 34 transportadoras já configuradas continuam valendo. `sistema_da_transportadora()`
+lê a chave nova e, **faltando ela**, deduz das duas marcas antigas. E `marcar_sistema()`
+escreve as três chaves em espelho: uma máquina que ainda não atualizou lê apenas
+`ssw_transp`/`routech_transp`, e sem isso a transportadora apareceria lá como se
+não usasse sistema nenhum. ("Próprio" não tem equivalente antigo — na versão
+anterior ela fica sem instrução, que é o comportamento daquela versão.)
+
+**Ausente é diferente de vazio**, e confundir os dois custou caro: `""` é o valor
+de "Nenhum", escolhido à mão, e precisa vencer a marca antiga; chave que nunca
+existiu é que cai no formato anterior. Como `ROTULO_SISTEMA` tem `""` entre as
+chaves, um `valor in ROTULO_SISTEMA` cru dava verdadeiro para quem não tinha a
+coluna nova — **toda** transportadora ainda não remarcada responderia "nenhum", e
+as 34 perderiam a marcação de uma vez. O teste pegou antes de publicar, e a
+verificação final rodou o código novo sobre o banco de produção: 22 SSW e 12
+ROUTECH, os mesmos de antes.
+
+Desligar grava `""`, não apaga a linha: `config_app` também não aceita DELETE.
 
 O código da ocorrência fica em `OCOREN_COMPROVANTE` / `OCOREN_COMPROVANTE_DESCRICAO`,
 não digitado dentro do HTML — o dia em que ele mudar, muda-se um lugar só. Há
@@ -833,4 +858,20 @@ Os seis disparos (atraso, preventivo e XML, em lote e individuais) agora
 gravam `destinatarios` no histórico, e a coluna **Enviado para** da
 Contabilização passa a valer para todos. Registro antigo continua aparecendo
 como `não registrado`, sem fingir que não teve envio.
+
+### Os testes recortam o fonte pelo `ast`, não por texto
+
+29 blocos liam um método assim: acha `"def nome"`, corta até o `"def"` seguinte.
+Isso quebra quando alguém renomeia, remove ou **reordena** um método — e um
+teste que estoura não falha: ele interrompe a suíte e esconde todas as checagens
+seguintes. Foi assim que, no teste de mutação do atualizador, duas mutações
+pareceram cobertas por uma checagem só.
+
+Agora passam por `corpo_metodo()` (ou `corpo_metodo_de()`, para os outros
+arquivos), que recorta pelo `ast`. Nome que não existe devolve vazio: a checagem
+falha como falha, sem derrubar o resto.
+
+A troca também tornou os recortes **exatos**, e isso revelou testes que contavam
+ocorrências num bloco maior do que o método que diziam medir — ajustados para
+somar explicitamente os métodos que cobrem.
 

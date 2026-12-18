@@ -1306,24 +1306,43 @@ print("fila de pendentes no aplicativo")
 # depois de adotar a lista remota apagaria o disparo que so existe nesta
 # maquina - o unico registro de que o e-mail saiu.
 _fonte_app = open("app_logistica.py", encoding="utf-8").read()
-_sinc = _fonte_app[_fonte_app.index("def sincronizar_contatos_e_historico"):]
-_sinc = _sinc[:_sinc.index("def sincronizar_com_supabase")]
+_METODOS_APP = {n.name: n for n in ast.walk(ast.parse(_fonte_app))
+                if isinstance(n, ast.FunctionDef)}
+
+
+def corpo_metodo_de(fonte, nome):
+    """Fonte de uma funcao ou metodo, recortada pelo ast.
+
+    Fatiar o texto "ate o proximo def" quebrava a cada metodo renomeado,
+    removido ou reordenado - e um teste que ESTOURA interrompe a suite e
+    esconde todas as checagens seguintes. Nome que nao existe devolve vazio,
+    e a checagem falha como falha, sem derrubar o resto.
+    """
+    for no in ast.walk(ast.parse(fonte)):
+        if isinstance(no, ast.FunctionDef) and no.name == nome:
+            return ast.get_source_segment(fonte, no) or ""
+    return ""
+
+
+def corpo_metodo(nome):
+    """O mesmo, para os metodos de app_logistica.py."""
+    no = _METODOS_APP.get(nome)
+    return (ast.get_source_segment(_fonte_app, no) or "") if no else ""
+_sinc = corpo_metodo("sincronizar_contatos_e_historico")
 checar("a sincronizacao sobe os pendentes",
        "migrar_historico(pendentes)" in _sinc, True)
 checar("ANTES de adotar a lista remota",
        _sinc.index("migrar_historico(pendentes)")
        < _sinc.index("self.historico_envios = pendentes + hist"), True)
 
-_reg = _fonte_app[_fonte_app.index("def registrar_historico"):]
-_reg = _reg[:_reg.index("def registrar_audit_hist")]
+_reg = corpo_metodo("registrar_historico")
 checar("o disparo que nao chegou ao banco fica marcado",
        'evento["pendente"] = True' in _reg, True)
 checar("e e gravado no cache local do mesmo jeito",
        "self.historico_envios.insert(0, evento)" in _reg, True)
 checar("o preventivo passou a ser contabilizado",
        _fonte_app.count("tipo=contab.TIPO_PREVENTIVO"), 2)
-_trava = _fonte_app[_fonte_app.index("def verificar_envio_hoje"):]
-_trava = _trava[:_trava.index("def log(")]
+_trava = corpo_metodo("verificar_envio_hoje")
 checar("a trava do dia considera a unidade", "sigla_unidade" in _trava, True)
 checar("e normaliza so os disparos de hoje",
        _trava.index('ev.get("data") == hoje') > _trava.index("contab.normalizar(ev)"),
@@ -1334,8 +1353,7 @@ checar("e a cobranca de XML nao suja mais o nome da transportadora",
 
 print("cadastro agrupado no aplicativo")
 # De novo pelo fonte: o app puxa tkinter, matplotlib e o Outlook.
-_emails = _fonte_app[_fonte_app.index("def emails_da_transportadora"):]
-_emails = _emails[:_emails.index("def emails_do_time")]
+_emails = corpo_metodo("emails_da_transportadora")
 # A marca de "cobrar a unidade" tem de ser testada ANTES de o valor virar
 # destinatario, nos dois escopos. Se escapasse, o Outlook receberia a
 # string "[UNIDADE REMETENTE]" no lugar de um endereco.
@@ -1349,8 +1367,7 @@ checar("caindo sempre no time da filial",
 
 # Editar uma grafia precisa valer para as outras do grupo, senao a tela
 # mostra unido o que o cadastro mantem separado.
-_salvar = _fonte_app[_fonte_app.index("def salvar_contato_transp"):]
-_salvar = _salvar[:_salvar.index("def abrir_unificacao_transp")]
+_salvar = corpo_metodo("salvar_contato_transp")
 checar("salvar o contato grava a marca escolhida",
        "cad_transp.DESTINO_UNIDADE" in _salvar, True)
 checar("e vale para todas as grafias do grupo",
@@ -1367,16 +1384,14 @@ checar("e toda copia evita quem ja esta no para",
 
 # Uma diferenca de caixa nao pode mais criar cadastro novo: era assim que
 # "KR Transportes" e "KR TRANSPORTES" passaram a conviver.
-_novas = _fonte_app[_fonte_app.index("def _sincronizar_novas_transportadoras"):]
-_novas = _novas[:_novas.index("def _centralizar_modal")]
+_novas = corpo_metodo("_sincronizar_novas_transportadoras")
 checar("transportadora nova e comparada pelo nome normalizado",
        "normalizar_nome" in _novas, True)
 checar("e o agrupamento e recalculado depois",
        "invalidar_grupos_transp" in _novas, True)
 
 # O agrupamento e caro; recalcular a cada tecla travava a busca.
-_render = _fonte_app[_fonte_app.index("def render_lista_lateral"):]
-_render = _render[:_render.index("def _grupo_de")]
+_render = corpo_metodo("render_lista_lateral")
 checar("a lista usa o agrupamento guardado",
        "self.grupos_transportadoras()" in _render, True)
 checar("e avisa quantas estao sem e-mail",
@@ -1414,35 +1429,33 @@ for _acao in ("def acao_disparar(", "def acao_disparar_individual(",
            "sincronizar_contatos_e_historico(forcar=False)" in _t, False)
 
 # Uma celula de tabela e texto chapado: tres widgets viravam um.
-_grade = _fonte_app[_fonte_app.index("def _linha_grade"):]
-_grade = _grade[:_grade.index("def moldura_tabela")]
+_grade = corpo_metodo("_linha_grade")
 checar("as celulas da tabela sao widgets simples",
        _grade.count("ctk.CTkLabel"), 0)
 checar("e as molduras das linhas tambem", _grade.count("ctk.CTkFrame"), 0)
 checar("a altura da linha vem da grade, nao do texto",
        "grid_rowconfigure(" in _grade, True)
 # Sem a conta da ampliacao, a tabela encolhe numa tela a 125% ou 150%.
+_tabela_toda = (_grade + corpo_metodo("linha_tabela")
+                + corpo_metodo("cabecalho_tabela"))
 checar("o espacamento acompanha a ampliacao do Windows",
-       _grade.count("self.px("), 9)
+       _tabela_toda.count("self.px("), 9)
 checar("e nenhuma medida ficou crua",
-       [m for m in ("padx=14", "pady=8", "pady=9") if m in _grade], [])
+       [m for m in ("padx=14", "pady=8", "pady=9") if m in _tabela_toda], [])
 
-_px = _fonte_app[_fonte_app.index("    def px(self, valor)"):]
-_px = _px[:_px.index("def _linha_grade")]
+_px = corpo_metodo("px")
 checar("a ampliacao vem do proprio CustomTkinter",
        "ScalingTracker.get_widget_scaling" in _px, True)
 checar("e nao quebra se ele nao souber responder", "except Exception" in _px, True)
 
 # Os quatro graficos custam ~0,7s cada: feitos na hora, a janela congela.
-_graf = _fonte_app[_fonte_app.index("def _grafico_envios(self"):]
-_graf = _graf[:_graf.index("def _graficos_envios")]
+_graf = corpo_metodo("_grafico_envios")
 checar("o grafico e desenhado depois da tela aparecer",
        "self.after_idle(desenhar)" in _graf, True)
 checar("e desiste se o cartao ja sumiu", "cartao.winfo_exists()" in _graf, True)
 
 # Regravar 9 MB identicos numa pasta sincronizada custava segundos.
-_salvar_json = _fonte_app[_fonte_app.index("def salvar_json"):]
-_salvar_json = _salvar_json[:_salvar_json.index("def _backup_seguranca")]
+_salvar_json = corpo_metodo("salvar_json")
 checar("nao regrava o JSON que nao mudou", "return False" in _salvar_json, True)
 
 
@@ -1505,16 +1518,14 @@ checar("datetime da planilha vira data",
                       hoje=_HOJE, dias=15)[0][0]["entrega"], _date(2026, 12, 9))
 
 print("comprovante de entrega no aplicativo")
-_tela = _fonte_app[_fonte_app.index("def show_comprovantes"):]
-_tela = _tela[:_fonte_app[_fonte_app.index("def show_comprovantes"):].index("# --- TELA: CONTABILIZA")]
+_tela = corpo_metodo("show_comprovantes")
 checar("a tela reaproveita a planilha de Entregas do Dia",
        "self.df_comprovantes = self.df_entregas" in _tela, True)
 checar("a data de entrega sai da deteccao de colunas, nao de um palpite",
-       'cols.get("entrega")' in _tela, True)
+       'cols.get("entrega")' in corpo_metodo("_linhas_comprovantes"), True)
 
 # Marcar antes do envio esconderia a cobranca para sempre se o Outlook falhasse.
-_envio = _tela[_tela.index("def _enviar_comprovante"):]
-_envio = _envio[:_envio.index("def acao_disparar_comprovantes")]
+_envio = corpo_metodo("_enviar_comprovante") + corpo_metodo("_enviar_lote_comprovante")
 checar("o documento so e marcado depois do envio",
        _envio.index("mail.Send()") < _envio.index("self._marcar_comprovantes"), True)
 checar("e o disparo entra na contabilizacao",
@@ -1533,8 +1544,7 @@ checar("e a unidade sem contato nao e marcada como cobrada",
        True)
 
 # O que vem da planilha e escapado: um nome com & quebraria a tabela.
-_html = _tela[_tela.index("def gerar_html_comprovante"):]
-_html = _html[:_html.index("def _marcar_comprovantes")]
+_html = corpo_metodo("gerar_html_comprovante")
 checar("o que vem da planilha e escapado no e-mail",
        _html.count("html.escape("), 3)
 checar("e o e-mail usa a casca unica da casa",
@@ -1542,10 +1552,9 @@ checar("e o e-mail usa a casca unica da casa",
 checar("com a area propria no rodape", "AREA_COMPROVANTE" in _html, True)
 
 # Antes de disparar, o historico compartilhado tem de estar quente.
-for _acao in ("def acao_disparar_comprovantes", "def acao_disparar_individual_comprovante"):
-    _t = _tela[_tela.index(_acao):][:1400]
-    checar(f"{_acao[4:]} vai ao banco antes de enviar",
-           "self.sincronizar_contatos_e_historico()" in _t, True)
+for _acao in ("acao_disparar_comprovantes", "acao_disparar_individual_comprovante"):
+    checar(f"{_acao} vai ao banco antes de enviar",
+           "self.sincronizar_contatos_e_historico()" in corpo_metodo(_acao), True)
 
 checar("o tipo novo tem rotulo, rotulo curto e cor",
        all(contab.TIPO_COMPROVANTE in d for d in
@@ -1607,23 +1616,19 @@ for _arquivo in ("comprovantes.py", "supabase_sync.py", "supabase_schema.sql",
 
 # O bloco do SSW so entra com os TRES campos preenchidos: meio preenchido
 # mandaria a transportadora configurar errado.
-_ssw = _fonte_app[_fonte_app.index("def parametros_ssw"):]
-_ssw = _ssw[:_ssw.index("def _status_ssw")]
+_ssw = corpo_metodo("parametros_ssw")
 checar("a parametrizacao so vale com os tres campos", "all(valores)" in _ssw, True)
-_bloco = _fonte_app[_fonte_app.index("def _bloco_ssw_email"):]
-_bloco = _bloco[:_bloco.index("def gerar_html_comprovante")]
+_bloco = corpo_metodo("_bloco_ssw_email")
 checar("sem parametrizacao o e-mail sai sem o bloco", 'return ""' in _bloco, True)
 checar("e os valores sao escapados", _bloco.count("html.escape"), 1)
 
 # Token e CNPJ viravam link de telefone no Outlook e no iOS.
-_casca = _fonte_app[_fonte_app.index("def montar_email_transportadora"):]
-_casca = _casca[:_casca.index("def anexar_logo")]
+_casca = corpo_metodo("montar_email_transportadora")
 checar("o e-mail desliga o achismo de telefone",
        'name="format-detection"' in _casca, True)
 
 # A parametrizacao vive no banco para valer em todas as maquinas.
-_salvar_ssw = _fonte_app[_fonte_app.index("def salvar_ssw"):]
-_salvar_ssw = _salvar_ssw[:_salvar_ssw.index("def _bloco_ssw_email")]
+_salvar_ssw = corpo_metodo("salvar_ssw")
 checar("salvar manda para o banco", "salvar_config_app" in _salvar_ssw, True)
 checar("e avisa quando so deu para salvar aqui",
        "Salvo só aqui" in _salvar_ssw, True)
@@ -1632,20 +1637,18 @@ checar("e avisa quando so deu para salvar aqui",
 print("comprovante: quem usa SSW")
 # O time do SSW nao tem o que tratar com quem nao usa SSW, e instrucao de um
 # sistema que a transportadora nao tem e so ruido no e-mail.
-_marca = _fonte_app[_fonte_app.index("def _marca_ligada"):]
-_marca = _marca[:_marca.index("def _status_ssw")]
+_marca = corpo_metodo("marcar_sistema") + corpo_metodo("_gravar_config")
 checar("a marca e por transportadora, pelo nome normalizado",
        "chave_ssw_transportadora(transportadora)" in _marca, True)
 checar("e vai para o banco, nao fica so na maquina",
        "salvar_config_app" in _marca, True)
-_chave = _fonte_app[_fonte_app.index("def chave_ssw_transportadora"):][:260]
+_chave = corpo_metodo("chave_ssw_transportadora")
 checar("grafia diferente da a mesma marca",
        "normalizar_nome" in _chave, True)
 
-_bloco2 = _fonte_app[_fonte_app.index("def _bloco_ssw_email"):]
-_bloco2 = _bloco2[:_bloco2.index("def gerar_html_comprovante")]
-checar("o bloco do SSW so sai para quem foi marcado",
-       "if not self.usa_ssw(transportadora)" in _bloco2, True)
+_bloco2 = corpo_metodo("_bloco_ssw_email")
+checar("o bloco so sai para quem usa SSW ou sistema proprio",
+       "sistema not in (SISTEMA_SSW, SISTEMA_PROPRIO)" in _bloco2, True)
 
 
 print("comprovante: o codigo de ocorrencia que liga no TMS")
@@ -1664,18 +1667,20 @@ _def_bloco = [n for n in ast.walk(_arv_app)
               if isinstance(n, ast.FunctionDef) and n.name == "_bloco_ssw_email"][0]
 _ns = {"html": _html,
        "OCOREN_COMPROVANTE": "61",
-       "OCOREN_COMPROVANTE_DESCRICAO": "Comprovante Digital Anexado"}
+       "OCOREN_COMPROVANTE_DESCRICAO": "Comprovante Digital Anexado",
+       "SISTEMA_SSW": "ssw", "SISTEMA_PROPRIO": "proprio"}
 exec(compile(ast.Module(body=[_def_bloco], type_ignores=[]),
              "<bloco_ssw>", "exec"), _ns)
 
 
 class _AppFalso:
     """So o que o metodo realmente usa."""
-    def __init__(self, marcada=True, parametros=("u", "t", "c")):
-        self._marcada, self._parametros = marcada, parametros
+    def __init__(self, marcada=True, parametros=("u", "t", "c"), sistema="ssw"):
+        self._sistema = sistema if marcada else ""
+        self._parametros = parametros
 
-    def usa_ssw(self, _transportadora):
-        return self._marcada
+    def sistema_da_transportadora(self, _transportadora):
+        return self._sistema
 
     def parametros_ssw(self):
         return self._parametros
@@ -1720,8 +1725,7 @@ checar("trocar a constante troca o e-mail",
 checar("e nao sobra nenhum vestigio do codigo antigo",
        "Comprovante Digital Anexado" in _outro, False)
 
-_env = _fonte_app[_fonte_app.index("def _enviar_comprovante"):]
-_env = _env[:_env.index("def acao_disparar_comprovantes")]
+_env = corpo_metodo("_enviar_comprovante") + corpo_metodo("_enviar_lote_comprovante")
 checar("o time do SSW entra so nas marcadas",
        "if self.usa_ssw(transportadora)" in _env, True)
 checar("e entra em copia, nao como destinatario",
@@ -1733,8 +1737,7 @@ checar("o time do SSW e opcional por conta propria",
        True)
 
 # A tabela ganhou um controle numa coluna sem virar um segundo montador.
-_lt = _fonte_app[_fonte_app.index("def linha_tabela"):]
-_lt = _lt[:_lt.index("def moldura_tabela")]
+_lt = corpo_metodo("linha_tabela")
 checar("a tabela aceita um widget numa coluna", "widgets" in _lt, True)
 checar("e as outras colunas seguem texto simples", "tk.Label(linha" in _lt, True)
 
@@ -1841,6 +1844,170 @@ for _nome in ("acao_disparar", "acao_disparar_individual",
            "_texto_destinatarios(" in _corpo, True)
 
 
+print("comprovante: um sistema por transportadora")
+# SSW, ROUTECH e sistema proprio sao alternativas: eram duas caixas
+# independentes, e dava para marcar as duas - combinacao que nunca quis dizer
+# nada. Viraram uma coluna so. As 34 transportadoras ja marcadas nao podem
+# precisar ser remarcadas, e uma maquina que ainda nao atualizou le apenas as
+# chaves antigas.
+import html as _html2
+
+_arv_sis = ast.parse(_fonte_app)
+_quero = {"PREFIXO_SISTEMA_TRANSP", "PREFIXO_SSW_TRANSP", "PREFIXO_ROUTECH_TRANSP",
+          "SISTEMA_NENHUM", "SISTEMA_SSW", "SISTEMA_ROUTECH", "SISTEMA_PROPRIO",
+          "SISTEMAS", "ROTULO_SISTEMA", "VALOR_SISTEMA", "CHAVES_SSW",
+          "SSW_URL", "SSW_TOKEN", "SSW_CNPJ",
+          "OCOREN_COMPROVANTE", "OCOREN_COMPROVANTE_DESCRICAO"}
+_corpo_ns = []
+for _n in _arv_sis.body:
+    if isinstance(_n, ast.Assign) and any(
+            isinstance(a, ast.Name) and a.id in _quero for a in _n.targets):
+        _corpo_ns.append(_n)
+    elif isinstance(_n, ast.FunctionDef) and _n.name.startswith("chave_"):
+        _corpo_ns.append(_n)
+
+_defs_sis = {n.name: n for n in ast.walk(_arv_sis) if isinstance(n, ast.FunctionDef)}
+_metodos_sis = ("sistema_da_transportadora", "_marca_ligada", "usa_ssw",
+                "usa_routech", "usa_sistema_proprio", "marcar_sistema",
+                "_gravar_config", "transportadoras_com_sistema",
+                "_bloco_ssw_email", "parametros_ssw")
+# O caminho do JSON local nao importa aqui: salvar_json e inerte no harness.
+_ns_sis = {"imp_transp": imp, "html": _html2, "ARQUIVO_CONFIG_APP": "<local>"}
+exec(compile(ast.Module(body=_corpo_ns + [_defs_sis[m] for m in _metodos_sis],
+                        type_ignores=[]), "<sistema>", "exec"), _ns_sis)
+
+
+class _AppSistema:
+    """App minimo: so o cadastro e os registros do que foi gravado."""
+    def __init__(self, config_app=None):
+        self.config_app = dict(config_app or {})
+        self.gravou_no_banco = []
+        self.avisos = []
+
+    # o que os metodos chamam de volta
+    def salvar_json(self, *_a):
+        pass
+
+    def log(self, msg):
+        self.avisos.append(msg)
+
+    def _status_ssw(self):
+        pass
+
+    def after_idle(self, *_a):
+        pass
+
+    def atualizar_previa_comprovantes(self):
+        pass
+
+    class _Sup:
+        def is_configured(self):
+            return True
+
+    supabase = _Sup()
+
+    for _n in _metodos_sis:
+        locals()[_n] = _ns_sis[_n]
+    del _n
+
+
+def _com_banco(app):
+    """Faz salvar_config_app registrar o que foi gravado."""
+    app.supabase.salvar_config_app = lambda c, v: (
+        app.gravou_no_banco.append((c, v)) or True)
+    return app
+
+
+_ch_ssw = _ns_sis["chave_ssw_transportadora"]
+_ch_rt = _ns_sis["chave_routech_transportadora"]
+_ch_sis = _ns_sis["chave_sistema_transportadora"]
+
+# Quem ja estava marcado continua valendo, sem remarcar nada.
+_antigo = _AppSistema({_ch_ssw("BRASPRESS"): "1", _ch_rt("ALMAKS"): "1"})
+checar("marca antiga de SSW continua lida", _antigo.usa_ssw("BRASPRESS"), True)
+checar("marca antiga de ROUTECH continua lida", _antigo.usa_routech("ALMAKS"), True)
+checar("e grafia diferente da a mesma marca", _antigo.usa_ssw("Braspress "), True)
+checar("quem nao foi marcado nao usa sistema nenhum",
+       _antigo.sistema_da_transportadora("OUTRA"), "")
+
+# A coluna nova manda sobre a marca antiga.
+_misto = _AppSistema({_ch_ssw("ALFA"): "1", _ch_sis("ALFA"): "routech"})
+checar("a coluna nova vence a marca antiga", _misto.usa_routech("ALFA"), True)
+checar("e a antiga deixa de valer", _misto.usa_ssw("ALFA"), False)
+
+# Sistema proprio: cobra, com instrucao, mas sem o time do SSW em copia.
+_prop = _AppSistema({_ch_sis("BETA"): "proprio"})
+checar("sistema proprio e reconhecido", _prop.usa_sistema_proprio("BETA"), True)
+checar("e nao conta como SSW", _prop.usa_ssw("BETA"), False)
+checar("nem como ROUTECH", _prop.usa_routech("BETA"), False)
+
+# Gravar escreve a chave nova E as antigas em espelho.
+_grav = _com_banco(_AppSistema())
+_grav.marcar_sistema("GAMA", "ssw")
+_chaves = dict(_grav.gravou_no_banco)
+checar("gravar escreve a coluna nova", _chaves.get(_ch_sis("GAMA")), "ssw")
+checar("e espelha a marca antiga de SSW", _chaves.get(_ch_ssw("GAMA")), "1")
+checar("desligando a de ROUTECH", _chaves.get(_ch_rt("GAMA")), "")
+
+# Trocar de sistema nao pode deixar a marca anterior para tras.
+_troca = _com_banco(_AppSistema({_ch_ssw("DELTA"): "1"}))
+_troca.marcar_sistema("DELTA", "routech")
+_c2 = dict(_troca.gravou_no_banco)
+checar("trocar para ROUTECH apaga a marca antiga de SSW", _c2.get(_ch_ssw("DELTA")), "")
+checar("e liga a de ROUTECH", _c2.get(_ch_rt("DELTA")), "1")
+checar("a transportadora passa a usar ROUTECH", _troca.usa_routech("DELTA"), True)
+
+# Sistema proprio nao tem equivalente antigo: as duas marcas ficam desligadas.
+_pr2 = _com_banco(_AppSistema({_ch_ssw("EPSILON"): "1"}))
+_pr2.marcar_sistema("EPSILON", "proprio")
+_c3 = dict(_pr2.gravou_no_banco)
+checar("proprio desliga as duas marcas antigas",
+       (_c3.get(_ch_ssw("EPSILON")), _c3.get(_ch_rt("EPSILON"))), ("", ""))
+
+# Contagem por sistema, no meio da transicao.
+_conta = _AppSistema({_ch_ssw("UM"): "1", _ch_ssw("DOIS"): "1",
+                      _ch_sis("TRES"): "ssw", _ch_sis("DOIS"): "proprio",
+                      _ch_rt("QUATRO"): "1"})
+checar("conta os dois formatos sem duplicar",
+       _conta.transportadoras_com_sistema("ssw"), ["TRES", "UM"])
+checar("e quem trocou de sistema sai da conta",
+       "DOIS" in _conta.transportadoras_com_sistema("ssw"), False)
+checar("ROUTECH tambem e contado", _conta.transportadoras_com_sistema("routech"),
+       ["QUATRO"])
+checar("e o proprio tambem", _conta.transportadoras_com_sistema("proprio"), ["DOIS"])
+
+# O e-mail muda de texto conforme o sistema.
+_PARAMS = {_ns_sis["SSW_URL"]: "https://exemplo.invalido/x",
+           _ns_sis["SSW_TOKEN"]: "00000000-1111-2222-3333-444444444444",
+           _ns_sis["SSW_CNPJ"]: "00000000000191"}
+
+_e_ssw = _AppSistema({**_PARAMS, _ch_sis("ALFA"): "ssw"})._bloco_ssw_email("ALFA")
+_e_pro = _AppSistema({**_PARAMS, _ch_sis("BETA"): "proprio"})._bloco_ssw_email("BETA")
+_e_rt = _AppSistema({**_PARAMS, _ch_sis("GAMA"): "routech"})._bloco_ssw_email("GAMA")
+_e_nada = _AppSistema(_PARAMS)._bloco_ssw_email("DELTA")
+
+checar("quem usa SSW recebe o texto do SSW", "sistema <b>SSW</b>" in _e_ssw, True)
+checar("quem usa sistema proprio recebe o texto da TI interna",
+       "time de TI interno" in _e_pro, True)
+checar("e nao ouve falar de SSW", "SSW" in _e_pro, False)
+checar("os dois levam os dados de integracao",
+       all("TOKEN" in e for e in (_e_ssw, _e_pro)), True)
+checar("e os dois destacam o codigo 61",
+       all("Comprovante Digital Anexado" in e for e in (_e_ssw, _e_pro)), True)
+checar("quem usa ROUTECH nao recebe instrucao", _e_rt, "")
+checar("quem nao usa sistema nenhum tambem nao", _e_nada, "")
+
+# O time do SSW em copia e so de quem usa SSW - a TI que parametriza o sistema
+# proprio e da propria transportadora.
+# Recorte por ast: fatiar texto ate o "proximo def" quebra assim que alguem
+# reordena os metodos, e um teste que estoura esconde os seguintes.
+_env2 = ast.get_source_segment(_fonte_app, _defs_sis["_enviar_lote_comprovante"])
+checar("o time do SSW entra so para quem usa SSW",
+       "if self.usa_ssw(transportadora)" in _env2, True)
+checar("e nao para sistema proprio",
+       "usa_sistema_proprio" in _env2, False)
+
+
 print("comprovante: um e-mail por destinatario")
 # O defeito relatado: "nao copia todos da unidade que importamos e que ja
 # possui o contato salvo". A transportadora que entrega por duas filiais caia
@@ -1894,18 +2061,17 @@ checar("sem contato nenhum, nada tem destino",
 print("comprovante: quem usa ROUTECH")
 # Quem anexa o canhoto no ROUTECH ja entregou o documento: cobrar por e-mail e
 # pedir de novo o que a Fotus ja tem.
-_rt = _fonte_app[_fonte_app.index("def usa_routech"):]
-_rt = _rt[:_rt.index("def emails_time_ssw")]
-checar("a marca do ROUTECH e separada da do SSW",
-       "chave_routech_transportadora(transportadora)" in _rt, True)
-checar("e tambem vai para o banco", "_gravar_marca" in _rt, True)
-_chave_rt = _fonte_app[_fonte_app.index("def chave_routech_transportadora"):][:200]
+_rt = corpo_metodo("usa_routech")
+checar("ROUTECH e alternativa ao SSW, nao marca separada",
+       "SISTEMA_ROUTECH" in _rt, True)
+checar("e a escolha vai para o banco",
+       "salvar_config_app" in corpo_metodo("_gravar_config"), True)
+_chave_rt = corpo_metodo("chave_routech_transportadora")
 checar("grafia diferente da a mesma marca", "normalizar_nome" in _chave_rt, True)
 checar("as duas marcas nao se misturam na config_app",
        "routech_transp:" in _fonte_app and "ssw_transp:" in _fonte_app, True)
 
-_grp = _fonte_app[_fonte_app.index("def _grupos_comprovantes"):]
-_grp = _grp[:_grp.index("def _var_ligada")]
+_grp = corpo_metodo("_grupos_comprovantes")
 checar("quem usa ROUTECH fica de fora do disparo",
        "self.usa_routech(nome)" in _grp, True)
 checar("mas da para cobrar assim mesmo pelo interruptor",
@@ -1920,22 +2086,21 @@ checar("o interruptor comeca desligado", "value=False" in _tela_rt, True)
 
 # A coluna Contato olhava so a primeira unidade e dizia "ok" com a outra
 # filial sem e-mail cadastrado.
-_sit = _fonte_app[_fonte_app.index("def _situacao_contato"):]
-_sit = _sit[:_sit.index("def _janela_escolhida")
-            if "def _janela_escolhida" in _sit else 2000]
+_sit = corpo_metodo("_situacao_contato")
 checar("a previa confere o contato de todas as unidades",
        "dividir_por_destino" in _sit, True)
 
 # Os tres campos preenchidos e o time em branco: as instrucoes saiam e o time
 # do SSW nao ficava sabendo de nenhuma cobranca. Nada acusava isso na tela.
-_st = _fonte_app[_fonte_app.index("def _status_ssw"):]
-_st = _st[:_st.index("def salvar_ssw")]
+_st = corpo_metodo("_status_ssw")
 checar("a tela acusa o time do SSW sem endereco",
-       "PREFIXO_SSW_TRANSP" in _st and "emails_time_ssw" in _st, True)
+       "transportadoras_com_sistema(SISTEMA_SSW)" in _st
+       and "emails_time_ssw" in _st, True)
 checar("so quando ha transportadora marcada", "if marcadas and not" in _st, True)
-_mk = _fonte_app[_fonte_app.index("def marcar_ssw"):]
-_mk = _mk[:_mk.index("def usa_routech")]
+_mk = corpo_metodo("marcar_sistema")
 checar("e o aviso aparece ao marcar a primeira", "_status_ssw()" in _mk, True)
+checar("e a previa e refeita, para a marca valer na hora",
+       "atualizar_previa_comprovantes" in _mk, True)
 
 
 print("comprovante: saber que o e-mail saiu")
@@ -1943,8 +2108,7 @@ _fonte_sync = open("supabase_sync.py", encoding="utf-8").read()
 _fonte_contab = open("contabilizacao.py", encoding="utf-8").read()
 # Sem o time da unidade em copia, a unica prova de envio era o transportador
 # responder - e silencio nao distingue "nao recebeu" de "nao respondeu".
-_lote = _fonte_app[_fonte_app.index("def _enviar_lote_comprovante"):]
-_lote = _lote[:_lote.index("def _texto_destinatarios")]
+_lote = corpo_metodo("_enviar_lote_comprovante")
 checar("o time da unidade entra em copia, como nas demais cobrancas",
        "self.emails_do_time(self.sigla_filial(u)) for u in unidades" in _lote, True)
 checar("o campo digitado continua valendo", "copias.append(email_cc)" in _lote, True)
@@ -1954,8 +2118,7 @@ checar("e o disparo fica registrado com os destinatarios",
        "destinatarios=self._texto_destinatarios" in _lote, True)
 
 # O registro so vale se sobreviver ao banco antigo.
-_gh = _fonte_sync[_fonte_sync.index("def _gravar_historico"):]
-_gh = _gh[:_gh.index("def _chave_historico")]
+_gh = corpo_metodo_de(_fonte_sync, "_gravar_historico")
 checar("o rastro tem eixo proprio no banco", "destinatarios_ok" in _gh, True)
 checar("perder o rastro nao leva o tipo junto",
        _gh.count("historico_estendido = False"), 1)
@@ -1967,8 +2130,7 @@ _det = _fonte_app[_fonte_app.index("COLUNAS_DETALHE_ENVIOS = ("):]
 _det = _det[:_det.index("LIMITE_RANKING_ENVIOS")]
 checar("a Contabilizacao tem a coluna do envio", "Enviado para" in _det, True)
 checar("e registro sem rastro nao parece nao enviado", "SEM_RASTRO" in _det, True)
-_norm = _fonte_contab[_fonte_contab.index("def normalizar("):]
-_norm = _norm[:_norm.index("def normalizar_lista")]
+_norm = corpo_metodo_de(_fonte_contab, "normalizar")
 checar("o normalizador carrega o rastro", '"destinatarios"' in _norm, True)
 
 
@@ -2021,8 +2183,7 @@ for _nome in ("acao_disparar_individual", "acao_disparar_preventivo_individual",
 
 # O relatorio interno de auditoria segue em rascunho de proposito - mas nao
 # pode mais dizer "enviado" com o e-mail ainda aberto na tela.
-_aud = _fonte_app[_fonte_app.index("def enviar_email_interno"):]
-_aud = _aud[:_aud.index("def abrir_historico_divergencias")]
+_aud = corpo_metodo("enviar_email_interno")
 checar("o relatorio interno continua em rascunho", "mail.Display()" in _aud, True)
 checar("e nao afirma que foi enviado", "enviado!" in _aud, False)
 checar("dizendo o que realmente aconteceu", "Rascunho aberto" in _aud, True)
