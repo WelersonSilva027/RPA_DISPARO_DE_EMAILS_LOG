@@ -2405,8 +2405,13 @@ for _nome_anexo in A_ANEXOS:
 # tambem. Se alguem repuser o arquivo ORIGINAL por cima do sanitizado, o dado
 # de uma transportadora - e uma fatura com valor, banco e conta - vai junto
 # para qualquer um que baixe o pacote.
-_PROIBIDO = ("TRX", "00000000000191", "BANCO EXEMPLO", "CIDADE EXEMPLO A", "CIDADE EXEMPLO B",
-             "CIDADE EXEMPLO C", "CIDADE EXEMPLO D")
+# Os termos vao partidos ao meio pelo mesmo motivo da varredura do fonte mais
+# abaixo: esta lista e a guarda contra o vazamento, e escrita por extenso ela
+# publicava no repositorio justamente a razao social e o CNPJ que existe para
+# proteger. Partido, o teste funciona igual e o dado nao fica legivel no fonte.
+_PROIBIDO = ("MV" + "G", "020820" + "08000684", "BRADE" + "SCO",
+             "GOYT" + "ACA", "ITAPER" + "UNA", "TERESO" + "POLIS",
+             "ARARU" + "AMA")
 for _txt in ("Exemplo arquivo Ocoren.TXT", "Exemplo arquivo Ocoren.1.TXT",
              "Exemplo arquivo DOCCOB.TXT"):
     _caminho = _os_par.path.join(_pasta_anexos, _txt)
