@@ -1067,3 +1067,55 @@ transportadora, o CNPJ dela, o banco e as cidades de destino, e confere que o
 layout de largura fixa continua de pé. Se alguém repuser o arquivo original
 por cima do sanitizado — o caminho mais provável de recaída —, a suíte acusa
 antes de a versão ser publicada.
+
+### Ensaiar um e-mail antes de ele sair para alguém
+
+Toda vez que um modelo de e-mail nasce ou muda, a primeira pessoa a vê-lo
+pronto era uma transportadora. Erro de português, campo em branco, bloco que
+não devia aparecer naquele caso — tudo isso era descoberto depois do envio,
+numa mensagem que não dá para recolher.
+
+A tela **Teste de E-mails** (menu FERRAMENTAS) monta qualquer um dos sete
+modelos com uma transportadora e notas inventadas e manda só para endereços
+digitados ali:
+
+| Passo | O que faz |
+| --- | --- |
+| 1. Modelo | cobrança de atraso, preventivo, XML, comprovante e as três parametrizações |
+| 2. Sistema | finge SSW, próprio, ROUTECH ou nenhum, para ver os quatro textos |
+| 3. Destinatários | campo livre, com atalho para puxar o time de cada unidade |
+
+Duas saídas: **Ver prévia sem enviar**, que grava o HTML e abre no navegador,
+e **Enviar teste**, que manda pelo Outlook.
+
+Três garantias, e elas são o motivo de a tela existir:
+
+1. **o destinatário sai exclusivamente do campo da tela.** Nenhum endereço de
+   transportadora é lido em nenhum ponto desse fluxo — não é uma escolha de
+   interface, é o que o código faz, e a suíte quebra se alguém mudar isso;
+2. **nada é registrado.** O envio não passa pela Contabilização e não marca
+   comprovante como pedido. Sem isso, cada rodada de ensaio inflaria a
+   apuração do mês e faria a cobrança de verdade pular documentos;
+3. **o assunto vai com `[TESTE]` na frente**, para ninguém confundir com
+   cobrança real se a mensagem for encaminhada adiante.
+
+#### A transportadora inventada não pode sobrar no cadastro
+
+O texto do e-mail muda conforme o sistema da transportadora, e essa marca vive
+no `config_app`. Para fingir o sistema, a tela grava a marca da transportadora
+fictícia **na memória** e a desfaz num `finally` — junto com a filial, que os
+geradores usam para assinar o rodapé.
+
+Se ela sobrasse ali, iria para o banco na primeira gravação seguinte e a
+`TRANSPORTADORA EXEMPLO LTDA` apareceria nas telas de verdade. O teste que
+protege isso não procura a palavra `finally` no fonte: lê o `finalbody` do nó
+pelo `ast` e confere que a restauração está **dentro** dele. A diferença não é
+preciosismo — na primeira versão do teste, mover a restauração para fora do
+`finally` passava calado.
+
+#### O primeiro defeito que ela pegou
+
+No primeiro ensaio, os três e-mails de parametrização abriam em "Vocês passam
+a atender a FOTUS Distribuidora Solar" — sem dizer com quem falavam. Os outros
+quatro modelos todos cumprimentam pelo nome. A saudação nominal foi
+acrescentada, e a suíte passou a cobrar.

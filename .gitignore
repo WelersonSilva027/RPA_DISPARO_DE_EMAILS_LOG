@@ -59,3 +59,7 @@ E-mails Transportadores por Unidade.xlsx
 # operacao. A tabela de codigos de anexos_parametrizacao/ e o oposto
 # disso - e documentacao publica do padrao, e precisa ir no pacote.
 !anexos_parametrizacao/*.xlsx
+
+# Previa da tela de Teste de E-mails. Rodando pelo codigo, DIR_DADOS e a
+# propria pasta do projeto, entao o arquivo cai aqui.
+previa_email_teste.html

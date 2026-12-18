@@ -2428,6 +2428,92 @@ if _os_par.path.exists(_meta):
            [v for v in (_props.creator, _props.lastModifiedBy)
             if v and "FOTUS" not in str(v)], [])
 
+
+print()
+print("teste de e-mails: o ensaio que nao toca a operacao")
+
+_envio_teste = corpo_metodo("acao_enviar_teste")
+_monta_teste = corpo_metodo("_html_teste")
+_tela_teste = corpo_metodo("show_teste_emails")
+checar("a tela de teste existe", bool(_envio_teste and _monta_teste and _tela_teste), True)
+
+# O ensaio nao pode encostar na apuracao nem no cadastro: se registrasse,
+# cada rodada de teste inflaria a Contabilizacao; se marcasse comprovante,
+# a cobranca de verdade pularia o documento.
+for _proibido in ("registrar_historico", "_marcar_comprovantes",
+                  "sincronizar_contatos_e_historico", "salvar_json",
+                  "salvar_config_app", "registrar_envio"):
+    checar(f"o envio de teste nao chama {_proibido}",
+           _proibido in _envio_teste, False)
+
+# E o motivo de a tela existir: nenhum endereco de transportadora e lido.
+for _proibido in ("emails_da_transportadora", "copia_da_parametrizacao",
+                  "copia_da_cobranca", "emails_time_ssw"):
+    checar(f"o envio de teste nao busca {_proibido}",
+           _proibido in _envio_teste, False)
+checar("o destinatario vem so do campo da tela",
+       "_destinatarios_teste" in _envio_teste, True)
+checar("o teste nao manda ninguem em copia",
+       _envio_teste.count("_adicionar_destinatarios"), 1)
+
+checar("o assunto do teste sai marcado",
+       '[TESTE] ' in corpo_metodo("_assunto_teste"), True)
+
+# A transportadora inventada e marcada no config_app so para decidir o texto.
+# Sem o finally ela sobraria e iria para o banco na proxima gravacao.
+# Olhar o que esta DENTRO do finally, e nao a palavra: mover a restauracao
+# para fora dele deixaria o texto igual e a protecao desfeita.
+_final_teste = "\n".join(
+    ast.unparse(_s)
+    for _t in ast.walk(_METODOS_APP["_html_teste"]) if isinstance(_t, ast.Try)
+    for _s in _t.finalbody)
+checar("a marca de sistema do teste e desfeita no finally",
+       "config_app" in _final_teste, True)
+checar("a filial tambem volta ao que era no finally",
+       "self.filial_atual" in _final_teste and "self.filial_xml" in _final_teste,
+       True)
+
+_classe_app = next(_n for _n in ast.parse(_fonte_app).body
+                   if isinstance(_n, ast.ClassDef) and _n.name == "AppLogistica")
+
+
+def _const_da_classe(nome):
+    """Constante declarada no corpo de AppLogistica, lida sem importar Tk."""
+    for _n in _classe_app.body:
+        if (isinstance(_n, ast.Assign) and isinstance(_n.targets[0], ast.Name)
+                and _n.targets[0].id == nome):
+            return ast.literal_eval(_n.value)
+    return None
+
+
+_modelos = [v for v, _r in _const_da_classe("MODELOS_TESTE")]
+checar("os sete modelos estao na lista", len(_modelos), 7)
+_bloco_desc = _fonte_app[_fonte_app.index("    DESCRICAO_TESTE = {"):]
+_bloco_desc = _bloco_desc[:_bloco_desc.index("\n    def ")]
+for _m in _modelos:
+    checar(f"{_m}: tem descricao na tela", f'"{_m}"' in _bloco_desc, True)
+    checar(f"{_m}: tem dados ou modalidade no gerador",
+           f'"{_m}"' in _monta_teste or f'"{_m}"' in corpo_metodo("_dados_teste")
+           or _m.startswith("param_"), True)
+
+# A previa so grava um arquivo local - nao existe caminho dela para o Outlook.
+_previa = corpo_metodo("acao_previa_teste")
+checar("a previa nao dispara e-mail", "Dispatch" in _previa or "Send" in _previa, False)
+
+# O gerador do XML nao pode mais depender do widget de uma tela so.
+checar("o e-mail do EDI passa por um helper",
+       _fonte_app.count("self.entry_email_edi.get()"), 0)
+checar("o helper do EDI existe", bool(corpo_metodo("_email_edi")), True)
+
+# Defeito achado pela propria tela de teste: a parametrizacao abria sem dizer
+# com quem falava, diferente dos outros quatro modelos.
+checar("a parametrizacao cumprimenta pelo nome",
+       "Prezados(as), <b>{html.escape(str(transportadora))}</b>"
+       in corpo_metodo("gerar_html_parametrizacao"), True)
+
+checar("o menu leva a tela de teste",
+       "self.show_teste_emails" in _fonte_app, True)
+
 print()
 if _falhas:
     print(f"{len(_falhas)} FALHA(S): " + "; ".join(_falhas))

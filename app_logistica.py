@@ -214,7 +214,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "37.0"
+VERSAO_APP = "37.1"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -568,6 +568,9 @@ class AppLogistica(ctk.CTk):
         self._secao_menu("CADASTROS")
         self.btn_cad = self.criar_btn_menu("👥   Gestão Contatos", self.show_cadastro, master=self.menu_scroll)
         self.btn_modelos = self.criar_btn_menu("📚   Modelos de Planilha", self.show_modelos, master=self.menu_scroll)
+
+        self._secao_menu("FERRAMENTAS")
+        self.btn_teste = self.criar_btn_menu("🧪   Teste de E-mails", self.show_teste_emails, master=self.menu_scroll)
 
         # --- CONTEÚDO ---
         self.content_area = ctk.CTkFrame(self, corner_radius=0, fg_color=COLOR_BG_MAIN)
@@ -4188,7 +4191,11 @@ class AppLogistica(ctk.CTk):
 
     def gerar_html_parametrizacao(self, transportadora, modalidade):
         """O corpo do e-mail de parametrização."""
-        paragrafos = list(self.ABERTURA_PARAM.get(
+        # A saudacao nominal vem antes do texto fixo da modalidade: sem ela o
+        # e-mail abria em "Voces passam a atender a FOTUS...", sem dizer com
+        # quem falava - os outros quatro modelos todos cumprimentam pelo nome.
+        paragrafos = [f"Prezados(as), <b>{html.escape(str(transportadora))}</b>,"]
+        paragrafos += list(self.ABERTURA_PARAM.get(
             modalidade, self.ABERTURA_PARAM[PARAM_GERAL]))
         corpo = self._tabela_ocorrencias_param(modalidade)
         corpo += self._bloco_sistema_param(transportadora)
@@ -4508,6 +4515,306 @@ class AppLogistica(ctk.CTk):
                      f"escolha do disparo.",
                 font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
                 anchor="w").pack(fill="x", pady=(6, 0))
+
+    # --- teste de e-mails ---
+    # Mandar o primeiro e-mail de um modelo novo direto para a transportadora
+    # e descobrir o erro de portugues, o campo em branco ou o bloco que nao
+    # devia aparecer DEPOIS que ele saiu. Esta tela monta qualquer um dos
+    # modelos com dados inventados e manda so para quem for digitado aqui.
+    #
+    # Tres garantias, e elas sao o motivo da tela existir:
+    # 1. o destinatario sai EXCLUSIVAMENTE do campo desta tela - nenhum
+    #    endereco de transportadora e lido em lugar nenhum deste fluxo;
+    # 2. nada e registrado na Contabilizacao e nenhum comprovante e marcado
+    #    como pedido, entao testar nao contamina a apuracao nem faz a cobranca
+    #    de verdade pular um documento;
+    # 3. o assunto vai com [TESTE] na frente, para ninguem confundir com uma
+    #    cobranca real se a mensagem for encaminhada.
+    TESTE_TRANSPORTADORA = "TRANSPORTADORA EXEMPLO LTDA"
+    FILIAL_TESTE = "SP - São Paulo"
+    MODELOS_TESTE = (
+        ("cobranca", "Cobrança de atraso"),
+        ("preventivo", "Acompanhamento preventivo"),
+        ("xml", "Cobrança XML CTE"),
+        ("comprovante", "Comprovante de entrega"),
+        ("param_geral", "Parametrização: transportador novo"),
+        ("param_comprovante", "Parametrização: comprovantes"),
+        ("param_baixa", "Parametrização: baixa de entregas"),
+    )
+    ROTULO_MODELO_TESTE = dict(MODELOS_TESTE)
+    VALOR_MODELO_TESTE = {r: v for v, r in MODELOS_TESTE}
+
+    def _modelo_teste(self):
+        return self.VALOR_MODELO_TESTE.get(self.var_modelo_teste.get(), "cobranca")
+
+    def _dados_teste(self, modelo):
+        """Planilha inventada para o modelo escolhido.
+
+        Datas relativas a hoje: um e-mail de teste com data de 2024 passa a
+        impressao de que o app esta lendo dado velho.
+        """
+        hoje = date.today()
+        if modelo == "cobranca":
+            return pd.DataFrame([
+                {"NF": "000111222", "CTRC": "CTE-9001", "Destino": "SP/CIDADE EXEMPLO",
+                 "Prev. entrega": (hoje - timedelta(days=9)).strftime("%d/%m/%Y"),
+                 "Situação": "Fora do prazo - Em Trânsito", "Dias em Atraso": 9},
+                {"NF": "000111223", "CTRC": "CTE-9002", "Destino": "MG/CIDADE EXEMPLO",
+                 "Prev. entrega": (hoje - timedelta(days=4)).strftime("%d/%m/%Y"),
+                 "Situação": "Fora do prazo - Em Trânsito", "Dias em Atraso": 4},
+            ])
+        if modelo == "preventivo":
+            return pd.DataFrame([
+                {"NF": "000333444", "Destino": "RS/CIDADE EXEMPLO",
+                 "Prev. entrega": (hoje + timedelta(days=1)).strftime("%d/%m/%Y")},
+                {"NF": "000333445", "Destino": "PR/CIDADE EXEMPLO",
+                 "Prev. entrega": (hoje + timedelta(days=3)).strftime("%d/%m/%Y")},
+            ])
+        if modelo == "xml":
+            # Acima de 5 dias, senao o proprio gerador descarta a linha.
+            return pd.DataFrame([
+                {"Remetente": "FOTUS SP", "NF": "000555666",
+                 "Emissão": (hoje - timedelta(days=12)).strftime("%d/%m/%Y"),
+                 "Destino": "BA/CIDADE EXEMPLO"},
+                {"Remetente": "FOTUS SP", "NF": "000555667",
+                 "Emissão": (hoje - timedelta(days=8)).strftime("%d/%m/%Y"),
+                 "Destino": "GO/CIDADE EXEMPLO"},
+            ])
+        if modelo == "comprovante":
+            return [
+                {"unidade": "SP", "ctrc": "CTE-9101",
+                 "entrega": datetime.combine(hoje - timedelta(days=6), datetime.min.time())},
+                {"unidade": "SP", "ctrc": "CTE-9102",
+                 "entrega": datetime.combine(hoje - timedelta(days=3), datetime.min.time())},
+            ]
+        return None
+
+    def _html_teste(self, modelo, sistema):
+        """Monta o corpo do modelo escolhido, fingindo o sistema marcado.
+
+        A marca do sistema e gravada so na memoria e desfeita no finally: ela
+        decide o texto do e-mail, e uma transportadora inventada nao pode
+        sobrar no config_app - de la ela iria para o banco na proxima
+        gravacao e apareceria nas telas de verdade.
+        """
+        nome = self.TESTE_TRANSPORTADORA
+        chave = chave_sistema_transportadora(nome)
+        antes = {"sistema": self.config_app.get(chave),
+                 "filial": self.filial_atual, "xml": self.filial_xml}
+        self.config_app[chave] = sistema
+        # Os geradores assinam o e-mail com a filial da planilha que estiver
+        # carregada. Aqui nao ha planilha: sem isso a assinatura sairia
+        # "Geral" e o teste nao mostraria o cabecalho que o transportador ve.
+        self.filial_atual = self.filial_xml = self.FILIAL_TESTE
+        try:
+            if modelo == "cobranca":
+                return self.gerar_html_cobranca(nome, self._dados_teste(modelo))
+            if modelo == "preventivo":
+                return self.gerar_html_preventivo(nome, self._dados_teste(modelo))
+            if modelo == "xml":
+                return self.gerar_html_cobranca_xml(nome, self._dados_teste(modelo))
+            if modelo == "comprovante":
+                return self.gerar_html_comprovante(nome, self._dados_teste(modelo))
+            modalidade = {"param_geral": PARAM_GERAL,
+                          "param_comprovante": PARAM_COMPROVANTE,
+                          "param_baixa": PARAM_BAIXA}.get(modelo, PARAM_GERAL)
+            return self.gerar_html_parametrizacao(nome, modalidade)
+        finally:
+            if antes["sistema"] is None:
+                self.config_app.pop(chave, None)
+            else:
+                self.config_app[chave] = antes["sistema"]
+            self.filial_atual, self.filial_xml = antes["filial"], antes["xml"]
+
+    def _assunto_teste(self, modelo):
+        if modelo.startswith("param_"):
+            modalidade = {"param_geral": PARAM_GERAL,
+                          "param_comprovante": PARAM_COMPROVANTE,
+                          "param_baixa": PARAM_BAIXA}[modelo]
+            base = self.ASSUNTO_PARAM[modalidade]
+        else:
+            base = {
+                "cobranca": "Pendência de Entrega — FOTUS Distribuidora Solar",
+                "preventivo": "Acompanhamento Preventivo de Entrega — FOTUS",
+                "xml": "Pendência de XML/CT-e — FOTUS Distribuidora Solar",
+                "comprovante": "Solicitação de Comprovante de Entrega — FOTUS",
+            }[modelo]
+        return f"[TESTE] {base}"
+
+    def _destinatarios_teste(self):
+        return self.tratar_emails(self.entry_para_teste.get())
+
+    def acao_previa_teste(self):
+        """Abre o e-mail no navegador, sem enviar nada a ninguem."""
+        modelo = self._modelo_teste()
+        try:
+            corpo = self._html_teste(modelo, self._sistema_teste())
+        except Exception as e:
+            messagebox.showerror("Erro ao montar", str(e))
+            return
+        if not corpo:
+            messagebox.showwarning(
+                "Sem conteúdo",
+                "Este modelo não gerou corpo com os dados de exemplo.")
+            return
+        destino = os.path.join(DIR_DADOS, "previa_email_teste.html")
+        with open(destino, "w", encoding="utf-8") as f:
+            # A logo vai por cid: no Outlook, que o navegador nao resolve - a
+            # previa mostra o texto e a tabela, nao o cabecalho com a imagem.
+            f.write(corpo)
+        os.startfile(destino)
+        self.log(f"👁️ Prévia aberta no navegador: {os.path.basename(destino)}")
+
+    def _sistema_teste(self):
+        return VALOR_SISTEMA.get(self.var_sistema_teste.get(), SISTEMA_NENHUM)
+
+    def acao_enviar_teste(self):
+        """Envia o modelo escolhido SO para os endereços desta tela."""
+        para = self._destinatarios_teste()
+        if not para:
+            messagebox.showwarning(
+                "Sem destinatário",
+                "Digite ao menos um e-mail da equipe para receber o teste.")
+            return
+        modelo = self._modelo_teste()
+        rotulo = self.ROTULO_MODELO_TESTE[modelo]
+        if not messagebox.askyesno(
+                "Enviar teste",
+                f"Enviar o modelo \"{rotulo}\" para:\n\n{para}\n\n"
+                f"Nada será registrado na Contabilização."):
+            return
+        try:
+            corpo = self._html_teste(modelo, self._sistema_teste())
+            if not corpo:
+                messagebox.showwarning(
+                    "Sem conteúdo",
+                    "Este modelo não gerou corpo com os dados de exemplo.")
+                return
+            outlook = win32.Dispatch('Outlook.Application')
+            mail = outlook.CreateItem(0)
+            # Nenhuma copia: o teste vai so para quem foi digitado aqui.
+            self._adicionar_destinatarios(mail, para, 1)
+            mail.Subject = self._assunto_teste(modelo)
+            mail.HTMLBody = corpo
+            self.anexar_logo(mail)
+            if modelo.startswith("param_"):
+                achados, _faltando = self._anexos_parametrizacao()
+                for caminho in achados:
+                    mail.Attachments.Add(caminho)
+            mail.Send()
+        except Exception as e:
+            self.log(f"❌ Teste não enviado: {e}")
+            messagebox.showerror("Erro no envio", str(e))
+            return
+        self.log(f"🧪 Teste enviado — {rotulo} → {para}")
+        messagebox.showinfo("Enviado", f"Teste enviado para:\n{para}")
+
+    def show_teste_emails(self):
+        self.limpar_main_frame()
+        self.lbl_page_title.configure(text="Teste de E-mails")
+
+        self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_rowconfigure(0, weight=1)
+        passos = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
+        passos.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
+
+        c1 = self.cartao(passos, 1, "Escolher o modelo",
+                         "Monta o e-mail com uma transportadora e notas "
+                         "inventadas. Nenhum dado da operação é usado.")
+        self.var_modelo_teste = ctk.StringVar(
+            value=self.ROTULO_MODELO_TESTE["cobranca"])
+        ctk.CTkOptionMenu(
+            c1, values=[r for _v, r in self.MODELOS_TESTE],
+            variable=self.var_modelo_teste, width=self.px(340), height=36,
+            font=FONTE_CORPO, fg_color=COLOR_SIDEBAR,
+            button_color=COLOR_BTN_HOVER,
+            command=lambda _v=None: self._descrever_teste()).pack(anchor="w")
+        self.lbl_teste_modelo = ctk.CTkLabel(
+            c1, text="", font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+            anchor="w", justify="left", wraplength=self.px(900))
+        self.lbl_teste_modelo.pack(fill="x", pady=(10, 0))
+
+        c2 = self.cartao(passos, 2, "Fingir qual sistema a transportadora usa",
+                         "Muda o trecho de parametrização do e-mail. Serve "
+                         "para ver os quatro textos sem precisar remarcar "
+                         "ninguém no cadastro de verdade.")
+        self.var_sistema_teste = ctk.StringVar(value=ROTULO_SISTEMA[SISTEMA_SSW])
+        ctk.CTkSegmentedButton(
+            c2, values=[r for _v, r in SISTEMAS], variable=self.var_sistema_teste,
+            font=FONTE_CORPO, height=36, selected_color=COLOR_SIDEBAR,
+            selected_hover_color=COLOR_BTN_HOVER).pack(anchor="w", fill="x")
+
+        c3 = self.cartao(passos, 3, "Para quem mandar",
+                         "Só estes endereços recebem. Nenhum e-mail de "
+                         "transportadora é lido nesta tela.")
+        self.entry_para_teste = ctk.CTkEntry(
+            c3, height=36, font=FONTE_CORPO, border_color=COLOR_BORDA,
+            placeholder_text="nome@fotus.com.br; outro@fotus.com.br")
+        self.entry_para_teste.pack(fill="x")
+        atalhos = ctk.CTkFrame(c3, fg_color="transparent")
+        atalhos.pack(fill="x", pady=(10, 0))
+        ctk.CTkLabel(atalhos, text="Usar o time de:", font=FONTE_APOIO,
+                     text_color=COLOR_TEXTO_SUAVE).pack(side="left", padx=(0, 8))
+        for sigla in SIGLAS_TIMES:
+            if not self.config_times.get(sigla):
+                continue
+            ctk.CTkButton(
+                atalhos, text=sigla, font=FONTE_APOIO, height=26, width=44,
+                fg_color="transparent", border_width=1, border_color=COLOR_BORDA,
+                text_color=COLOR_SIDEBAR, hover_color=COLOR_SUPERFICIE,
+                command=lambda s=sigla: self._usar_time_no_teste(s)).pack(
+                side="left", padx=2)
+
+        acao = self.barra(self.main_frame)
+        acao.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        self.main_frame.grid_rowconfigure(1, weight=0)
+        self.main_frame.grid_rowconfigure(2, weight=0)
+        dentro = ctk.CTkFrame(acao, fg_color="transparent")
+        dentro.pack(fill="x", padx=18, pady=14)
+        ctk.CTkButton(
+            dentro, text="📨  Enviar teste", font=("Segoe UI Semibold", 15),
+            height=46, width=self.px(200), fg_color=COLOR_SUCCESS,
+            hover_color="#1E8449", command=self.acao_enviar_teste).pack(side="left")
+        self.botao_secundario(dentro, "👁️  Ver prévia sem enviar",
+                              self.acao_previa_teste, 220).pack(
+            side="left", padx=(10, 0))
+        ctk.CTkLabel(
+            dentro,
+            text="O assunto vai com [TESTE] na frente.\nNada entra na "
+                 "Contabilização e nenhum comprovante é marcado como pedido.",
+            font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE, anchor="w",
+            justify="left").pack(side="left", padx=(16, 0))
+
+        self.txt_log_operacoes = self.painel_log(self.main_frame, 2)
+        self._descrever_teste()
+
+    DESCRICAO_TESTE = {
+        "cobranca": "Duas notas fora do prazo, uma com 9 dias de atraso.",
+        "preventivo": "Duas notas com entrega prevista para os próximos dias.",
+        "xml": "Duas notas sem XML, emitidas há mais de uma semana. O texto "
+               "usa o e-mail do EDI cadastrado na tela de Cobrança XML CTE.",
+        "comprovante": "Dois CT-e entregues e sem canhoto. O trecho de "
+                       "parametrização muda conforme o sistema escolhido "
+                       "acima.",
+        "param_geral": "A tabela dos sete códigos, com os quatro marcos em "
+                       "negrito, mais os sete anexos.",
+        "param_comprovante": "A mesma tabela, com o 61 em negrito e o texto "
+                             "voltado a quem entrega e não manda o canhoto.",
+        "param_baixa": "A mesma tabela, com os códigos de movimentação em "
+                       "negrito e o 61 fora do destaque.",
+    }
+
+    def _descrever_teste(self):
+        if hasattr(self, "lbl_teste_modelo") and self.lbl_teste_modelo.winfo_exists():
+            self.lbl_teste_modelo.configure(
+                text=self.DESCRICAO_TESTE.get(self._modelo_teste(), ""))
+
+    def _usar_time_no_teste(self, sigla):
+        """Soma o time da unidade ao campo, sem apagar o que ja esta la."""
+        atual = self.entry_para_teste.get()
+        juntos = self.unir_emails(atual, self.config_times.get(sigla, ""))
+        self.entry_para_teste.delete(0, "end")
+        self.entry_para_teste.insert(0, juntos)
 
     def show_contabilizacao(self):
         self.limpar_main_frame()
@@ -5111,7 +5418,7 @@ class AppLogistica(ctk.CTk):
             df_copy = df_copy.sort_values(by='QUANTIDADE DIAS PENDENTE', ascending=False)
             
         tabela_html = df_copy[colunas_exibir].to_html(index=False)
-        edi = str(self.entry_email_edi.get() or "").strip()
+        edi = self._email_edi()
 
         # Sem o endereco do EDI a frase saia truncada - "para o nosso e-mail
         # do EDI: para que os mesmos sejam..." - e o transportador ficava sem
@@ -5135,13 +5442,24 @@ class AppLogistica(ctk.CTk):
             ],
             tabela_html, self.filial_xml, AREA_XML)
 
+    def _email_edi(self):
+        """O endereco do EDI que a tela de Cobranca XML CTE guarda.
+
+        A tela de Teste de E-mails monta o mesmo corpo sem ter esse campo na
+        frente: ler o widget direto levantaria AttributeError.
+        """
+        campo = getattr(self, "entry_email_edi", None)
+        if campo is None or not campo.winfo_exists():
+            return ""
+        return str(campo.get() or "").strip()
+
     def _edi_preenchido(self):
         """Barra o disparo de XML sem o endereco do EDI.
 
         E o unico dado que o e-mail precisa e que nao vem da planilha: sem
         ele o transportador recebe o pedido sem saber para onde responder.
         """
-        if str(self.entry_email_edi.get() or "").strip():
+        if self._email_edi():
             return True
         messagebox.showwarning(
             "Falta o e-mail do EDI",
