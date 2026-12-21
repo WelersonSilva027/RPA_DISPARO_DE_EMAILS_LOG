@@ -216,7 +216,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "37.2"
+VERSAO_APP = "37.3"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -346,8 +346,14 @@ VALOR_PARAM = {rotulo: valor for valor, rotulo in MODALIDADES_PARAM}
 # viagem. Vieram da "Lista de Ocorrencias SSW" da propria operacao e foram
 # conferidos contra os arquivos OCOREN de exemplo: la, o codigo 00 e o que a
 # transportadora manda quando autoriza o CT-e, e o 01 quando entrega.
+# Os codigos vao SEMPRE com dois digitos. No registro 342 do OCOREN o campo
+# de ocorrencia ocupa duas posicoes fixas (colunas 29 e 30), e o nosso TMS so
+# reconhece a ocorrencia nesse formato: "01" e entrega realizada, "1 " nao e
+# nada. A planilha de referencia lista os numeros sem o zero ("0", "1", "10"),
+# e foi dali que a tabela deste e-mail saiu errada na primeira versao.
+LARGURA_CODIGO_OCOREN = 2
 OCORRENCIAS_PARAM = (
-    ("0", "Processo de Transporte já Iniciado",
+    ("00", "Processo de Transporte já Iniciado",
      "CT-e autorizado: é o que abre o rastreio da carga no nosso TMS."),
     ("96", "Saída de Unidade",
      "A carga deixou a unidade de origem ou de passagem."),
@@ -357,7 +363,7 @@ OCORRENCIAS_PARAM = (
      "A carga chegou à praça de destino e entra na fila de entrega."),
     ("97", "Saída para Entrega",
      "O veículo saiu para entregar: é o aviso de que a entrega é hoje."),
-    ("1", "Entrega Realizada Normalmente",
+    ("01", "Entrega Realizada Normalmente",
      "Dá baixa na entrega e encerra a contagem de prazo."),
     (OCOREN_COMPROVANTE, OCOREN_COMPROVANTE_DESCRICAO,
      "Anexa o comprovante digital ao CT-e. É o que encerra a cobrança."),
@@ -372,9 +378,9 @@ CODIGOS_DA_MODALIDADE = {
     # movimentacao (96, 48, 97) continuam na tabela, para a parametrizacao ser
     # feita de uma vez so, mas sem negrito - destacar os sete e o mesmo que
     # nao destacar nenhum.
-    PARAM_GERAL: ("0", "98", "1", OCOREN_COMPROVANTE),
+    PARAM_GERAL: ("00", "98", "01", OCOREN_COMPROVANTE),
     PARAM_COMPROVANTE: (OCOREN_COMPROVANTE,),
-    PARAM_BAIXA: ("0", "96", "48", "98", "97", "1"),
+    PARAM_BAIXA: ("00", "96", "48", "98", "97", "01"),
 }
 
 
@@ -4151,8 +4157,30 @@ class AppLogistica(ctk.CTk):
                 # A coluna de explicacao e texto corrido: centralizada, como
                 # as demais celulas da folha de estilo, fica dificil de ler.
                 f'<td style="text-align:left">{html.escape(porque)}</td></tr>')
+        # O aviso vem junto da tabela, e nao num paragrafo solto: quem vai
+        # parametrizar le a tabela e para ali. Vale para as tres modalidades,
+        # porque todas mandam a mesma tabela.
+        aviso = (
+            '<div class="destaque">'
+            "<p><b>Os códigos vão sempre com dois dígitos.</b> No layout "
+            "OCOREN, o campo <i>Código de Ocorrência na Entrega</i> é "
+            f"numérico de <b>{LARGURA_CODIGO_OCOREN} posições</b> e "
+            "obrigatório (registro OEN, campo 5, coluna 29). Escreve-se "
+            "<b>00</b>, <b>01</b>, <b>48</b>, <b>61</b> — nunca <b>0</b> ou "
+            "<b>1</b>.</p>"
+            "<p>Enviada com um dígito só, a ocorrência não é reconhecida pelo "
+            "nosso TMS: a carga segue sem movimentação no nosso sistema, a "
+            "entrega não recebe baixa e a cobrança de atraso continua saindo "
+            "mesmo com a carga já entregue.</p>"
+            "<p>Atenção a um detalhe da planilha de códigos em anexo: ela "
+            "lista os números de referência sem o zero à esquerda (0, 1, 2). "
+            "No arquivo, esses mesmos códigos vão completados para duas "
+            "posições — <b>00</b>, <b>01</b>, <b>02</b>. Os arquivos de "
+            "exemplo anexados já estão nesse formato.</p>"
+            "</div>")
         return ("<table><tr><th>Código</th><th>Ocorrência</th>"
-                "<th>O que ele informa</th></tr>" + "".join(linhas) + "</table>")
+                "<th>O que ele informa</th></tr>" + "".join(linhas)
+                + "</table>" + aviso)
 
     def _bloco_sistema_param(self, transportadora):
         """Como pedir a parametrização, conforme o sistema da transportadora.

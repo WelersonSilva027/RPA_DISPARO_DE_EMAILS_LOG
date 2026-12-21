@@ -2351,14 +2351,48 @@ checar("o comprovante tem caixa de destaque propria",
 # Os sete codigos que a operacao pediu, com o 61 no fim.
 _cods = [c for c, _n, _p in A_OCORRENCIAS]
 checar("os sete codigos estao na ordem da viagem",
-       _cods, ["0", "96", "48", "98", "97", "1", "61"])
+       _cods, ["00", "96", "48", "98", "97", "01", "61"])
 checar("e o comprovante e o ultimo", _cods[-1], "61")
+
+# Dois digitos, sempre. No registro 342 do OCOREN o campo de ocorrencia tem
+# duas posicoes fixas, e o TMS so reconhece a ocorrencia assim: "01" e entrega
+# realizada, "1" nao e nada. A planilha de referencia lista os numeros sem o
+# zero a esquerda, e foi dali que a primeira versao desta tabela saiu errada.
+checar("todo codigo tem exatamente dois digitos",
+       sorted({len(c) for c in _cods}), [_NS_APP["LARGURA_CODIGO_OCOREN"]])
+checar("e todos sao so digitos", [c for c in _cods if not c.isdigit()], [])
+checar("o destaque tambem usa dois digitos",
+       [c for grupo in _NS_APP["CODIGOS_DA_MODALIDADE"].values()
+        for c in grupo if len(c) != 2], [])
+checar("o e-mail avisa que sao dois digitos",
+       "sempre com dois dígitos" in _tab_par
+       and "LARGURA_CODIGO_OCOREN" in _tab_par, True)
+checar("e diz o que acontece com um digito so",
+       "não é reconhecida pelo" in _tab_par, True)
+# A planilha de codigos anexada lista "0", "1", "2" sem o zero a esquerda - e
+# ela vai no mesmo e-mail. Sem essa ressalva, o anexo desmente o corpo e quem
+# recebe segue o anexo.
+checar("e explica a planilha anexa, que lista sem o zero",
+       "sem o zero à esquerda" in _tab_par, True)
+
+# O formato cobrado tem que ser o mesmo que esta nos anexos de exemplo: se o
+# e-mail pedir "01" e o arquivo mostrar "1", quem recebe segue o arquivo.
+import os as _os_cod
+for _arq_ex in ("Exemplo arquivo Ocoren.TXT", "Exemplo arquivo Ocoren.1.TXT"):
+    _cam = _os_cod.path.join("anexos_parametrizacao", _arq_ex)
+    _ocorr = [l[28:30] for l in open(_cam, encoding="latin-1").read().splitlines()
+              if l[:3] == "342"]
+    checar(f"{_arq_ex}: ocorrencia com dois digitos no anexo",
+           sorted({len(c) for c in _ocorr}) if _ocorr else [],
+           [_NS_APP["LARGURA_CODIGO_OCOREN"]])
+    checar(f"{_arq_ex}: e e um codigo que o e-mail explica",
+           [c for c in _ocorr if c not in _cods], [])
 
 # Destacar os sete e o mesmo que nao destacar nenhum: no geral o negrito vai
 # nos quatro marcos que a operacao nomeou.
 _DEST = _NS_APP["CODIGOS_DA_MODALIDADE"]
 checar("o geral destaca os quatro marcos",
-       sorted(_DEST[_NS_APP["PARAM_GERAL"]]), ["0", "1", "61", "98"])
+       sorted(_DEST[_NS_APP["PARAM_GERAL"]]), ["00", "01", "61", "98"])
 checar("o de comprovante destaca so o 61",
        list(_DEST[_NS_APP["PARAM_COMPROVANTE"]]), ["61"])
 checar("e o de baixa nao destaca o 61",

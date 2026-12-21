@@ -998,8 +998,28 @@ seguinte. O que muda é o texto de abertura e o negrito.
 Os sete códigos vieram da *Lista de Ocorrências SSW* da própria operação e
 foram conferidos contra os arquivos OCOREN de exemplo: lá, o registro `342`
 traz `00` quando a transportadora autoriza o CT-e e `01` quando entrega — o
-que confirma que o `0` é mesmo o marco de emissão, e não um código de
+que confirma que o `00` é mesmo o marco de emissão, e não um código de
 abertura genérico.
+
+#### Dois dígitos, sempre — e a planilha anexa atrapalha
+
+O código vai **sempre com dois dígitos**: `00`, `01`, `48`, `61`. Não é
+preferência de formatação, é o layout: no registro OEN do OCOREN o campo
+*Código de Ocorrência na Entrega* é numérico de duas posições e obrigatório
+(campo 5, coluna 29), e o nosso TMS lê a ocorrência nessa largura fixa.
+Enviada como `1`, a entrega não recebe baixa, a carga segue sem movimentação
+e a cobrança de atraso continua saindo com a carga já entregue.
+
+A armadilha está no próprio anexo. A *Lista de Ocorrências SSW* lista os
+números de referência **sem o zero à esquerda** (`0`, `1`, `2`), e foi dali
+que a tabela do e-mail saiu errada na primeira versão — o e-mail pedia `1`
+onde o arquivo exige `01`. Como a planilha continua anexada, corrigir só a
+tabela não bastava: o anexo desmentiria o corpo, e quem recebe segue o anexo.
+Por isso o aviso destacado explica a diferença em vez de ignorá-la.
+
+A largura mora em `LARGURA_CODIGO_OCOREN`, e o teste varre os arquivos de
+exemplo exigindo que todo código tenha exatamente dois dígitos e esteja entre
+os que o e-mail explica.
 
 #### O texto muda conforme o sistema, e são quatro casos
 
