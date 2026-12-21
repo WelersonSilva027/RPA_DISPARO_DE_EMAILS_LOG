@@ -222,7 +222,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "37.4"
+VERSAO_APP = "37.5"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -6601,7 +6601,10 @@ class AppLogistica(ctk.CTk):
         self.btn_gerar_entregas.configure(state="normal")
 
     def _linha_previa_entregas(self, quadro, rel, meta):
-        linha = self._linha_grade(quadro, self.COLUNAS_ENTREGAS, COLOR_CARD)
+        # O respiro e o mesmo pady das celulas abaixo. Quando _linha_grade
+        # ganhou o parametro, esta chamada ficou para tras e a previa parou
+        # de montar - sem previa, o botao de gerar nunca saia de "desativado".
+        linha = self._linha_grade(quadro, self.COLUNAS_ENTREGAS, COLOR_CARD, 7)
         ctk.CTkLabel(linha, text=rel["unidade"], font=FONTE_ROTULO,
                      text_color=COLOR_TEXTO, anchor="w").grid(
             row=0, column=0, sticky="ew", padx=14, pady=7)

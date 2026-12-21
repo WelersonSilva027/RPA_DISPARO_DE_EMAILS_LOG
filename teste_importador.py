@@ -2833,6 +2833,108 @@ checar("salvar o time da operacao nao mexe no financeiro",
        False)
 
 print()
+print("assinaturas: toda chamada bate com o metodo que ela chama")
+
+# A tela de Entregas do Dia ficou 11 dias sem gerar imagem porque
+# _linha_grade ganhou um parametro e uma das tres chamadas ficou para tras.
+# Nada acusou: o erro so aparece quando a tela monta a tabela, com planilha
+# carregada, que e algo que nenhum teste de modulo alcanca. Esta varredura
+# confere a aridade de toda chamada a metodo da propria classe ou do proprio
+# modulo - e o tipo de erro que uma refatoracao espalha sem querer.
+def _assinaturas(corpo, pular_self):
+    """{nome: (minimo, maximo ou None, nomes aceitos)} de cada funcao."""
+    fora = {}
+    for _n in corpo:
+        if not isinstance(_n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        _a = _n.args
+        _dec = {_d.id for _d in _n.decorator_list if isinstance(_d, ast.Name)}
+        _pos = _a.posonlyargs + _a.args
+        if pular_self and "staticmethod" not in _dec:
+            _pos = _pos[1:]
+        fora[_n.name] = (len(_pos) - len(_a.defaults),
+                         None if _a.vararg else len(_pos),
+                         {_k.arg for _k in _a.kwonlyargs} | {_p.arg for _p in _pos})
+    return fora
+
+
+def _chamadas_erradas(raiz, assinaturas, dono):
+    """Chamadas dono.x(...) cuja contagem de argumentos nao fecha."""
+    erradas = []
+    for _n in ast.walk(raiz):
+        if not (isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute)):
+            continue
+        _v = _n.func.value
+        if not (isinstance(_v, ast.Name) and _v.id == dono):
+            continue
+        _assin = assinaturas.get(_n.func.attr)
+        if _assin is None:
+            continue
+        if any(isinstance(_a, ast.Starred) for _a in _n.args):
+            continue
+        if any(_k.arg is None for _k in _n.keywords):
+            continue
+        _min, _max, _nomes = _assin
+        _dados = len(_n.args)
+        _nomeados = {_k.arg for _k in _n.keywords if _k.arg}
+        if _nomeados - _nomes:
+            erradas.append(f"linha {_n.lineno}: {dono}.{_n.func.attr}() recebe "
+                           f"{sorted(_nomeados - _nomes)}, que nao existe")
+        elif _dados + len(_nomeados) < _min:
+            erradas.append(f"linha {_n.lineno}: {dono}.{_n.func.attr}() passa "
+                           f"{_dados + len(_nomeados)}, precisa de {_min}")
+        elif _max is not None and _dados > _max:
+            erradas.append(f"linha {_n.lineno}: {dono}.{_n.func.attr}() passa "
+                           f"{_dados}, aceita {_max}")
+    return erradas
+
+checar("a classe da tela tem metodo demais para conferir a olho",
+       len(_assinaturas(_classe_app.body, True)) > 150, True)
+checar("nenhuma chamada self.x() da tela erra a assinatura",
+       _chamadas_erradas(_classe_app, _assinaturas(_classe_app.body, True), "self"),
+       [])
+
+# Os modulos puros, chamados pelo nome do import dentro deles mesmos.
+for _mod, _apelido in (("cobranca_financeira.py", "cobranca_financeira"),
+                       ("relatorio_entregas.py", "relatorio_entregas"),
+                       ("contabilizacao.py", "contabilizacao"),
+                       ("cadastro_transportadoras.py", "cadastro_transportadoras")):
+    _arvore_mod = ast.parse(open(_mod, encoding="utf-8").read())
+    _assin_mod = _assinaturas(_arvore_mod.body, False)
+    # chamada direta, sem ponto: ler(...), agrupar(...)
+    _erradas = []
+    for _n in ast.walk(_arvore_mod):
+        if not (isinstance(_n, ast.Call) and isinstance(_n.func, ast.Name)):
+            continue
+        _assin = _assin_mod.get(_n.func.id)
+        if _assin is None or any(isinstance(_a, ast.Starred) for _a in _n.args):
+            continue
+        if any(_k.arg is None for _k in _n.keywords):
+            continue
+        _min, _max, _nomes = _assin
+        _nomeados = {_k.arg for _k in _n.keywords if _k.arg}
+        if _nomeados - _nomes:
+            _erradas.append(f"linha {_n.lineno}: {_n.func.id}() recebe "
+                            f"{sorted(_nomeados - _nomes)}, que nao existe")
+        elif len(_n.args) + len(_nomeados) < _min:
+            _erradas.append(f"linha {_n.lineno}: {_n.func.id}() passa "
+                            f"{len(_n.args) + len(_nomeados)}, precisa de {_min}")
+        elif _max is not None and len(_n.args) > _max:
+            _erradas.append(f"linha {_n.lineno}: {_n.func.id}() passa "
+                            f"{len(_n.args)}, aceita {_max}")
+    checar(f"{_mod}: nenhuma chamada interna erra a assinatura", _erradas, [])
+
+# E as chamadas que a tela faz aos modulos, que e onde a assinatura cruza
+# arquivo - rel_entregas.apurar(...), fin.gerar_planilha(...).
+for _apelido, _arquivo in (("fin", "cobranca_financeira.py"),
+                           ("rel_entregas", "relatorio_entregas.py"),
+                           ("contab", "contabilizacao.py")):
+    _assin_mod = _assinaturas(ast.parse(
+        open(_arquivo, encoding="utf-8").read()).body, False)
+    checar(f"a tela chama {_arquivo} com a assinatura certa",
+           _chamadas_erradas(_arv_app, _assin_mod, _apelido), [])
+
+print()
 if _falhas:
     print(f"{len(_falhas)} FALHA(S): " + "; ".join(_falhas))
     sys.exit(1)

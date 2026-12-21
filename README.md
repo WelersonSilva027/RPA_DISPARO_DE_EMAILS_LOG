@@ -881,6 +881,27 @@ gravam `destinatarios` no histórico, e a coluna **Enviado para** da
 Contabilização passa a valer para todos. Registro antigo continua aparecendo
 como `não registrado`, sem fingir que não teve envio.
 
+### A suíte confere assinatura de chamada
+
+A tela de Entregas do Dia passou **onze dias sem gerar imagem** e nada
+acusou. O motivo: `_linha_grade` ganhou o parâmetro `respiro`, duas das três
+chamadas foram atualizadas e a terceira — a que monta a prévia das entregas —
+ficou para trás. O `TypeError` só acontece quando a tabela monta, isto é, com
+planilha carregada, que é exatamente o que nenhum teste de módulo alcança. A
+tela abria normal, o resumo não aparecia, o botão de gerar continuava
+desativado, e o sintoma chegou como "não gera as imagens".
+
+Agora a suíte varre, pelo `ast`, toda chamada `self.x(...)` da classe da
+tela, toda chamada interna dos módulos puros e as chamadas que a tela faz aos
+módulos (`fin.`, `rel_entregas.`, `contab.`), conferindo contagem de
+argumentos e nome de argumento nomeado. É barato — nada é executado — e pega
+a classe inteira de erro que uma refatoração espalha sem querer: argumento a
+menos, argumento a mais, nome que não existe.
+
+O que ela não pega: chamada por `getattr`, `*args` e `**kwargs` explodidos na
+chamada. Esses casos são pulados de propósito, para não inventar falha onde
+não dá para saber.
+
 ### Os testes recortam o fonte pelo `ast`, não por texto
 
 29 blocos liam um método assim: acha `"def nome"`, corta até o `"def"` seguinte.
