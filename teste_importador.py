@@ -2697,6 +2697,142 @@ for _arq in _os_par.listdir("."):
     checar(f"{_arq}: sem nome de parceiro do financeiro", _achados, [])
 
 print()
+print("anexo e copia do financeiro: a relacao que vai junto e quem recebe")
+import datetime as _datetime
+import openpyxl as _openpyxl
+
+# --- a estrutura de contatos do financeiro e separada da da operacao ---
+checar("a chave do time financeiro nao colide com a do e-mail do parceiro",
+       _fin.chave_time_financeiro("SP").startswith(_fin.PREFIXO_EMAIL_FINANCEIRO),
+       False)
+checar("a sigla entra em caixa alta, venha como vier",
+       _fin.chave_time_financeiro("sp"), _fin.chave_time_financeiro(" SP "))
+checar("e existe uma chave so para o financeiro central",
+       bool(_fin.CHAVE_TIME_FINANCEIRO_GERAL
+            and _fin.CHAVE_TIME_FINANCEIRO_GERAL
+            != _fin.PREFIXO_TIME_FINANCEIRO), True)
+
+_copia_fin = ast.unparse(_METODOS_APP["copia_da_cobranca_financeira"])
+# O ponto da mudanca: a cobranca de fatura NAO pode cair no cadastro da
+# operacao. Se um dia alguem "simplificar" reaproveitando config_times, a
+# copia volta a ser a da cobranca de atraso sem ninguem perceber.
+checar("a copia da fatura nao le o cadastro da operacao",
+       "config_times" in _copia_fin, False)
+checar("ela le o financeiro da unidade",
+       "emails_financeiro_filial" in _copia_fin, True)
+checar("e o financeiro central",
+       "emails_financeiro_geral" in _copia_fin, True)
+_envio_fin = ast.unparse(_METODOS_APP["_enviar_financeiro"])
+checar("o envio da fatura usa a copia financeira",
+       "copia_da_cobranca_financeira" in _envio_fin, True)
+checar("e nao a copia da cobranca de atraso",
+       "copia_da_cobranca(" in _envio_fin, False)
+
+# --- o anexo ---
+checar("o envio gera a relacao", "gerar_planilha" in _envio_fin, True)
+checar("e usa a pasta propria", "PASTA_ANEXOS_FIN" in _envio_fin, True)
+# Gerar nao e anexar: a primeira versao desta checagem olhava so a chamada
+# de gerar_planilha, e tirar o Attachments.Add passava calado - o arquivo
+# era escrito em disco e o e-mail saia sem ele.
+checar("e o arquivo gerado e mesmo anexado",
+       "Attachments.Add(anexo)" in _envio_fin, True)
+checar("so quando ha arquivo", "if anexo:" in _envio_fin, True)
+_teste_envio = ast.unparse(_METODOS_APP["acao_enviar_teste"])
+checar("o ensaio do fechamento tambem anexa a relacao",
+       "gerar_planilha" in _teste_envio
+       and "Attachments.Add(anexo)" in _teste_envio, True)
+_disparo_fin = ast.unparse(_METODOS_APP["acao_disparar_financeiro"])
+checar("o disparo limpa as relacoes antigas",
+       "limpar_anexos_financeiro_antigos" in _disparo_fin, True)
+
+_rotulos_anexo = [r for r, _largura in _fin.COLUNAS_ANEXO]
+checar("o anexo leva CT-e, NF, emissao e valor",
+       _rotulos_anexo, ["CT-e", "NF", "Emissão", "Valor (R$)"])
+# A planilha de origem traz o nome do destinatario da carga, que e pessoa
+# fisica. Ele nao tem uso na cobranca da fatura e nao pode sair da FOTUS
+# dentro de um anexo que vai para a transportadora.
+_PROIBIDO_NO_ANEXO = ("DESTINAT", "CLIENTE", "CPF", "RAZAO", "RAZÃO")
+checar("e nada que identifique o destinatario da carga",
+       [r for r in _rotulos_anexo
+        if any(p in r.upper() for p in _PROIBIDO_NO_ANEXO)], [])
+# Nao basta o anexo nao mostrar: o modulo nao pode nem ler a coluna. Toda
+# constante COL_* vira chave de leitura da planilha, entao e ali que um
+# campo de pessoa fisica entraria.
+_COLUNAS_LIDAS = {_n: _v for _n, _v in vars(_fin).items()
+                  if _n.startswith("COL_") and isinstance(_v, str)}
+checar("o modulo le mais de uma coluna da planilha",
+       len(_COLUNAS_LIDAS) > 3, True)
+checar("e nenhuma delas e do destinatario da carga",
+       sorted(_n for _n, _v in _COLUNAS_LIDAS.items()
+              if any(_p in _v.upper() for _p in _PROIBIDO_NO_ANEXO)), [])
+# E o que a leitura guarda por linha tambem nao pode carregar o nome.
+_CAMPOS_DA_LINHA = sorted(
+    _k.value for _no in ast.walk(ast.parse(
+        open("cobranca_financeira.py", encoding="utf-8").read()))
+    if isinstance(_no, ast.FunctionDef) and _no.name == "ler"
+    for _d in ast.walk(_no) if isinstance(_d, ast.Dict)
+    for _k in _d.keys if isinstance(_k, ast.Constant) and isinstance(_k.value, str))
+checar("a leitura guarda so o que a cobranca usa",
+       _CAMPOS_DA_LINHA,
+       ["cancelado", "cnpj", "cte", "emissao", "nf", "situacao",
+        "transportadora", "valor"])
+
+_PASTA_ANEXO_TESTE = _os_par.path.join(_tempfile.mkdtemp(), "relacoes")
+_GRUPO_TESTE = {
+    "transportadora": "TRANSPORTADORA EXEMPLO LTDA",
+    "raiz": "11111111", "cnpj": "11111111000170", "cnpjs": ["11111111000170"],
+    "quantidade": 2, "total": 300.75,
+    "linhas": [
+        {"cte": "1001", "nf": "55", "emissao": _datetime.datetime(2026, 12, 2),
+         "valor": 100.25},
+        {"cte": "1002", "nf": "56", "emissao": _datetime.datetime(2026, 12, 3),
+         "valor": 200.50},
+    ],
+}
+_caminho_anexo, _erro_anexo = _fin.gerar_planilha(
+    _GRUPO_TESTE, {"referencia": "1ª quinz. Dezembro/2026"}, _PASTA_ANEXO_TESTE)
+checar("a relacao e gerada sem erro", _erro_anexo, "")
+checar("e o arquivo existe", _os_par.path.isfile(_caminho_anexo), True)
+checar("o nome do arquivo nao tem acento nem barra",
+       any(c in _os_par.path.basename(_caminho_anexo) for c in "ªçé/\\:"), False)
+
+_ws_anexo = _openpyxl.load_workbook(_caminho_anexo).active
+_valores_anexo = [[c.value for c in linha] for linha in _ws_anexo.iter_rows()]
+_texto_anexo = " ".join(str(v) for linha in _valores_anexo for v in linha
+                        if v is not None)
+checar("o anexo traz os documentos do grupo",
+       "1001" in _texto_anexo and "1002" in _texto_anexo, True)
+# O total precisa ser NUMERO: quem recebe confere somando a coluna, e um
+# "R$ 300,75" escrito como texto nao soma.
+_linha_total = _valores_anexo[-1]
+checar("o total e numero, e nao texto",
+       isinstance(_linha_total[3], (int, float)), True)
+checar("e bate com a soma do grupo", round(_linha_total[3], 2), 300.75)
+checar("a quantidade aparece no total", "2 CT-e" in str(_linha_total[0]), True)
+checar("o valor sai com formato de moeda",
+       _ws_anexo.cell(5, 4).number_format, _fin.FORMATO_MOEDA)
+checar("e a data com formato de data",
+       _ws_anexo.cell(5, 3).number_format, "DD/MM/YYYY")
+
+# Anexo que falha nao pode derrubar a cobranca: o e-mail ainda vale com a
+# relacao no corpo.
+_sem_saida, _erro_sem_saida = _fin.gerar_planilha(
+    _GRUPO_TESTE, {"referencia": "x"}, _os_par.path.join("\x00invalido", "z"))
+checar("pasta impossivel devolve erro em vez de levantar", bool(_erro_sem_saida), True)
+checar("e nao devolve caminho nenhum", _sem_saida, "")
+checar("o envio avisa no log quando o anexo falha",
+       "erro_anexo" in _envio_fin, True)
+
+# --- a tela de contatos edita as duas estruturas ---
+_contatos = ast.unparse(_METODOS_APP["salvar_contato_financeiro"])
+checar("salvar o financeiro grava a unidade",
+       "chave_time_financeiro" in _contatos, True)
+checar("e o central", "CHAVE_TIME_FINANCEIRO_GERAL" in _contatos, True)
+checar("salvar o time da operacao nao mexe no financeiro",
+       "financeiro" in ast.unparse(_METODOS_APP["salvar_contato_time"]).lower(),
+       False)
+
+print()
 if _falhas:
     print(f"{len(_falhas)} FALHA(S): " + "; ".join(_falhas))
     sys.exit(1)

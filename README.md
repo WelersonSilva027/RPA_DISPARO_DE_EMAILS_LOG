@@ -820,6 +820,23 @@ suíte: as checagens de ordem usavam `texto.index`, que **estoura** quando a
 âncora some e interrompe tudo que vem depois. Agora passam por `vem_antes()`,
 que trata âncora ausente como falha, não como acidente.
 
+### Texto de cartão quebra na largura real, não num número
+
+As legendas dos cartões não quebravam linha, e as que quebravam usavam um
+`wraplength=px(900)` copiado de tela em tela. Os dois jeitos cortavam: o
+mesmo cartão mede 600px na coluna da Gestão de Contatos e 1300px numa tela
+inteira, então um número fixo ora sobra, ora estoura a borda — e a frase
+terminava no meio de uma palavra, sem nada indicando que faltava texto.
+
+`quebrar_na_largura(rotulo)` liga a quebra ao `<Configure>` do pai, e só
+reconfigura quando o valor muda: configurar a cada evento realimenta o
+próprio `<Configure>` e a tela entra em laço.
+
+Isso não resolve cartão que fica mais largo que a janela — na Parametrização,
+o seletor das três modalidades estica o cartão para 1497px, e numa janela
+menor que isso o texto some na borda mesmo com a quebra certa. Em tela cheia,
+que é como o time usa, cabe.
+
 ### A cópia da cobrança sai do cadastro, não do campo da tela
 
 Relatado em 18/12/2026: *"não está disparando para novos integrantes e e-mails
@@ -1192,6 +1209,54 @@ aparecerem depois.
 
 Quem não tem e-mail de cobrança é pulado, aparece no log pelo nome e o aviso
 diz quantos ficaram de fora. O disparo nunca cobra às cegas.
+
+#### Quem entra em cópia é outro time, não o da operação
+
+A cobrança de atraso vai com o time da unidade em cópia — quem acompanha
+entrega. A cobrança de fatura não: quem concilia boleto é o financeiro, e são
+outras pessoas, tanto na unidade quanto no time central. Misturar os dois
+enchia a cobrança de fatura de gente da operação e deixava de fora justamente
+quem precisa ver.
+
+Por isso há uma **segunda estrutura de contatos**, editada na Gestão de
+Contatos, no cartão *Time financeiro, em cópia*: um conjunto por filial, mais
+um financeiro central que entra em cópia em todas elas. Ela mora no
+`config_app`, com a chave prefixada por filial (`financeiro_time:`), e
+sincroniza como o resto do cadastro.
+
+O cadastro é lido **na hora do envio**, não quando a tela montou — integrante
+cadastrado no meio do fechamento entra na cobrança seguinte sem precisar
+reabrir nada. O campo da tela soma a quem já está cadastrado, para incluir
+alguém pontualmente, e a linha abaixo dele diz quantos contatos já vêm do
+cadastro (a contagem, não os endereços: a lista inteira empurrava a tabela
+para baixo). Sem nenhum contato financeiro cadastrado, a tela avisa que a
+cobrança sairia sem cópia interna.
+
+#### A relação de CT-e vai anexada, sempre
+
+O corpo do e-mail resume quando a lista passa do limite, mas quem recebe
+precisa da relação inteira para conciliar e emitir a fatura — e e-mail não se
+filtra nem se soma. Então toda cobrança leva um **`.xlsx` com os documentos
+daquele transportador**: CT-e, NF, emissão e valor, com o total ao pé.
+
+O total vai como **número**, não como texto: quem confere soma a coluna, e um
+`R$ 1.234,56` escrito à mão não soma. O nome do arquivo leva transportadora e
+período, porque o anexo é arquivado no e-mail — dois fechamentos seguidos
+chegando como `relacao.xlsx` não dizem qual é qual.
+
+**O que o anexo não leva:** o relatório do ERP traz o nome do destinatário da
+carga, muitas vezes pessoa física. Esse dado não tem uso na cobrança da
+fatura e não sai da FOTUS num anexo. O teste varre as colunas lidas e os
+campos guardados por linha, e acusa se algum campo de destinatário aparecer.
+
+As relações ficam em `relacoes_financeiro/`, dentro da pasta de dados, e não
+numa pasta temporária: o Outlook lê o arquivo **depois** do `Send()`, e uma
+pasta apagada no fim da função deixava o anexo vazio. O disparo seguinte
+limpa o que passou de 30 dias. A pasta está no `.gitignore` — cada arquivo
+traz razão social, CNPJ e valores de frete de um parceiro.
+
+Anexo que falha não derruba a cobrança: o e-mail sai com a relação no corpo e
+o log diz o que houve.
 
 #### As datas são as da tela, e não as que o app calcularia
 

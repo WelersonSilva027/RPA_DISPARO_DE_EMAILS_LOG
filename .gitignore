@@ -68,3 +68,8 @@ E-mails Transportadores por Unidade.xlsx
 # Previa da tela de Teste de E-mails. Rodando pelo codigo, DIR_DADOS e a
 # propria pasta do projeto, entao o arquivo cai aqui.
 previa_email_teste.html
+
+# As relacoes de CT-e que vao anexadas na cobranca de fatura. Rodando pelo
+# fonte, DIR_DADOS e a propria pasta do projeto, entao elas caem aqui - e
+# cada uma traz razao social, CNPJ e valores de frete de um parceiro.
+relacoes_financeiro/

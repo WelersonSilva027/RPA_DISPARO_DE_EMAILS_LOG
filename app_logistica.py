@@ -195,6 +195,12 @@ PASTA_BACKUP = os.path.join(DIR_DADOS, "backups_locais")
 ARQUIVO_UNIDADES = os.path.join(DIR_DADOS, "db_unidades.json")
 PASTA_RELATORIOS = os.path.join(DIR_DADOS, "relatorios_entregas")
 PASTA_RELATORIOS_ENVIOS = os.path.join(DIR_DADOS, "relatorios_envios")
+# As relacoes que vao anexadas na cobranca de fatura. Ficam em disco,
+# e nao numa pasta temporaria: o Outlook le o arquivo depois do Send(),
+# e uma pasta apagada no fim da funcao deixava o anexo vazio. O que
+# passa de DIAS_ANEXO_FIN e limpo no proximo disparo.
+PASTA_ANEXOS_FIN = os.path.join(DIR_DADOS, "relacoes_financeiro")
+DIAS_ANEXO_FIN = 30
 MAX_BACKUPS = 10
 
 # Cidade que aparece no cabecalho do relatorio diario. So as tres ja usadas
@@ -216,7 +222,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "37.3"
+VERSAO_APP = "37.4"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -1808,6 +1814,23 @@ class AppLogistica(ctk.CTk):
             self.log(f"❌ Erro: {e}")
 
     # --- TELA 1: PAINEL ---
+    def quebrar_na_largura(self, rotulo, margem=8):
+        """Faz o texto quebrar na largura real do pai, e não num valor fixo.
+
+        Um wraplength fixo não serve: o mesmo cartão mede 600px na coluna da
+        Gestão de Contatos e 1300px numa tela inteira, e o px(900) que estava
+        espalhado pelas telas estourava a borda nas janelas menores - a frase
+        terminava no meio de uma palavra.
+        """
+        def ajustar(evento, _lbl=rotulo):
+            largura = max(evento.width - margem, 200)
+            # Só reconfigura quando muda: configurar a cada <Configure>
+            # realimenta o próprio evento e a tela entra em laço.
+            if _lbl.cget("wraplength") != largura:
+                _lbl.configure(wraplength=largura)
+        rotulo.master.bind("<Configure>", ajustar, add="+")
+        return rotulo
+
     def cartao(self, master, numero, titulo, descricao=None):
         """Cartao branco com borda, numerado. Devolve o corpo para preencher.
 
@@ -1834,8 +1857,16 @@ class AppLogistica(ctk.CTk):
         ctk.CTkLabel(rotulos, text=titulo, font=FONTE_SECAO,
                      text_color=COLOR_TEXTO, anchor="w").pack(fill="x")
         if descricao:
-            ctk.CTkLabel(rotulos, text=descricao, font=FONTE_APOIO,
-                         text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(fill="x")
+            # Sem wraplength o CTkLabel nao quebra linha: a descricao sumia na
+            # borda do cartao e a frase terminava no meio de uma palavra. Um
+            # limite fixo nao serve - o mesmo cartao mede 600px na coluna da
+            # Gestao de Contatos e 1300px numa tela inteira -, entao a quebra
+            # acompanha a largura real.
+            legenda = ctk.CTkLabel(rotulos, text=descricao, font=FONTE_APOIO,
+                                   text_color=COLOR_TEXTO_SUAVE, anchor="w",
+                                   justify="left")
+            legenda.pack(fill="x")
+            self.quebrar_na_largura(legenda)
 
         corpo = ctk.CTkFrame(cartao, fg_color="transparent")
         corpo.pack(fill="x", padx=20, pady=(10, 14))
@@ -2460,8 +2491,46 @@ class AppLogistica(ctk.CTk):
                       fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
                       command=self.salvar_contato_time).pack(fill="x")
 
+        # Segundo cartao, e nao mais um campo no primeiro: quem edita a copia
+        # da cobranca de atraso nao e quem edita a da fatura, e os dois
+        # conjuntos nao se misturam em nenhum disparo.
+        c_fin = self.cartao(
+            f_edit, None, "Time financeiro, em c\u00f3pia",
+            "Cobran\u00e7a de fatura e boleto. N\u00e3o \u00e9 o time de cima, "
+            "que acompanha atraso.")
+        ctk.CTkLabel(c_fin, text="Filial", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(fill="x")
+        self.opt_filial_fin = ctk.CTkOptionMenu(
+            c_fin, values=list(self.config_times.keys()),
+            command=self.carregar_emails_financeiro, height=34,
+            font=FONTE_CORPO, fg_color="#44546F", button_color="#374661")
+        self.opt_filial_fin.pack(fill="x", pady=(4, 10))
+
+        ctk.CTkLabel(
+            c_fin, text="Financeiro da unidade, separados por ponto e v\u00edrgula",
+            font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
+            anchor="w").pack(fill="x")
+        self.txt_email_fin = ctk.CTkTextbox(
+            c_fin, height=80, font=FONTE_CORPO, fg_color=COLOR_SUPERFICIE,
+            text_color=COLOR_TEXTO, border_width=1, border_color=COLOR_BORDA)
+        self.txt_email_fin.pack(fill="x", pady=(4, 12))
+
+        ctk.CTkLabel(
+            c_fin, text="Financeiro central \u2014 entra em c\u00f3pia em todas as filiais",
+            font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
+            anchor="w").pack(fill="x")
+        self.txt_email_fin_geral = ctk.CTkTextbox(
+            c_fin, height=80, font=FONTE_CORPO, fg_color=COLOR_SUPERFICIE,
+            text_color=COLOR_TEXTO, border_width=1, border_color=COLOR_BORDA)
+        self.txt_email_fin_geral.pack(fill="x", pady=(4, 12))
+        ctk.CTkButton(c_fin, text="Salvar time financeiro", font=FONTE_CORPO,
+                      height=38, fg_color=COLOR_SIDEBAR,
+                      hover_color=COLOR_BTN_HOVER,
+                      command=self.salvar_contato_financeiro).pack(fill="x")
+
         self.render_lista_lateral()
         self.carregar_emails_time(self.opt_filial_edit.get())
+        self.carregar_emails_financeiro(self.opt_filial_fin.get())
 
     def filtrar_lista_transp(self, _evento=None):
         self.render_lista_lateral(self.var_busca_transp.get().lower())
@@ -2997,6 +3066,36 @@ class AppLogistica(ctk.CTk):
         e = self.config_times.get(filial, "")
         if e: 
             self.txt_email_time.insert("0.0", e.replace(",", ";").replace(";", ";\n"))
+
+    def carregar_emails_financeiro(self, filial):
+        """Traz para a tela o financeiro da unidade e o financeiro central."""
+        def preencher(caixa, texto):
+            caixa.delete("0.0", "end")
+            if texto:
+                caixa.insert("0.0", texto.replace(",", ";").replace(";", ";\n"))
+        preencher(self.txt_email_fin,
+                  self.config_app.get(fin.chave_time_financeiro(filial), ""))
+        preencher(self.txt_email_fin_geral,
+                  self.config_app.get(fin.CHAVE_TIME_FINANCEIRO_GERAL, ""))
+
+    def salvar_contato_financeiro(self):
+        """Grava os dois campos do cartão financeiro de uma vez."""
+        def lido(caixa):
+            return caixa.get("0.0", "end").replace("\n", "").strip()
+        filial = self.opt_filial_fin.get()
+        mudou = self._guardar_time_financeiro(
+            fin.chave_time_financeiro(filial), lido(self.txt_email_fin))
+        mudou |= self._guardar_time_financeiro(
+            fin.CHAVE_TIME_FINANCEIRO_GERAL, lido(self.txt_email_fin_geral))
+        if not mudou:
+            messagebox.showinfo("Nada a salvar",
+                                "Os contatos já estavam como você deixou.")
+            return
+        if self.supabase.is_configured():
+            self._atualizar_status_supabase()
+        messagebox.showinfo(
+            "Sucesso",
+            f"Time financeiro de {filial} e financeiro central salvos.")
 
     def salvar_contato_time(self):
         f = self.opt_filial_edit.get()
@@ -4392,8 +4491,9 @@ class AppLogistica(ctk.CTk):
             anchor="w", fill="x")
         self.lbl_modalidade = ctk.CTkLabel(
             c1, text="", font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
-            anchor="w", justify="left", wraplength=self.px(900))
+            anchor="w", justify="left")
         self.lbl_modalidade.pack(fill="x", pady=(10, 0))
+        self.quebrar_na_largura(self.lbl_modalidade)
 
         # --- 2. copia ---
         c2 = self.cartao(passos, 2, "Conferir quem recebe a cópia",
@@ -4701,6 +4801,46 @@ class AppLogistica(ctk.CTk):
             self.TITULO_FINANCEIRO.get(tipo, self.TITULO_FINANCEIRO[FECHAMENTO_QUINZENAL]),
             paragrafos, corpo, self.filial_atual, AREA_FINANCEIRO)
 
+    # --- contatos do time financeiro, em copia ---
+    #
+    # Sao outra estrutura, e nao um apelido da de sempre: quem acompanha
+    # atraso de entrega na unidade nao e quem concilia fatura. Misturar as
+    # duas enchia a cobranca de fatura de gente da operacao e deixava o
+    # financeiro de fora justamente do e-mail que ele precisa ver.
+    def emails_financeiro_filial(self, sigla):
+        """Financeiro da unidade, em cópia nas cobranças de fatura."""
+        return self.tratar_emails(self.config_app.get(
+            fin.chave_time_financeiro(sigla), ""))
+
+    def emails_financeiro_geral(self):
+        """Financeiro central, em cópia em toda cobrança de fatura."""
+        return self.tratar_emails(
+            self.config_app.get(fin.CHAVE_TIME_FINANCEIRO_GERAL, ""))
+
+    def copia_da_cobranca_financeira(self, sigla=None):
+        """Quem entra em cópia numa cobrança de fatura.
+
+        Mesma regra da cobrança de atraso: o cadastro manda, e é lido na hora
+        do envio, não quando a tela montou. O campo da tela soma a quem já
+        está cadastrado, para incluir alguém pontualmente.
+        """
+        partes = [self.emails_financeiro_filial(sigla or self.sigla_filial()),
+                  self.emails_financeiro_geral()]
+        campo = getattr(self, "entry_cc_fin", None)
+        if campo is not None and campo.winfo_exists():
+            partes.append(campo.get())
+        return self.unir_emails(*partes)
+
+    def _guardar_time_financeiro(self, chave, emails):
+        """Grava um contato financeiro, local e no banco. True se mudou."""
+        valor = self.tratar_emails(emails)
+        if self.config_app.get(chave, "") == valor:
+            return False
+        self.config_app[chave] = valor
+        self.salvar_json(ARQUIVO_CONFIG_APP, self.config_app)
+        self.supabase.salvar_config_app(chave, valor)
+        return True
+
     # --- cadastro de contato financeiro ---
     def email_financeiro(self, grupo):
         """E-mail de cobrança guardado para a raiz do CNPJ do parceiro."""
@@ -4800,6 +4940,7 @@ class AppLogistica(ctk.CTk):
             self.log("Disparo do fechamento cancelado.")
             return
 
+        self.limpar_anexos_financeiro_antigos()
         enviados, falhas = 0, 0
         for grupo in com_contato:
             if grupo["transportadora"] not in escolhidas:
@@ -4817,12 +4958,61 @@ class AppLogistica(ctk.CTk):
             f"{len(sem_contato)} parceiro(s) sem e-mail de cobrança.")
         self.render_financeiro()
 
+    def _mostrar_copia_financeira(self):
+        """Diz na tela quantos contatos do cadastro já entram em cópia.
+
+        Mostra a contagem, não os endereços: a lista inteira numa linha só
+        empurrava a tabela para baixo, e quem quer conferir nome a nome abre
+        a Gestão de Contatos, que é onde se edita.
+        """
+        campo = getattr(self, "lbl_copia_fin", None)
+        if campo is None or not campo.winfo_exists():
+            return
+        unidade = self.emails_financeiro_filial(self.sigla_filial())
+        geral = self.emails_financeiro_geral()
+        def quantos(texto):
+            return len([e for e in str(texto or "").split(";") if e.strip()])
+        n_unidade, n_geral = quantos(unidade), quantos(geral)
+        if not n_unidade and not n_geral:
+            campo.configure(
+                text="⚠️ Nenhum contato financeiro cadastrado: a cobrança sai "
+                     "sem cópia interna. Cadastre em Gestão de Contatos → "
+                     "Time financeiro.")
+            return
+        campo.configure(
+            text=f"Já entram em cópia, do cadastro: {n_unidade} do financeiro "
+                 f"da unidade e {n_geral} do financeiro central. "
+                 f"Para mudar, use a Gestão de Contatos.")
+
+    def limpar_anexos_financeiro_antigos(self):
+        """Apaga as relações de fechamentos passados.
+
+        Elas ficam em disco porque o Outlook lê o arquivo depois do envio,
+        mas não servem para nada depois que o fechamento virou: sem esta
+        limpeza a pasta junta uma planilha por transportadora por quinzena.
+        """
+        if not os.path.isdir(PASTA_ANEXOS_FIN):
+            return
+        limite = time.time() - DIAS_ANEXO_FIN * 86400
+        for nome in os.listdir(PASTA_ANEXOS_FIN):
+            caminho = os.path.join(PASTA_ANEXOS_FIN, nome)
+            try:
+                if os.path.isfile(caminho) and os.path.getmtime(caminho) < limite:
+                    os.remove(caminho)
+            except OSError:
+                pass
+
     def _enviar_financeiro(self, grupo, dados):
         email_to = self.email_financeiro(grupo)
         if not email_to:
             return False
-        email_cc = self.unir_emails(
-            self.entry_cc_fin.get() if hasattr(self, "entry_cc_fin") else "")
+        email_cc = self.copia_da_cobranca_financeira()
+        # A relação vai sempre, resumindo o corpo ou não: é dela que sai a
+        # conciliação do outro lado, e e-mail não se filtra nem se soma.
+        anexo, erro_anexo = fin.gerar_planilha(grupo, dados, PASTA_ANEXOS_FIN)
+        if erro_anexo:
+            self.log(f"⚠️ {grupo['transportadora']}: {erro_anexo} "
+                     f"O e-mail saiu com a relação apenas no corpo.")
         try:
             outlook = win32.Dispatch('Outlook.Application')
             mail = outlook.CreateItem(0)
@@ -4832,12 +5022,16 @@ class AppLogistica(ctk.CTk):
                 dados["tipo"], self.ASSUNTO_FINANCEIRO[FECHAMENTO_QUINZENAL])
             mail.HTMLBody = self.gerar_html_financeiro(grupo, dados)
             self.anexar_logo(mail)
+            if anexo:
+                mail.Attachments.Add(anexo)
             mail.Send()
         except Exception as e:
             self.log(f"❌ {grupo['transportadora']}: {e}")
             return False
         self.log(f"📨 {grupo['transportadora']}: {grupo['quantidade']} CT-e "
-                 f"({fin.texto_valor(grupo['total'])}) → {email_to}")
+                 f"({fin.texto_valor(grupo['total'])}) → {email_to}"
+                 + (f" | relação em anexo: {os.path.basename(anexo)}"
+                    if anexo else ""))
         self.registrar_historico(
             grupo["transportadora"], grupo["quantidade"],
             filial=self.filial_atual, tipo=contab.TIPO_FINANCEIRO,
@@ -4870,9 +5064,9 @@ class AppLogistica(ctk.CTk):
         # caracteres e era cortado na borda do cartao.
         self.lbl_resumo_fin = ctk.CTkLabel(
             c1, text="Nenhuma planilha carregada.", font=FONTE_CORPO,
-            text_color=COLOR_TEXTO_SUAVE, anchor="w", justify="left",
-            wraplength=self.px(900))
+            text_color=COLOR_TEXTO_SUAVE, anchor="w", justify="left")
         self.lbl_resumo_fin.pack(fill="x", pady=(10, 0))
+        self.quebrar_na_largura(self.lbl_resumo_fin)
         self.var_cancelados_fin = ctk.BooleanVar(value=False)
         self.chk_cancelados_fin = ctk.CTkCheckBox(
             c1, text="Incluir também os CT-e cancelados",
@@ -4917,8 +5111,9 @@ class AppLogistica(ctk.CTk):
         self.entry_venc_fin.grid(row=1, column=3, sticky="ew", padx=(12, 0))
         self.lbl_previa_fin = ctk.CTkLabel(
             c2, text="", font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
-            anchor="w", justify="left", wraplength=self.px(900))
+            anchor="w", justify="left")
         self.lbl_previa_fin.pack(fill="x", pady=(10, 0))
+        self.quebrar_na_largura(self.lbl_previa_fin)
         for campo in (self.entry_ref_fin, self.entry_prazo_fin,
                       self.entry_hora_fin, self.entry_venc_fin):
             campo.bind("<KeyRelease>", lambda _e: self.atualizar_previa_fin())
@@ -4951,13 +5146,22 @@ class AppLogistica(ctk.CTk):
                          "vem preenchido nas próximas quinzenas.")
         linha4 = ctk.CTkFrame(c4, fg_color="transparent")
         linha4.pack(fill="x", pady=(0, 10))
-        ctk.CTkLabel(linha4, text="E-mails em cópia (time do financeiro)",
+        ctk.CTkLabel(linha4, text="Mais alguém em cópia, só neste disparo",
                      font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
                      anchor="w").pack(anchor="w", pady=(0, 4))
         self.entry_cc_fin = ctk.CTkEntry(
             linha4, height=34, font=FONTE_CORPO, border_color=COLOR_BORDA,
-            placeholder_text="financeiro@fotus.com.br; outro@fotus.com.br")
+            placeholder_text="fulano@fotus.com.br; outro@fotus.com.br")
         self.entry_cc_fin.pack(fill="x")
+        # Sem esta linha, o campo vazio dava a entender que a cobranca sairia
+        # sem copia nenhuma - e quem tentasse "consertar" digitando aqui
+        # estaria duplicando quem ja vem do cadastro.
+        self.lbl_copia_fin = ctk.CTkLabel(
+            linha4, text="", font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+            anchor="w", justify="left")
+        self.lbl_copia_fin.pack(fill="x", pady=(6, 0))
+        self.quebrar_na_largura(self.lbl_copia_fin)
+        self._mostrar_copia_financeira()
         self.quadro_tabela_fin = ctk.CTkFrame(c4, fg_color="transparent")
         self.quadro_tabela_fin.pack(fill="x")
 
@@ -5290,6 +5494,16 @@ class AppLogistica(ctk.CTk):
                 achados, _faltando = self._anexos_parametrizacao()
                 for caminho in achados:
                     mail.Attachments.Add(caminho)
+            # No fechamento o anexo e parte do que se esta testando: sem ele
+            # o ensaio nao mostra o e-mail que o transportador recebe.
+            if modelo.startswith("fin_"):
+                anexo, erro = fin.gerar_planilha(
+                    self._dados_teste(modelo), self._fechamento_de_teste(modelo),
+                    PASTA_ANEXOS_FIN)
+                if anexo:
+                    mail.Attachments.Add(anexo)
+                elif erro:
+                    self.log(f"⚠️ Teste: {erro}")
             mail.Send()
         except Exception as e:
             self.log(f"❌ Teste não enviado: {e}")
@@ -5320,8 +5534,9 @@ class AppLogistica(ctk.CTk):
             command=lambda _v=None: self._descrever_teste()).pack(anchor="w")
         self.lbl_teste_modelo = ctk.CTkLabel(
             c1, text="", font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
-            anchor="w", justify="left", wraplength=self.px(900))
+            anchor="w", justify="left")
         self.lbl_teste_modelo.pack(fill="x", pady=(10, 0))
+        self.quebrar_na_largura(self.lbl_teste_modelo)
 
         c2 = self.cartao(passos, 2, "Fingir qual sistema a transportadora usa",
                          "Muda o trecho de parametrização do e-mail. Serve "

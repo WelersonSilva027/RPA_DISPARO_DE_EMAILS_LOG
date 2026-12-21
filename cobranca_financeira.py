@@ -15,10 +15,15 @@ outra como "... TRANSPORTES E LOGISTICA". O CNPJ e o unico identificador
 estavel do arquivo.
 """
 import calendar
+import os
 import re
+import unicodedata
 from datetime import date, timedelta
 
+import openpyxl
 import pandas as pd
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 
 # A planilha tem duas linhas antes dos titulos: o nome do relatorio e a linha
 # de emissao/usuario. Os titulos estao na terceira (indice 2).
@@ -41,6 +46,12 @@ SEM_CNPJ = "sem-cnpj"
 SEM_DOCUMENTO = "—"
 
 PREFIXO_EMAIL_FINANCEIRO = "financeiro_email:"
+# Quem da FOTUS entra em copia na cobranca de fatura. Nao sao as mesmas
+# pessoas da cobranca de atraso: la quem acompanha e a operacao da unidade,
+# aqui quem concilia e o financeiro - da unidade e o central. As duas
+# estruturas convivem; esta mora no config_app, com prefixo por sigla.
+PREFIXO_TIME_FINANCEIRO = "financeiro_time:"
+CHAVE_TIME_FINANCEIRO_GERAL = "financeiro_time_geral"
 
 # --- datas do fechamento ----------------------------------------------------
 # Regra de negocio, nao de tela: ficam aqui para poderem ser percorridas no
@@ -118,6 +129,11 @@ def chave_email_financeiro(cnpj):
     vale para todas as filiais dela, hoje e nas que aparecerem depois.
     """
     return PREFIXO_EMAIL_FINANCEIRO + raiz_cnpj(cnpj)
+
+
+def chave_time_financeiro(sigla):
+    """Chave do time financeiro de uma unidade dentro do config_app."""
+    return PREFIXO_TIME_FINANCEIRO + str(sigla or "").strip().upper()
 
 
 def so_digitos(valor):
@@ -271,3 +287,124 @@ def resumo(grupos):
         "documentos": sum(g["quantidade"] for g in grupos),
         "total": sum(g["total"] for g in grupos),
     }
+
+
+# --- ANEXO: a relacao de CT-e que vai junto do e-mail --------------------
+#
+# O corpo do e-mail resume quando a lista passa do limite, mas o financeiro
+# do transportador precisa da relacao inteira para conciliar e emitir a
+# fatura. Dai o anexo: vai sempre, resumindo o corpo ou nao.
+#
+# O que NAO entra aqui: o relatorio do ERP traz o nome do destinatario da
+# carga, que muitas vezes e pessoa fisica. Esse dado nao tem uso nenhum na
+# cobranca da fatura e nao pode sair da FOTUS num anexo. A planilha leva so
+# o que identifica o documento: CT-e, NF, emissao e valor.
+COLUNAS_ANEXO = (("CT-e", 16), ("NF", 18), ("Emissão", 14), ("Valor (R$)", 16))
+ABA_ANEXO = "CT-e sem fatura"
+PREFIXO_ARQUIVO_ANEXO = "Relacao_CTe_sem_fatura"
+FORMATO_MOEDA = '#,##0.00'
+
+_COR_CABECALHO = "1F3864"
+_COR_TOTAL = "D9E2F3"
+
+
+def _sem_acento(texto):
+    """Nome de arquivo sem acento e sem caractere que o Windows recuse."""
+    cru = unicodedata.normalize("NFKD", str(texto or ""))
+    cru = "".join(c for c in cru if not unicodedata.combining(c))
+    cru = re.sub(r"[^A-Za-z0-9]+", "_", cru)
+    return cru.strip("_")
+
+
+def nome_do_anexo(transportadora, referencia):
+    """Nome do arquivo que o transportador recebe.
+
+    Leva o nome dele e o periodo porque o anexo e arquivado no e-mail: sem
+    isso, dois fechamentos seguidos chegam como "relacao.xlsx" e quem recebe
+    nao sabe qual e qual.
+    """
+    partes = [PREFIXO_ARQUIVO_ANEXO, _sem_acento(transportadora)[:60],
+              _sem_acento(referencia)[:40]]
+    return "_".join(p for p in partes if p) + ".xlsx"
+
+
+def gerar_planilha(grupo, dados, pasta):
+    """Escreve a relacao de CT-e do grupo e devolve o caminho do arquivo.
+
+    Devolve (caminho, erro); nunca levanta. Um anexo que falha nao pode
+    derrubar a cobranca inteira: o e-mail ainda vale sem ele, e quem dispara
+    ve o aviso no log.
+    """
+    referencia = str((dados or {}).get("referencia") or "")
+    try:
+        os.makedirs(pasta, exist_ok=True)
+        caminho = os.path.join(
+            pasta, nome_do_anexo(grupo.get("transportadora"), referencia))
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = ABA_ANEXO
+
+        borda = Border(*(Side(style="thin", color="BFBFBF"),) * 4)
+        titulo = f"{grupo.get('transportadora', '')} — CT-e sem fatura lançada"
+        ws.cell(1, 1, titulo).font = Font(bold=True, size=13)
+        ws.merge_cells(start_row=1, start_column=1,
+                       end_row=1, end_column=len(COLUNAS_ANEXO))
+        cnpjs = grupo.get("cnpjs") or ([grupo["cnpj"]] if grupo.get("cnpj") else [])
+        subtitulo = "Fechamento: " + (referencia or "não informado")
+        if cnpjs:
+            subtitulo += "   |   CNPJ: " + ", ".join(formatar_cnpj(c) for c in cnpjs)
+        ws.cell(2, 1, subtitulo).font = Font(size=10, color="595959")
+        ws.merge_cells(start_row=2, start_column=1,
+                       end_row=2, end_column=len(COLUNAS_ANEXO))
+
+        linha_titulos = 4
+        for i, (rotulo, largura) in enumerate(COLUNAS_ANEXO, start=1):
+            c = ws.cell(linha_titulos, i, rotulo)
+            c.font = Font(bold=True, color="FFFFFF")
+            c.fill = PatternFill("solid", fgColor=_COR_CABECALHO)
+            c.alignment = Alignment(horizontal="center", vertical="center")
+            c.border = borda
+            ws.column_dimensions[get_column_letter(i)].width = largura
+
+        linha = linha_titulos
+        for item in grupo.get("linhas", []):
+            linha += 1
+            emissao = item.get("emissao")
+            valores = (item.get("cte") or SEM_DOCUMENTO,
+                       item.get("nf") or SEM_DOCUMENTO,
+                       emissao.date() if emissao else SEM_DOCUMENTO,
+                       float(item.get("valor") or 0.0))
+            for i, valor in enumerate(valores, start=1):
+                c = ws.cell(linha, i, valor)
+                c.border = borda
+                if i == 3 and emissao:
+                    c.number_format = "DD/MM/YYYY"
+                    c.alignment = Alignment(horizontal="center")
+                elif i == 4:
+                    c.number_format = FORMATO_MOEDA
+                else:
+                    c.alignment = Alignment(horizontal="center")
+
+        # O total fecha a planilha como numero, nao como texto: o financeiro
+        # do transportador confere somando a coluna, e um "R$ 1.234,56"
+        # escrito a mao nao soma.
+        linha += 1
+        rotulo = ws.cell(linha, 1, f"TOTAL — {len(grupo.get('linhas', []))} CT-e")
+        rotulo.font = Font(bold=True)
+        rotulo.fill = PatternFill("solid", fgColor=_COR_TOTAL)
+        ws.merge_cells(start_row=linha, start_column=1,
+                       end_row=linha, end_column=3)
+        total = ws.cell(linha, 4, float(grupo.get("total") or 0.0))
+        total.font = Font(bold=True)
+        total.fill = PatternFill("solid", fgColor=_COR_TOTAL)
+        total.number_format = FORMATO_MOEDA
+        for i in range(1, len(COLUNAS_ANEXO) + 1):
+            ws.cell(linha, i).border = borda
+
+        ws.freeze_panes = ws.cell(linha_titulos + 1, 1)
+        ws.auto_filter.ref = (f"A{linha_titulos}:"
+                              f"{get_column_letter(len(COLUNAS_ANEXO))}{linha - 1}")
+        wb.save(caminho)
+        return caminho, ""
+    except Exception as e:  # pasta sem permissao, arquivo aberto no Excel
+        return "", f"não consegui gerar a relação em anexo: {e}"
