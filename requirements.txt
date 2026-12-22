@@ -9,6 +9,10 @@ numpy==2.5.0
 python-calamine==0.8.2
 lxml==6.1.1
 
+# --- Documento de orientacoes de faturamento (PDF por filial) ---
+# Puro Python, sem binario: o PyInstaller empacota sem receita extra.
+fpdf2==2.9.0
+
 # --- Interface grafica (app_logistica.py) ---
 customtkinter==6.0.0
 pillow==12.3.0

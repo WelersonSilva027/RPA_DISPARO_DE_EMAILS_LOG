@@ -23,6 +23,7 @@ import cadastro_transportadoras as cad_transp
 import comprovantes as comp
 import carga_unidades as carga
 import cobranca_financeira as fin
+import orientacoes_faturamento as orient
 import relatorio_entregas as rel_entregas
 import contabilizacao as contab
 import atualizador
@@ -223,7 +224,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "37.6"
+VERSAO_APP = "37.7"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -2598,8 +2599,11 @@ class AppLogistica(ctk.CTk):
         f_edit = ctk.CTkScrollableFrame(self.main_frame, fg_color="transparent")
         f_edit.grid(row=0, column=1, sticky="nsew")
 
-        c_tr = self.cartao(f_edit, None, "Contato da transportadora",
-                           "Para onde vai a cobran\u00e7a de cada transportador.")
+        c_tr = self.cartao(
+            f_edit, None, "1. Contato da transportadora",
+            "ELES. Recebe a cobran\u00e7a de atraso, o preventivo, o XML e o "
+            "comprovante. O financeiro do parceiro \u00e9 outro, e fica na tela "
+            "de Cobran\u00e7as Financeiras.")
         self.lbl_sel_transp = ctk.CTkLabel(
             c_tr, text="Selecione na lista ao lado...", font=FONTE_SECAO,
             text_color=COLOR_TEXTO_SUAVE, anchor="w", wraplength=480)
@@ -2655,8 +2659,10 @@ class AppLogistica(ctk.CTk):
                       fg_color=COLOR_SIDEBAR, hover_color=COLOR_BTN_HOVER,
                       command=self.salvar_contato_transp).pack(fill="x")
 
-        c_tm = self.cartao(f_edit, None, "Time da filial, em c\u00f3pia",
-                           "Quem da FOTUS entra em c\u00f3pia nos disparos daquela filial.")
+        c_tm = self.cartao(
+            f_edit, None, "2. Time da filial, em c\u00f3pia",
+            "N\u00d3S. Entra em c\u00f3pia na cobran\u00e7a de atraso, no preventivo, "
+            "no XML e no comprovante \u2014 n\u00e3o na de fatura.")
         ctk.CTkLabel(c_tm, text="Filial", font=FONTE_ROTULO,
                      text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(fill="x")
         self.opt_filial_edit = ctk.CTkOptionMenu(
@@ -2680,9 +2686,9 @@ class AppLogistica(ctk.CTk):
         # da cobranca de atraso nao e quem edita a da fatura, e os dois
         # conjuntos nao se misturam em nenhum disparo.
         c_fin = self.cartao(
-            f_edit, None, "Time financeiro, em c\u00f3pia",
-            "Cobran\u00e7a de fatura e boleto. N\u00e3o \u00e9 o time de cima, "
-            "que acompanha atraso.")
+            f_edit, None, "3. Time financeiro, em c\u00f3pia",
+            "N\u00d3S. Entra em c\u00f3pia S\u00d3 na cobran\u00e7a de fatura e boleto. "
+            "N\u00e3o \u00e9 o time de cima, que acompanha atraso.")
         ctk.CTkLabel(c_fin, text="Filial", font=FONTE_ROTULO,
                      text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(fill="x")
         self.opt_filial_fin = ctk.CTkOptionMenu(
@@ -2713,9 +2719,56 @@ class AppLogistica(ctk.CTk):
                       hover_color=COLOR_BTN_HOVER,
                       command=self.salvar_contato_financeiro).pack(fill="x")
 
+        # Quarto cartao. Os dois campos daqui NAO recebem copia de nada: sao
+        # os enderecos que a FOTUS publica para o parceiro, e saem impressos
+        # no documento de Orientacoes que vai anexado na cobranca de fatura.
+        # Ficavam so no PDF que o time mandava a mao, um por filial, e por
+        # isso nao havia onde conferir nem corrigir um endereco errado.
+        c_fat = self.cartao(
+            f_edit, None, "4. Faturamento: para onde o parceiro envia",
+            "ELES. N\u00e3o recebe c\u00f3pia: sai impresso no anexo de "
+            "Orienta\u00e7\u00f5es da cobran\u00e7a de fatura.")
+        ctk.CTkLabel(c_fat, text="Filial", font=FONTE_ROTULO,
+                     text_color=COLOR_TEXTO_SUAVE, anchor="w").pack(fill="x")
+        self.opt_filial_fat = ctk.CTkOptionMenu(
+            c_fat, values=list(self.config_times.keys()),
+            command=self.carregar_emails_faturamento, height=34,
+            font=FONTE_CORPO, fg_color="#44546F", button_color="#374661")
+        self.opt_filial_fat.pack(fill="x", pady=(4, 10))
+
+        ctk.CTkLabel(
+            c_fat, text="DACTEs, faturas e boletos \u2014 endere\u00e7o desta filial",
+            font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
+            anchor="w").pack(fill="x")
+        self.entry_fat_cte = ctk.CTkEntry(
+            c_fat, height=34, font=FONTE_CORPO, fg_color=COLOR_SUPERFICIE,
+            text_color=COLOR_TEXTO, border_width=1, border_color=COLOR_BORDA)
+        self.entry_fat_cte.pack(fill="x", pady=(4, 12))
+
+        ctk.CTkLabel(
+            c_fat, text="XMLs, DOCCOB e OCOREN \u2014 o mesmo para todas as filiais",
+            font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
+            anchor="w").pack(fill="x")
+        self.entry_fat_edi = ctk.CTkEntry(
+            c_fat, height=34, font=FONTE_CORPO, fg_color=COLOR_SUPERFICIE,
+            text_color=COLOR_TEXTO, border_width=1, border_color=COLOR_BORDA)
+        self.entry_fat_edi.pack(fill="x", pady=(4, 12))
+
+        self.lbl_aviso_fat = ctk.CTkLabel(
+            c_fat, text="", font=FONTE_ROTULO, text_color=COLOR_TEXTO_SUAVE,
+            anchor="w", justify="left")
+        self.lbl_aviso_fat.pack(fill="x", pady=(0, 8))
+        self.quebrar_na_largura(self.lbl_aviso_fat)
+
+        ctk.CTkButton(c_fat, text="Salvar endere\u00e7os de faturamento",
+                      font=FONTE_CORPO, height=38, fg_color=COLOR_SIDEBAR,
+                      hover_color=COLOR_BTN_HOVER,
+                      command=self.salvar_contato_faturamento).pack(fill="x")
+
         self.render_lista_lateral()
         self.carregar_emails_time(self.opt_filial_edit.get())
         self.carregar_emails_financeiro(self.opt_filial_fin.get())
+        self.carregar_emails_faturamento(self.opt_filial_fat.get())
 
     def filtrar_lista_transp(self, _evento=None):
         self.render_lista_lateral(self.var_busca_transp.get().lower())
@@ -3262,6 +3315,72 @@ class AppLogistica(ctk.CTk):
                   self.config_app.get(fin.chave_time_financeiro(filial), ""))
         preencher(self.txt_email_fin_geral,
                   self.config_app.get(fin.CHAVE_TIME_FINANCEIRO_GERAL, ""))
+
+    def carregar_emails_faturamento(self, sigla):
+        """Traz para a tela os endereços de faturamento da filial escolhida."""
+        if not hasattr(self, "entry_fat_cte"):
+            return
+        self.entry_fat_cte.delete(0, "end")
+        self.entry_fat_cte.insert(
+            0, str(self.config_app.get(orient.chave_email_cte(sigla), "") or ""))
+        self.entry_fat_edi.delete(0, "end")
+        self.entry_fat_edi.insert(
+            0, str(self.config_app.get(orient.CHAVE_EMAIL_EDI, "") or ""))
+        self._mostrar_situacao_faturamento()
+
+    def _mostrar_situacao_faturamento(self):
+        """Quantas filiais já têm endereço, e o que falta para o anexo sair."""
+        if not hasattr(self, "lbl_aviso_fat"):
+            return
+        com = [s for s in SIGLAS_TIMES
+               if str(self.config_app.get(orient.chave_email_cte(s), "") or "").strip()]
+        tem_edi = bool(str(self.config_app.get(orient.CHAVE_EMAIL_EDI, "") or "").strip())
+        tem_doc = bool(orient.conteudo_cadastrado(self.config_app).get("blocos"))
+        partes = [f"{len(com)} de {len(SIGLAS_TIMES)} filiais com endereço",
+                  "EDI cadastrado" if tem_edi else "⚠️ sem endereço de EDI"]
+        if not tem_doc:
+            partes.append("⚠️ o texto das Orientações ainda não foi cadastrado: "
+                          "sem ele a cobrança de fatura sai sem o anexo")
+        self.lbl_aviso_fat.configure(
+            text=" · ".join(partes),
+            text_color=COLOR_TEXTO_SUAVE if (tem_edi and tem_doc) else COLOR_ACCENT)
+
+    def salvar_contato_faturamento(self):
+        """Grava os endereços de faturamento: o da filial e o de EDI.
+
+        Vão para config_app, e não para o código, pela mesma razão das
+        credenciais do SSW: o repositório é público e o pacote da release
+        também. Trocar um endereço aqui vale no próximo disparo, sem versão
+        nova do aplicativo.
+        """
+        sigla = self.opt_filial_fat.get()
+        cte = self.entry_fat_cte.get().strip()
+        edi = self.entry_fat_edi.get().strip()
+        for rotulo, valor in (("da filial", cte), ("de EDI", edi)):
+            if valor and not cad_transp.enderecos(valor):
+                messagebox.showerror(
+                    "Endereço inválido",
+                    f"O endereço {rotulo} não parece um e-mail: {valor}")
+                return
+        pares = ((orient.chave_email_cte(sigla), cte),
+                 (orient.CHAVE_EMAIL_EDI, edi))
+        for chave, valor in pares:
+            self.config_app[chave] = valor
+        self.salvar_json(ARQUIVO_CONFIG_APP, self.config_app)
+        if self.supabase.is_configured():
+            for chave, valor in pares:
+                if not self.supabase.salvar_config_app(chave, valor):
+                    messagebox.showwarning(
+                        "Salvo só nesta máquina",
+                        "Não consegui gravar no banco agora. O endereço vale "
+                        "aqui e sobe na próxima sincronização.")
+                    break
+        self._mostrar_situacao_faturamento()
+        self.log(f"💾 Endereços de faturamento de {sigla} atualizados.")
+        messagebox.showinfo(
+            "Endereços salvos",
+            f"Faturamento de {sigla} atualizado.\n\nEles aparecem no anexo de "
+            "Orientações da próxima cobrança de fatura.")
 
     def salvar_contato_financeiro(self):
         """Grava os dois campos do cartão financeiro de uma vez."""
@@ -5070,15 +5189,20 @@ class AppLogistica(ctk.CTk):
             filetypes=[("Planilhas", "*.xls *.xlsx"), ("Todos", "*.*")])
         if not caminho:
             return
-        linhas, erro = fin.ler(caminho)
+        # O mapa marca cada linha com a filial que tomou o servico: e ela
+        # que decide o endereco de faturamento, a copia e o documento de
+        # orientacoes que vai anexado.
+        linhas, erro = fin.ler(caminho, MAPA_FILIAIS)
         if erro:
             self.log(f"❌ {erro}")
             messagebox.showerror("Planilha não lida", erro)
             return
         self.linhas_fin = linhas
         self.cancelados_fin = fin.contar_cancelados(linhas)
+        unidades = sorted({l["unidade"] for l in linhas if l["unidade"]})
         self.log(f"📥 Planilha do financeiro: {len(linhas)} documento(s), "
-                 f"{self.cancelados_fin} cancelado(s).")
+                 f"{self.cancelados_fin} cancelado(s)"
+                 + (f", {len(unidades)} unidade(s)." if unidades else "."))
         # Vai ao banco sempre: e daqui que vem o config_app, onde moram os
         # contatos financeiros. Se um colega cadastrou o e-mail de um parceiro
         # hoje de manha, a tabela precisa ja abrir com ele preenchido.
@@ -5089,7 +5213,8 @@ class AppLogistica(ctk.CTk):
         if not getattr(self, "linhas_fin", None):
             return []
         return fin.agrupar(self.linhas_fin,
-                           incluir_cancelados=bool(self.var_cancelados_fin.get()))
+                           incluir_cancelados=bool(self.var_cancelados_fin.get()),
+                           por_unidade=True)
 
     # --- disparo ---
     def acao_disparar_financeiro(self):
@@ -5171,6 +5296,36 @@ class AppLogistica(ctk.CTk):
                  f"da unidade e {n_geral} do financeiro central. "
                  f"Para mudar, use a Gestão de Contatos.")
 
+    def anexo_orientacoes(self, unidade):
+        """Gera o PDF de Orientações de Faturamento da filial. (caminho, erro).
+
+        Gerado na hora, a cada disparo, e não guardado entre fechamentos: o
+        CNPJ, o endereço de faturamento e as próprias regras saem do cadastro,
+        e um PDF de ontem mandaria o parceiro faturar onde já não se fatura.
+        """
+        conteudo = orient.conteudo_cadastrado(self.config_app)
+        sigla = self.sigla_filial(unidade)
+        enderecos = orient.enderecos_da_filial(self.config_app, sigla)
+        faltam = orient.contatos_que_faltam(conteudo.get("blocos"), enderecos)
+        destino = os.path.join(PASTA_ANEXOS_FIN, orient.nome_do_arquivo(sigla))
+        caminho, erro = orient.gerar(
+            destino, conteudo, enderecos,
+            cnpj=self.cnpj_da_filial(unidade), rodape=conteudo.get("rodape", ""))
+        if caminho and faltam:
+            # O PDF sai, mas sem a linha que falta. Quem recebe nao fica
+            # sabendo para onde mandar o boleto, entao o aviso tem de aparecer.
+            erro = ("sem endereço cadastrado para: " + ", ".join(faltam)
+                    + ". O documento foi anexado sem essa linha.")
+        return caminho, erro
+
+    def cnpj_da_filial(self, unidade):
+        """CNPJ da unidade, do mesmo mapa que separa a carga."""
+        alvo = self.sigla_filial(unidade)
+        for cnpj, nome in MAPA_FILIAIS.items():
+            if nome.split(" - ")[0].upper() == alvo:
+                return cnpj
+        return ""
+
     def limpar_anexos_financeiro_antigos(self):
         """Apaga as relações de fechamentos passados.
 
@@ -5193,13 +5348,21 @@ class AppLogistica(ctk.CTk):
         email_to = self.email_financeiro(grupo)
         if not email_to:
             return False
-        email_cc = self.copia_da_cobranca_financeira()
+        # A unidade do grupo manda: cada filial tem o seu financeiro em
+        # copia, o seu CNPJ tomador e o seu endereco de faturamento.
+        unidade = grupo.get("unidade") or self.filial_atual
+        email_cc = self.copia_da_cobranca_financeira(self.sigla_filial(unidade))
         # A relação vai sempre, resumindo o corpo ou não: é dela que sai a
         # conciliação do outro lado, e e-mail não se filtra nem se soma.
         anexo, erro_anexo = fin.gerar_planilha(grupo, dados, PASTA_ANEXOS_FIN)
         if erro_anexo:
             self.log(f"⚠️ {grupo['transportadora']}: {erro_anexo} "
                      f"O e-mail saiu com a relação apenas no corpo.")
+        # E o documento de orientações da FILIAL, que diz ao parceiro como
+        # emitir e para onde mandar fatura e boleto.
+        guia, erro_guia = self.anexo_orientacoes(unidade)
+        if erro_guia:
+            self.log(f"⚠️ Orientações de {unidade}: {erro_guia}")
         try:
             outlook = win32.Dispatch('Outlook.Application')
             mail = outlook.CreateItem(0)
@@ -5211,17 +5374,21 @@ class AppLogistica(ctk.CTk):
             self.anexar_logo(mail)
             if anexo:
                 mail.Attachments.Add(anexo)
+            if guia:
+                mail.Attachments.Add(guia)
             mail.Send()
         except Exception as e:
             self.log(f"❌ {grupo['transportadora']}: {e}")
             return False
-        self.log(f"📨 {grupo['transportadora']}: {grupo['quantidade']} CT-e "
+        self.log(f"📨 {grupo['transportadora']} ({unidade}): "
+                 f"{grupo['quantidade']} CT-e "
                  f"({fin.texto_valor(grupo['total'])}) → {email_to}"
                  + (f" | relação em anexo: {os.path.basename(anexo)}"
-                    if anexo else ""))
+                    if anexo else "")
+                 + (f" | orientações: {os.path.basename(guia)}" if guia else ""))
         self.registrar_historico(
             grupo["transportadora"], grupo["quantidade"],
-            filial=self.filial_atual, tipo=contab.TIPO_FINANCEIRO,
+            filial=unidade, tipo=contab.TIPO_FINANCEIRO,
             destinatarios=self._texto_destinatarios(email_to, email_cc))
         return True
 

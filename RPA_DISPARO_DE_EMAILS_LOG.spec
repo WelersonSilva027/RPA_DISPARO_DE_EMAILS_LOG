@@ -38,6 +38,11 @@ a = Analysis(
         'cadastro_transportadoras',
         # Apuracao da tela de Contabilizacao de Envios
         'contabilizacao',
+        # Separa a carga importada nas unidades que estao dentro dela
+        'carga_unidades',
+        # Monta o PDF de Orientacoes de Faturamento, um por filial
+        'orientacoes_faturamento',
+        'fpdf',
         # Recorte da tela de Comprovantes de Entrega
         'comprovantes',
         # Atualizacao automatica do proprio executavel

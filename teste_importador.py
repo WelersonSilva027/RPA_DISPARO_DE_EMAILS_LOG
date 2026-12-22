@@ -2790,20 +2790,50 @@ _COLUNAS_LIDAS = {_n: _v for _n, _v in vars(_fin).items()
                   if _n.startswith("COL_") and isinstance(_v, str)}
 checar("o modulo le mais de uma coluna da planilha",
        len(_COLUNAS_LIDAS) > 3, True)
+# COL_TOMADOR e a excecao, e por isso esta nomeada aqui uma a uma: a coluna
+# se chama "CNPJ/CPF" na planilha, entao bate no filtro, mas e ela que diz
+# qual filial FOTUS tomou o servico - sem ela a cobranca nao sabe para qual
+# endereco de faturamento mandar o parceiro. O que a torna aceitavel e a
+# checagem logo abaixo: o numero e usado para achar a unidade e descartado
+# na mesma linha, nunca guardado. Qualquer OUTRA coluna com CPF, destinatario
+# ou razao social continua proibida.
+_LIDAS_COM_RESSALVA = {"COL_TOMADOR"}
 checar("e nenhuma delas e do destinatario da carga",
        sorted(_n for _n, _v in _COLUNAS_LIDAS.items()
-              if any(_p in _v.upper() for _p in _PROIBIDO_NO_ANEXO)), [])
+              if _n not in _LIDAS_COM_RESSALVA
+              and any(_p in _v.upper() for _p in _PROIBIDO_NO_ANEXO)), [])
 # E o que a leitura guarda por linha tambem nao pode carregar o nome.
+_FONTE_FIN = open("cobranca_financeira.py", encoding="utf-8").read()
 _CAMPOS_DA_LINHA = sorted(
-    _k.value for _no in ast.walk(ast.parse(
-        open("cobranca_financeira.py", encoding="utf-8").read()))
+    _k.value for _no in ast.walk(ast.parse(_FONTE_FIN))
     if isinstance(_no, ast.FunctionDef) and _no.name == "ler"
     for _d in ast.walk(_no) if isinstance(_d, ast.Dict)
     for _k in _d.keys if isinstance(_k, ast.Constant) and isinstance(_k.value, str))
 checar("a leitura guarda so o que a cobranca usa",
        _CAMPOS_DA_LINHA,
        ["cancelado", "cnpj", "cte", "emissao", "nf", "situacao",
-        "transportadora", "valor"])
+        "transportadora", "unidade", "valor"])
+# O numero do tomador nao fica em lugar nenhum: a unica coisa que a linha
+# guarda e o NOME da unidade, devolvido por _unidade_do_tomador. Se alguem
+# trocar isso por "guarda o CNPJ e resolve depois", a planilha passa a reter
+# um documento que pode ser de pessoa fisica.
+_LER_FIN = next(_n for _n in ast.walk(ast.parse(_FONTE_FIN))
+                if isinstance(_n, ast.FunctionDef) and _n.name == "ler")
+_VALOR_UNIDADE = [ast.unparse(_v) for _d in ast.walk(_LER_FIN)
+                  if isinstance(_d, ast.Dict)
+                  for _k, _v in zip(_d.keys, _d.values)
+                  if isinstance(_k, ast.Constant) and _k.value == "unidade"]
+checar("a unidade da linha e resolvida, nao o numero do tomador",
+       all(_v.startswith("_unidade_do_tomador(") for _v in _VALOR_UNIDADE)
+       and bool(_VALOR_UNIDADE), True)
+def _usos_de(arvore, nome):
+    """Linhas onde o nome e LIDO (a atribuicao que o cria nao conta)."""
+    return sorted({_n.lineno for _n in ast.walk(arvore)
+                   if isinstance(_n, ast.Name) and _n.id == nome
+                   and isinstance(_n.ctx, ast.Load)})
+checar("e COL_TOMADOR so e usado dentro da leitura",
+       _usos_de(ast.parse(_FONTE_FIN), "COL_TOMADOR"),
+       _usos_de(_LER_FIN, "COL_TOMADOR"))
 
 _PASTA_ANEXO_TESTE = _os_par.path.join(_tempfile.mkdtemp(), "relacoes")
 _GRUPO_TESTE = {
@@ -3243,6 +3273,246 @@ for _metodo, _prep in (("acao_disparar_preventivo_geral", _prep_preventivo),
     checar(f"{_metodo}: a Contabilizacao registra as duas unidades",
            sorted(h.get("filial", "") for h in _hist),
            sorted([_NOME["ES"], _NOME["GO"]]))
+
+print("faturamento: o que o parceiro recebe e para onde ele responde")
+import orientacoes_faturamento as _orient
+import glob as _glob
+
+# --- A guarda que mais importa: nenhum endereco real no repositorio ---------
+# O repositorio e publico e o ZIP da release tambem. Os enderecos de
+# faturamento da FOTUS e o de EDI do parceiro moram no config_app, nunca no
+# codigo - mesma regra das credenciais do SSW.
+#
+# A checagem nao LISTA o que e proibido, porque a lista publicaria justamente
+# o dado que ela protege. Ela faz o contrario: todo e-mail encontrado no
+# fonte tem de ser reconhecidamente de mentira. Assim ela pega tambem o
+# endereco que ninguem previu.
+_DOMINIOS_DE_TESTE = (".invalido", ".invalid", ".example", ".test", ".local",
+                      "x.com", "y.com", "z.com", "x.in", "github.com",
+                      "exemplo.com.br", "empresa.com.br",
+                      "transportadora.com.br", "transportadora-exemplo.com")
+# Placeholder de campo vazio pode usar o dominio real, desde que o usuario
+# seja claramente fictício: e texto de ajuda, nao o endereco de ninguem.
+_USUARIOS_GENERICOS = ("nome", "outro", "fulano", "beltrano", "sicrano",
+                       "email", "usuario", "alguem", "voce", "seu.email")
+
+def _emails_do_arquivo(caminho):
+    import re
+    bruto = open(caminho, encoding="utf-8", errors="replace").read()
+    return re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", bruto)
+
+def _enderecos_suspeitos():
+    suspeitos = []
+    for caminho in (_glob.glob("*.py") + _glob.glob("*.md")
+                    + _glob.glob("*.spec") + _glob.glob("*.bat")):
+        for endereco in _emails_do_arquivo(caminho):
+            baixo = endereco.lower()
+            dominio = baixo.split("@")[1]
+            # com.br e sufixo, nao dominio registravel: um endereco que
+            # termina em "arroba com.br" nao e de ninguem. Ja um endereco de
+            # dominio real TERMINA em com.br e precisa continuar sendo pego -
+            # dai a comparacao ser exata, e nao por sufixo.
+            #
+            # (Este comentario nao traz endereco de exemplo de proposito: a
+            # primeira versao trazia, e a propria checagem o acusou. Guarda
+            # que se contradiz no fonte nao e guarda.)
+            if dominio in ("com.br", "com"):
+                continue
+            if any(baixo.endswith(d) or d in baixo for d in _DOMINIOS_DE_TESTE):
+                continue
+            if baixo.split("@")[0] in _USUARIOS_GENERICOS:
+                continue
+            suspeitos.append(f"{caminho}: {endereco}")
+    return sorted(set(suspeitos))
+
+checar("nenhum endereco de e-mail real no fonte", _enderecos_suspeitos(), [])
+# E a varredura precisa estar olhando para alguma coisa: um glob quebrado
+# passaria calada e a guarda inteira viraria enfeite.
+checar("a varredura de enderecos olha o fonte de verdade",
+       len(_glob.glob("*.py")) > 5, True)
+checar("e enxerga os enderecos de mentira que existem",
+       len([e for a in _glob.glob("*.py") for e in _emails_do_arquivo(a)]) > 10, True)
+
+# --- O motor do documento --------------------------------------------------
+checar("o nome do anexo leva a sigla, nao o estado",
+       _orient.nome_do_arquivo("GO - Goiás"),
+       "GO - Orientacoes Obrigatorias Faturamento.pdf")
+checar("e aceita so a sigla tambem",
+       _orient.nome_do_arquivo("ES"),
+       "ES - Orientacoes Obrigatorias Faturamento.pdf")
+checar("CNPJ sai formatado", _orient.formatar_cnpj("00000000000191"),
+       "00.000.000/0001-91")
+checar("CNPJ torto volta como veio", _orient.formatar_cnpj("123"), "123")
+
+# A fonte base do PDF cobre latin-1. A pontuacao que todo editor insere
+# sozinho (travessao, aspas curvas) nao esta nela, e derrubava a geracao.
+checar("travessao vira hifen", _orient.para_fonte("a \u2014 b"), "a - b")
+checar("aspas curvas viram retas", _orient.para_fonte("\u201cx\u201d"), '"x"')
+checar("reticencias viram tres pontos", _orient.para_fonte("a\u2026"), "a...")
+checar("acento portugues passa inteiro",
+       _orient.para_fonte("ação não serviço três"), "ação não serviço três")
+checar("o que nao cabe vira interrogacao, sem estourar",
+       _orient.para_fonte("日"), "?")
+
+checar("bloco de tipo desconhecido e descartado",
+       [b["tipo"] for b in _orient.blocos_validos(
+           [{"tipo": "lista"}, {"tipo": "inventado"}, "nao e dict"])],
+       ["lista"])
+checar("conteudo que nao e JSON nao derruba nada",
+       _orient.conteudo_cadastrado({_orient.CHAVE_CONTEUDO: "{quebrado"}), {})
+
+# A chave do endereco e por filial; a de EDI e uma so.
+checar("a chave do endereco e por filial",
+       _orient.chave_email_cte("GO - Goiás"), "faturamento_cte:GO")
+_CFG = {"faturamento_cte:GO": "a@exemplo.invalido",
+        "faturamento_edi": "b@exemplo.invalido"}
+checar("a filial cadastrada recebe o seu endereco",
+       _orient.enderecos_da_filial(_CFG, "GO")["cte"], "a@exemplo.invalido")
+checar("a filial sem cadastro nao herda o da outra",
+       _orient.enderecos_da_filial(_CFG, "SP")["cte"], "")
+checar("mas o EDI vale para todas",
+       _orient.enderecos_da_filial(_CFG, "SP")["edi"], "b@exemplo.invalido")
+
+# Linha de contato sem endereco cadastrado nao sai no PDF, e e relatada:
+# um documento que diz "mande para" sem dizer para onde e pior do que a
+# secao faltando, porque quem recebe so descobre telefonando.
+_BLOCOS_CONTATO = [{"tipo": "contatos", "titulo": "ENVIO",
+                    "linhas": [{"rotulo": "A", "chave": "cte"},
+                               {"rotulo": "B", "chave": "edi"}]}]
+checar("o que falta e relatado antes de enviar",
+       _orient.contatos_que_faltam(_BLOCOS_CONTATO, {"cte": "a@exemplo.invalido"}),
+       ["edi"])
+checar("com tudo cadastrado nao falta nada",
+       _orient.contatos_que_faltam(_BLOCOS_CONTATO, {"cte": "a@x.invalido",
+                                                     "edi": "b@x.invalido"}), [])
+
+# --- O PDF sai mesmo, e so com o endereco DAQUELA filial -------------------
+_CONTEUDO_TESTE = {
+    "titulo": "DOCUMENTO DE EXEMPLO",
+    "rotulo_cnpj": "CNPJ DE EXEMPLO",
+    "blocos": [
+        {"tipo": "lista", "titulo": "SEÇÃO", "intro": "intro",
+         "itens": ["um", "dois"]},
+        {"tipo": "tabela", "titulo": "TABELA", "linhas": [["a", "b"]]},
+        {"tipo": "destaque", "titulo": "PRAZO", "texto": "texto"},
+        {"tipo": "contatos", "titulo": "ENVIO",
+         "linhas": [{"rotulo": "Documentos", "chave": "cte"},
+                    {"rotulo": "Arquivos", "chave": "edi"}]},
+    ],
+}
+_PASTA_PDF = _tempfile.mkdtemp()
+_pdf_es, _erro_es = _orient.gerar(
+    _os_par.path.join(_PASTA_PDF, "es.pdf"), _CONTEUDO_TESTE,
+    {"cte": "es@exemplo.invalido", "edi": "edi@exemplo.invalido"},
+    cnpj="00000000000191")
+checar("o PDF da filial e gerado", bool(_pdf_es) and not _erro_es, True)
+checar("e tem tamanho de documento, nao de arquivo vazio",
+       _os_par.path.getsize(_pdf_es) > 1000 if _pdf_es else False, True)
+_pdf_go, _ = _orient.gerar(
+    _os_par.path.join(_PASTA_PDF, "go.pdf"), _CONTEUDO_TESTE,
+    {"cte": "go@exemplo.invalido", "edi": "edi@exemplo.invalido"},
+    cnpj="00000000000272")
+import pypdf as _pypdf
+_texto_es = _pypdf.PdfReader(_pdf_es).pages[0].extract_text()
+_texto_go = _pypdf.PdfReader(_pdf_go).pages[0].extract_text()
+checar("o documento do ES leva o endereco do ES",
+       "es@exemplo.invalido" in _texto_es, True)
+# O erro que esta protecao evita: o parceiro de uma filial recebendo o
+# endereco de faturamento de outra, e mandando o boleto para quem nao paga.
+checar("e nao leva o da outra filial", "go@exemplo.invalido" in _texto_es, False)
+checar("o documento do GO leva o endereco do GO",
+       "go@exemplo.invalido" in _texto_go and "es@exemplo.invalido" not in _texto_go,
+       True)
+# Cada linha de contato tem de ler a SUA chave. Pegar "o primeiro endereco
+# que houver" passaria nas duas checagens acima - o documento do ES continua
+# sem nada do GO - e mandaria o parceiro remeter o XML para a caixa de
+# faturamento, que nao processa EDI.
+checar("cada linha de contato le a sua propria chave",
+       "edi@exemplo.invalido" in _texto_es and "edi@exemplo.invalido" in _texto_go,
+       True)
+checar("e as duas linhas nao viram o mesmo endereco",
+       _texto_es.count("es@exemplo.invalido"), 1)
+checar("o CNPJ impresso e o da filial do documento",
+       "00.000.000/0001-91" in _texto_es and "00.000.000/0002-72" in _texto_go, True)
+checar("sem conteudo cadastrado o PDF nao sai, e diz por que",
+       "não foram cadastradas" in _orient.gerar(
+           _os_par.path.join(_PASTA_PDF, "x.pdf"), {}, {})[1], True)
+
+# --- A cobranca de fatura, agora por filial --------------------------------
+# Cada filial tem CNPJ tomador, endereco de faturamento e financeiro proprios.
+# Uma cobranca que misturasse duas mandaria o parceiro faturar no lugar errado.
+_LINHA_FIN = lambda u, cte: {
+    "transportadora": "TRANSPORTADORA EXEMPLO", "cnpj": "11111111000170",
+    "cte": cte, "nf": "9", "emissao": None, "valor": 10.0,
+    "cancelado": False, "situacao": "", "unidade": u}
+_LINHAS_FIN = [_LINHA_FIN("ES - Espírito Santo", "1"),
+               _LINHA_FIN("ES - Espírito Santo", "2"),
+               _LINHA_FIN("GO - Goiás", "3"),
+               _LINHA_FIN(_fin.SEM_UNIDADE, "4")]
+checar("sem separar, o parceiro e um grupo so",
+       len(_fin.agrupar(_LINHAS_FIN)), 1)
+_GRUPOS_FIN = _fin.agrupar(_LINHAS_FIN, por_unidade=True)
+checar("por unidade, vira um grupo por filial",
+       [(g["unidade"], g["quantidade"]) for g in _GRUPOS_FIN],
+       [("ES - Espírito Santo", 2), ("GO - Goiás", 1), (_fin.SEM_UNIDADE, 1)])
+checar("o grupo sem unidade vai por ultimo",
+       _GRUPOS_FIN[-1]["unidade"], _fin.SEM_UNIDADE)
+checar("nenhum documento se perde na separacao",
+       sum(g["quantidade"] for g in _GRUPOS_FIN), len(_LINHAS_FIN))
+
+# O nome do anexo leva a unidade. Sem isso as duas relacoes sao gravadas com
+# o MESMO nome na mesma pasta, e a segunda sobrescreve a primeira antes de o
+# Outlook ler - as duas filiais cobravam com a planilha de uma delas.
+_n_es = _fin.nome_do_anexo("TRANSP", "quinzena", "ES - Espírito Santo")
+_n_go = _fin.nome_do_anexo("TRANSP", "quinzena", "GO - Goiás")
+checar("a relacao de cada filial tem nome proprio", _n_es != _n_go, True)
+checar("e a sigla aparece no nome", "ES" in _n_es and "GO" in _n_go, True)
+
+_envio_fin2 = ast.get_source_segment(_fonte_app, _METODOS_APP["_enviar_financeiro"])
+checar("a cobranca usa a unidade do grupo",
+       'grupo.get("unidade")' in _envio_fin2, True)
+checar("a copia e a do financeiro daquela filial",
+       "copia_da_cobranca_financeira(self.sigla_filial(unidade))" in _envio_fin2, True)
+checar("o historico registra a filial do grupo",
+       "filial=unidade" in _envio_fin2, True)
+checar("o documento de orientacoes vai anexado",
+       "anexo_orientacoes(unidade)" in _envio_fin2
+       and "Attachments.Add(guia)" in _envio_fin2, True)
+checar("e a falta dele e avisada em vez de derrubar o envio",
+       "erro_guia" in _envio_fin2, True)
+
+_anexo_ori = ast.get_source_segment(_fonte_app, _METODOS_APP["anexo_orientacoes"])
+checar("o anexo e gerado na hora, do cadastro",
+       "conteudo_cadastrado(self.config_app)" in _anexo_ori, True)
+checar("com os enderecos daquela filial",
+       "enderecos_da_filial(self.config_app, sigla)" in _anexo_ori, True)
+checar("e avisa quando um endereco nao esta cadastrado",
+       "contatos_que_faltam" in _anexo_ori, True)
+
+# --- A tela: onde se cadastra cada coisa -----------------------------------
+# O relato foi "e confuso onde cadastrar cada e-mail financeiro". Sao quatro
+# destinos diferentes, dois nossos e dois deles, e ate aqui os cartoes nao
+# diziam em qual disparo cada um entra.
+_TELA_CAD = corpo_metodo("show_cadastro")
+for _n, _rotulo in ((1, "Contato da transportadora"),
+                    (2, "Time da filial"),
+                    (3, "Time financeiro"),
+                    (4, "Faturamento")):
+    checar(f"o cartao {_n} esta numerado na tela",
+           f'"{_n}. {_rotulo}' in _TELA_CAD, True)
+# O fonte guarda o acento escapado (\u00e7), entao a busca e pelo que de
+# fato esta escrito no arquivo.
+checar("a tela diz que o financeiro do parceiro fica na outra tela",
+       "Financeiras" in _TELA_CAD and "Cobran" in _TELA_CAD, True)
+
+_salvar_fat = ast.get_source_segment(_fonte_app, _METODOS_APP["salvar_contato_faturamento"])
+checar("o endereco de faturamento vai para o config_app",
+       "salvar_config_app" in _salvar_fat, True)
+checar("e tambem para o cache local, para valer sem banco",
+       "ARQUIVO_CONFIG_APP" in _salvar_fat, True)
+checar("endereco invalido e recusado antes de gravar",
+       "cad_transp.enderecos" in _salvar_fat, True)
+
 
 print()
 if _falhas:

@@ -558,7 +558,24 @@ Este repositório tem o código, não os dados. Ficam de fora, pelo `.gitignore`
 - `dados_filiais/` e qualquer `.xlsx` — relatórios de tracking das filiais;
 - os arquivos EDI **originais** da raiz (`Exemplo arquivo *.TXT` e os PDFs) —
   ver "Os anexos de parametrização não são os arquivos reais";
-- `.env` e `db_supabase_config.json` — a URL do projeto Supabase e as chaves.
+- `.env` e `db_supabase_config.json` — a URL do projeto Supabase e as chaves;
+- os PDFs de **Orientações Obrigatórias de Faturamento** — cada um traz o CNPJ
+  completo da unidade, o endereço interno para onde o parceiro manda fatura e
+  boleto, e o endereço de EDI. Desde a 37.7 o app os **gera**, e não precisa
+  mais deles em disco.
+
+Uma guarda automática fecha a porta por onde esse tipo de dado entra: a suíte
+varre todo `.py`, `.md`, `.spec` e `.bat` do projeto e **exige que todo
+endereço de e-mail encontrado seja reconhecidamente de mentira** (domínio de
+teste, ou usuário genérico tipo `nome@`/`fulano@` num placeholder). Ela não
+lista o que é proibido — uma lista publicaria justamente o que existe para
+proteger. Faz o contrário: desconfia de tudo que não souber identificar como
+fictício, e por isso pega também o endereço que ninguém previu.
+
+Ela já se provou na primeira execução: o comentário que eu havia escrito para
+*explicar* a regra trazia um endereço de exemplo com o domínio real, e a
+checagem acusou o próprio comentário. Guarda que se contradiz no fonte não é
+guarda.
 
 **A URL do Supabase e a chave do aplicativo não aparecem em lugar nenhum do
 repositório, de propósito.** Mesmo a chave publishable, que é feita para ser
@@ -1269,6 +1286,104 @@ No primeiro ensaio, os três e-mails de parametrização abriam em "Vocês passa
 a atender a FOTUS Distribuidora Solar" — sem dizer com quem falavam. Os outros
 quatro modelos todos cumprimentam pelo nome. A saudação nominal foi
 acrescentada, e a suíte passou a cobrar.
+
+### Onde se cadastra cada e-mail
+
+São **quatro** destinos diferentes, e até a 37.7 nada na tela dizia em qual
+disparo cada um entra — o relato foi literalmente "é confuso onde cadastrar
+cada e-mail financeiro". Dois deles são **nossos** (entram em cópia), dois são
+**deles** (o parceiro recebe ou responde):
+
+| # | Onde fica | De quem é | Entra em |
+| --- | --- | --- | --- |
+| 1 | Gestão de Contatos | **deles** | atraso, preventivo, XML, comprovante |
+| 2 | Gestão de Contatos | **nossa** | cópia dos mesmos quatro |
+| 3 | Gestão de Contatos | **nossa** | cópia **só** da cobrança de fatura |
+| 4 | Gestão de Contatos | **deles** | impresso no anexo de Orientações |
+| — | **Cobranças Financeiras** | **deles** | o financeiro do parceiro, que recebe a cobrança de fatura |
+
+A confusão tinha uma causa concreta: os e-mails "financeiros" moram em **duas
+telas**. O nosso time financeiro fica na Gestão de Contatos (cartão 3); o
+financeiro *do parceiro* fica na coluna "E-mail de cobrança" da tela de
+Cobranças Financeiras, porque é cadastrado por raiz de CNPJ enquanto se olha a
+planilha. Os cartões agora são numerados e cada um diz, na primeira palavra,
+se o endereço é **NÓS** ou **ELES**, e em qual disparo ele entra. O cartão 1
+aponta para a outra tela com todas as letras.
+
+O cartão 4 é novo. Os dois campos dele não recebem cópia de nada: são os
+endereços que a FOTUS **publica** para o parceiro, e saem impressos no
+documento de Orientações. Antes viviam só dentro de um PDF que o time mandava
+à mão, um por filial — não havia onde conferir nem como corrigir um endereço
+errado sem refazer o arquivo.
+
+### O documento de Orientações, gerado por filial
+
+A cobrança de fatura leva dois anexos: a **relação de CT-e** (o que está
+pendente) e as **Orientações Obrigatórias de Faturamento** (como emitir e para
+onde mandar). O segundo é por unidade — cada filial tem CNPJ tomador e
+endereço de faturamento próprios.
+
+Ele é **gerado na hora**, a cada disparo, por
+[`orientacoes_faturamento.py`](orientacoes_faturamento.py). Não há oito PDFs
+guardados em lugar nenhum: o CNPJ vem do mapa de filiais e o resto do
+cadastro, então um endereço corrigido hoje vale na próxima cobrança, sem
+versão nova do aplicativo e sem ninguém reeditar oito arquivos.
+
+**O módulo é o motor, não o documento.** Nada do que a FOTUS combina com os
+parceiros mora no código — nem o CNPJ, nem o endereço de faturamento, nem as
+regras de fechamento. Tudo vem de `config_app`, pela mesma razão das
+credenciais do SSW: o repositório é público e o ZIP da release também. No
+fonte fica só a forma: cabeçalho, cores, como uma lista e uma tabela são
+desenhadas.
+
+O conteúdo chega como uma lista de blocos (`lista`, `tabela`, `destaque`,
+`contatos`). Em `contatos` a linha não traz o endereço, traz a **chave** dele
+(`cte`, `edi`); o endereço é resolvido na hora, com o cadastro daquela filial.
+É isso que impede o erro mais caro possível aqui: o parceiro de uma filial
+receber o endereço de faturamento de outra e mandar o boleto para quem não
+paga. A suíte cobra cada linha lendo a própria chave — "pegar o primeiro
+endereço que houver" passa numa checagem ingênua e manda o XML para a caixa
+de faturamento, que não processa EDI.
+
+Bloco de tipo desconhecido é descartado em silêncio, e JSON quebrado devolve
+vazio: o conteúdo é editado por gente, e um documento mal salvo não pode
+impedir a cobrança de sair. Quando o endereço de uma linha não está
+cadastrado, a linha **não** sai e o log avisa — um documento que diz "mande
+para" sem dizer para onde faz o parceiro telefonar perguntando.
+
+#### Acentuação: por que o texto é saneado
+
+As fontes base do PDF cobrem latin-1, que dá conta do português inteiro. O que
+elas não têm é a pontuação tipográfica que todo editor insere sozinho:
+travessão, aspas curvas, reticências. Como o conteúdo vem digitado por
+pessoas, um travessão colado de um e-mail derrubava a geração com
+`outside the range of characters supported by the font`.
+
+Embutir uma fonte Unicode resolveria, ao preço de ~700 KB no pacote por causa
+de meia dúzia de sinais. Trocar os sinais sai mais barato e não muda o sentido
+de nada: `—` vira `-`, `“”` viram `"`. Só o que ainda assim não couber perde o
+acento, e só então vira `?` — em português essa terceira etapa não acontece.
+
+### A cobrança de fatura também é por filial
+
+Desde a 37.7 a planilha do financeiro é separada por unidade, como já eram as
+outras telas. A coluna que diz qual filial tomou o serviço é `CNPJ/CPF`, e ela
+é **opcional**: exportação antiga sem essa coluna vira uma unidade só, como
+era antes.
+
+Essa coluna exigiu uma ressalva no teste de privacidade, que proíbe o módulo
+de ler qualquer campo com `CPF`, `DESTINAT` ou `RAZAO` no nome. A ressalva está
+nomeada uma a uma no teste, e vale porque o número é usado para achar a
+unidade e **descartado na mesma linha** — a linha guarda só o *nome* da
+filial. Há uma checagem só para isso: se alguém trocar por "guarda o CNPJ e
+resolve depois", a planilha passa a reter um documento que pode ser de pessoa
+física, e a suíte acusa.
+
+Separar por filial trouxe um defeito junto, que o ensaio pegou: a relação de
+CT-e era gravada em disco com o mesmo nome para as duas unidades, e a segunda
+sobrescrevia a primeira **antes de o Outlook ler o arquivo** — as duas filiais
+podiam cobrar com a planilha de uma delas. O nome do anexo passou a levar a
+sigla.
 
 ### Cobranças Financeiras: a fatura que trava o fechamento
 

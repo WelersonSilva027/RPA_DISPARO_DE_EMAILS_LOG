@@ -73,3 +73,12 @@ previa_email_teste.html
 # fonte, DIR_DADOS e a propria pasta do projeto, entao elas caem aqui - e
 # cada uma traz razao social, CNPJ e valores de frete de um parceiro.
 relacoes_financeiro/
+
+# Os PDFs de Orientacoes Obrigatorias de Faturamento, um por filial. Cada um
+# traz o CNPJ completo da unidade e o e-mail interno para onde o parceiro
+# manda DACTE, fatura e boleto - e o endereco de EDI do parceiro. Vao
+# anexados na cobranca de fatura, mas ficam na pasta de dados da maquina:
+# o ZIP da release e publico, entao embutir no pacote os publicaria.
+*Orientações Obrigatórias Faturamento*.pdf
+*Orientacoes Obrigatorias Faturamento*.pdf
+orientacoes_faturamento/

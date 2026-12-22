@@ -38,8 +38,16 @@ COL_VALOR = "Valor da Nota"
 COL_SITUACAO = "Situação CT-e"
 COL_STATUS = "Status"
 COL_DIAS = "Dias Emissão Doc"
+# O CNPJ de quem TOMOU o servico, que e a filial FOTUS que respondera pela
+# fatura. Opcional de proposito: uma exportacao antiga pode nao ter a coluna,
+# e nesse caso a carga vira uma unidade so - que e como era ate a 37.6.
+COL_TOMADOR = "CNPJ/CPF"
 
 OBRIGATORIAS = (COL_PARCEIRO, COL_CNPJ, COL_CTE, COL_EMISSAO, COL_VALOR)
+
+# Linha cujo tomador nao casa com nenhuma filial. Mesmo criterio do Painel de
+# Disparo: nao se descarta, agrupa-se a parte para conferencia.
+SEM_UNIDADE = "Geral (Sem CNPJ)"
 
 SITUACAO_CANCELADO = "CT-e cancelado"
 SEM_CNPJ = "sem-cnpj"
@@ -198,8 +206,26 @@ def colunas_que_faltam(df):
     return [c for c in OBRIGATORIAS if c not in df.columns]
 
 
-def ler(caminho):
+def _unidade_do_tomador(valor, mapa):
+    """Nome da filial FOTUS a partir do CNPJ do tomador, ou "" sem mapa.
+
+    O criterio e o mesmo do resto do app (carga_unidades, que por sua vez usa
+    relatorio_entregas.resolver_unidade): CNPJ primeiro, sigla da UF depois.
+    Um criterio so, em vez de um por tela.
+    """
+    if not mapa:
+        return ""
+    import carga_unidades as carga
+    return carga.unidade_da_linha(valor, mapa)
+
+
+def ler(caminho, mapa=None):
     """Le o relatorio e devolve as linhas que interessam, ja normalizadas.
+
+    Com `mapa`, cada linha sai marcada com a filial FOTUS que tomou o
+    servico. A marca e o NOME da unidade, nunca o numero lido da planilha: a
+    coluna do tomador e a mesma que guardaria um CPF se o tomador fosse
+    pessoa fisica, e documento de terceiro nao se retem sem necessidade.
 
     Devolve (linhas, erro). Nunca levanta por planilha errada: quem chama
     mostra o erro na tela, porque trocar de arquivo na hora do fechamento e
@@ -233,18 +259,28 @@ def ler(caminho):
             "valor": valor,
             "cancelado": str(r.get(COL_SITUACAO) or "").strip() == SITUACAO_CANCELADO,
             "situacao": str(r.get(COL_SITUACAO) or "").strip(),
+            # So o NOME da unidade. O numero que identificou a filial e
+            # usado e descartado na linha seguinte - ver o docstring.
+            "unidade": _unidade_do_tomador(
+                r.get(COL_TOMADOR) if COL_TOMADOR in df.columns else "", mapa),
         })
     if not linhas:
         return [], "A planilha foi lida, mas não há nenhuma linha com parceiro."
     return linhas, ""
 
 
-def agrupar(linhas, incluir_cancelados=False):
+def agrupar(linhas, incluir_cancelados=False, por_unidade=False):
     """Um grupo por CNPJ, do que tem mais documentos para o que tem menos.
 
     O nome exibido e o mais comprido entre os que aparecem para o mesmo CNPJ:
     "ALFA TRANSPORTES E LOGISTICA" diz mais do que "ALFA TRANSPORTES", e as
     duas grafias sao a mesma empresa.
+
+    Com `mapa`, a FILIAL tambem separa: o mesmo parceiro que atendeu duas
+    unidades vira dois grupos, e portanto duas cobrancas. Tem de ser assim
+    porque cada filial tem o seu proprio endereco de faturamento, o seu time
+    financeiro em copia e o seu documento de orientacoes - uma cobranca que
+    misturasse as duas mandaria o parceiro faturar no endereco errado.
     """
     grupos = {}
     for linha in linhas:
@@ -252,8 +288,11 @@ def agrupar(linhas, incluir_cancelados=False):
             continue
         raiz = raiz_cnpj(linha["cnpj"])
         chave = raiz or SEM_CNPJ + ":" + linha["transportadora"].upper()
+        unidade = str(linha.get("unidade") or "")
+        if por_unidade:
+            chave = (unidade, chave)
         g = grupos.setdefault(chave, {
-            "raiz": raiz, "cnpjs": set(),
+            "raiz": raiz, "cnpjs": set(), "unidade": unidade,
             "transportadora": linha["transportadora"],
             "linhas": [], "total": 0.0,
         })
@@ -272,8 +311,11 @@ def agrupar(linhas, incluir_cancelados=False):
         # tempo e o que trava o fechamento.
         g["linhas"].sort(key=lambda l: (l["emissao"] is None, l["emissao"]))
         g["quantidade"] = len(g["linhas"])
+    # O grupo sem unidade reconhecida vai por ultimo, como no Painel de
+    # Disparo: ele nao e uma filial, e um aviso de conferencia.
     return sorted(grupos.values(),
-                  key=lambda g: (-g["quantidade"], g["transportadora"]))
+                  key=lambda g: (g.get("unidade") == SEM_UNIDADE,
+                                 -g["quantidade"], g["transportadora"]))
 
 
 def contar_cancelados(linhas):
@@ -316,14 +358,21 @@ def _sem_acento(texto):
     return cru.strip("_")
 
 
-def nome_do_anexo(transportadora, referencia):
+def nome_do_anexo(transportadora, referencia, unidade=""):
     """Nome do arquivo que o transportador recebe.
 
     Leva o nome dele e o periodo porque o anexo e arquivado no e-mail: sem
     isso, dois fechamentos seguidos chegam como "relacao.xlsx" e quem recebe
     nao sabe qual e qual.
+
+    E leva a UNIDADE porque desde a separacao por filial o mesmo parceiro
+    recebe uma cobranca por unidade. Os arquivos sao gravados em disco antes
+    de o Outlook ler: com o mesmo nome, a relacao do segundo grupo
+    sobrescrevia a do primeiro, e as duas filiais podiam cobrar com a mesma
+    planilha anexada.
     """
-    partes = [PREFIXO_ARQUIVO_ANEXO, _sem_acento(transportadora)[:60],
+    sigla = _sem_acento(str(unidade or "").split(" - ")[0]).strip()
+    partes = [PREFIXO_ARQUIVO_ANEXO, sigla, _sem_acento(transportadora)[:60],
               _sem_acento(referencia)[:40]]
     return "_".join(p for p in partes if p) + ".xlsx"
 
@@ -339,7 +388,8 @@ def gerar_planilha(grupo, dados, pasta):
     try:
         os.makedirs(pasta, exist_ok=True)
         caminho = os.path.join(
-            pasta, nome_do_anexo(grupo.get("transportadora"), referencia))
+            pasta, nome_do_anexo(grupo.get("transportadora"), referencia,
+                                 grupo.get("unidade")))
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = ABA_ANEXO
