@@ -3656,7 +3656,12 @@ checar("a release sai como pre-lancamento no modo teste",
 # link do README continua servindo a versao ANTERIOR enquanto as maquinas que
 # ja tem o app atualizam pela tabela. Duas versoes em campo ao mesmo tempo.
 checar("uma release de teste aprovada deixa de ser pre-lancamento",
-       'json={"prerelease": False}' in _src_release, True)
+       '"prerelease": False' in _src_release, True)
+# prerelease e make_latest sao campos separados, e o GitHub nao deduz um do
+# outro: tirar so a marca de pre-lancamento deixou o link do README servindo
+# a versao anterior enquanto a nova ja estava registrada. Aconteceu na 37.8.
+checar("e passa a ser a mais recente para o link do time",
+       '"make_latest": "true"' in _src_release, True)
 checar("e so quando a publicacao nao e de teste",
        'release.get("prerelease") and not teste' in _src_release, True)
 # Procurar o texto "raise SystemExit" nao basta: trocar a condicao por

@@ -210,9 +210,15 @@ def publicar_release(repo, token, versao, notas, pacote, nome_asset, sha,
         # baixasse do zero pegaria outra coisa: duas versoes em campo, sem
         # nada na tela dizendo isso.
         if release.get("prerelease") and not teste:
+            # make_latest junto, e nao so prerelease: sao dois campos, e o
+            # GitHub nao deduz um do outro. Tirar a marca de pre-lancamento
+            # sozinha deixou /releases/latest/download servindo a versao
+            # ANTERIOR, mesmo com a nova ja registrada - conferido na 37.8,
+            # onde o link do README continuou na 37.7 ate este campo ir junto.
             r_patch = requests.patch(
                 f"{API_GITHUB}/repos/{repo}/releases/{release['id']}",
-                headers=cab, timeout=30, json={"prerelease": False},
+                headers=cab, timeout=30,
+                json={"prerelease": False, "make_latest": "true"},
             )
             if r_patch.status_code >= 300:
                 raise SystemExit(

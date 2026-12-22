@@ -563,6 +563,20 @@ igual e faz o registro voltar a acontecer.
 Quem vai testar usa a URL com a tag, que aparece no fim da publicação. Aprovada,
 publique de novo **sem** `--teste` para liberar ao time.
 
+Promover de volta mexe em **dois** campos da release, e o GitHub não deduz um
+do outro:
+
+| Campo | O que ele governa |
+| --- | --- |
+| `prerelease: false` | a release deixa de ser marcada como prévia |
+| `make_latest: "true"` | é ela que `/releases/latest/download` passa a servir |
+
+Na 37.8 só o primeiro foi enviado, e o resultado foi o pior dos dois mundos: a
+versão ficou registrada em `app_versoes` — então quem já tinha o app atualizou —
+enquanto o link do README continuou entregando a 37.7 para quem baixasse do
+zero. Duas versões em campo ao mesmo tempo, sem nada na tela dizendo isso.
+Hoje os dois campos vão juntos, e há teste para o segundo.
+
 ### Quem está na 35.1 ou 35.2 precisa baixar à mão
 
 Aquelas versões distribuíam um `.exe` solto e o atualizador delas só sabe
