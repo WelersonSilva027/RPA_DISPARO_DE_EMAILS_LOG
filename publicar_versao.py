@@ -185,7 +185,8 @@ def repositorio_do_git():
     return caminho.removesuffix(".git").strip("/")
 
 
-def publicar_release(repo, token, versao, notas, pacote, nome_asset, sha):
+def publicar_release(repo, token, versao, notas, pacote, nome_asset, sha,
+                     teste=False):
     """Cria (ou reusa) a Release da versao e sobe o pacote como asset.
 
     Devolve a URL com a tag, que e imutavel: e ela que vai para app_versoes,
@@ -206,7 +207,10 @@ def publicar_release(repo, token, versao, notas, pacote, nome_asset, sha):
             f"{API_GITHUB}/repos/{repo}/releases", headers=cab, timeout=60,
             json={"tag_name": tag, "name": f"Versao {versao}",
                   "body": notas or f"Versao {versao}.", "draft": False,
-                  "prerelease": False},
+                  # Pre-lancamento nao entra no /releases/latest/download: e
+                  # isso que mantem o time na versao estavel enquanto se
+                  # testa esta aqui. Quem testa usa a URL com a tag.
+                  "prerelease": bool(teste)},
         )
         if r.status_code >= 300:
             raise SystemExit(f"Falha ao criar a release ({r.status_code}): {r.text[:300]}")
@@ -253,6 +257,9 @@ def main():
     ap.add_argument("--notas", default="", help="o que mudou nesta versao (aparece para o usuario)")
     ap.add_argument("--obrigatoria", action="store_true", help="forca a atualizacao sem perguntar")
     ap.add_argument("--dry-run", action="store_true", help="confere tudo sem enviar")
+    ap.add_argument("--teste", action="store_true",
+                    help="canal de teste: publica como pre-lancamento e NAO registra "
+                         "a versao, entao o time continua na versao estavel")
     args = ap.parse_args()
 
     arquivos_env, chaves_env = carregar_env()
@@ -315,7 +322,10 @@ Ele fica so com quem faz o build, nunca dentro do aplicativo."""
         )
 
     chave = os.environ.get("SUPABASE_SERVICE_KEY", "").strip()
-    if not chave:
+    if not chave and args.teste:
+        # No canal de teste nada e registrado, entao a chave de escrita nao faz falta.
+        chave = ""
+    elif not chave:
         raise SystemExit(
             "Defina SUPABASE_SERVICE_KEY no .env (ou no ambiente), com a service_role key.\n"
             "Ela fica em Supabase > Project Settings > API > service_role.\n"
@@ -326,7 +336,18 @@ Ele fica so com quem faz o build, nunca dentro do aplicativo."""
 
     print("Publicando a Release no GitHub...")
     url_download = publicar_release(repo, token, versao, args.notas,
-                                    pacote, NOME_ESTAVEL, sha)
+                                    pacote, NOME_ESTAVEL, sha, teste=args.teste)
+
+    if args.teste:
+        print()
+        print("CANAL DE TESTE - a versao NAO foi registrada.")
+        print("O time continua recebendo a versao estavel; ninguem e atualizado por esta.")
+        print()
+        print("Link para testar (so quem tiver este endereco):")
+        print("  ", url_download)
+        print()
+        print("Quando aprovar, publique de novo SEM --teste para liberar ao time.")
+        return
 
     print("Registrando a versao...")
     linha = {

@@ -537,6 +537,32 @@ em `teste_importador.py` ("ordem das entradas no pacote publicado").
 Use `--dry-run` para revisar sem enviar, e `--obrigatoria` para uma correção
 crítica que não deve ser adiada.
 
+#### Canal de teste: `--teste`
+
+Publicar uma versão aqui chega a todo mundo, porque o app se atualiza sozinho.
+Para provar uma versão antes disso existe `--teste`:
+
+```
+python publicar_versao.py --teste --notas "experimento de fluidez"
+```
+
+Ele muda duas coisas, e as duas importam por motivos diferentes:
+
+- A release sai marcada como **pré-lançamento**. O GitHub não serve
+  pré-lançamentos em `/releases/latest/download`, então o link fixo do README
+  continua entregando a versão estável.
+- A versão **não é registrada** em `app_versoes`. É esse registro que faz o app
+  instalado ver uma versão nova e se oferecer para atualizar; sem ele, nenhuma
+  máquina é tocada.
+
+Perder qualquer uma das duas manda a versão em prova para o time inteiro, e por
+isso as duas têm teste — inclusive um que olha a árvore do `publicar_versao.py`
+e não o texto: trocar `if args.teste:` por `if False:` deixa a letra quase
+igual e faz o registro voltar a acontecer.
+
+Quem vai testar usa a URL com a tag, que aparece no fim da publicação. Aprovada,
+publique de novo **sem** `--teste` para liberar ao time.
+
 ### Quem está na 35.1 ou 35.2 precisa baixar à mão
 
 Aquelas versões distribuíam um `.exe` solto e o atualizador delas só sabe
@@ -691,6 +717,68 @@ disparar em duplicidade.
 
 Quando a rede está fora do ar, a hora da tentativa é marcada do mesmo jeito.
 Sem isso cada troca de tela esperaria o tempo limite de novo.
+
+#### Montar fora da tela (37.8)
+
+Sobrou uma quinta causa, que só apareceu ao medir de novo em dezembro: a
+**Parametrização de EDI levava de 6 a 11 segundos**, e 70% disso era um único
+método rodando 60 vezes — `_menu_sistema`, que cria um `CTkOptionMenu` por
+linha da prévia.
+
+O estranho é que 60 `CTkOptionMenu` criados num quadro vazio custam 0,96s. Na
+tela, custavam 9,58s. A diferença não está no widget, está em **onde** ele
+entra: cada widget inserido num container visível faz o Tk remedir tudo que já
+está ali, e dentro de um `CTkScrollableFrame` a área de rolagem é refeita a
+cada vez. Medido isoladamente, o mesmo conteúdo custa 4,4× mais num scrollable
+do que num frame comum.
+
+`App.montagem_rapida` tira o trecho da tela, deixa a montagem acontecer e o
+devolve no fim. O conteúdo é idêntico; o que muda é o número de recálculos, de
+um por widget para um no final.
+
+| Tela | antes | depois |
+| --- | --- | --- |
+| Parametrização de EDI | 6,44s | **1,63s** |
+
+As demais telas já abriam abaixo de 1s e ficaram dentro do ruído de medição —
+nem melhora nem piora detectável. O ganho é de uma tela só, que era justamente
+a que travava.
+
+Duas tentativas foram medidas e descartadas, e ficam registradas porque as duas
+pareciam melhores no papel:
+
+- **Mexer nos `<Configure>` internos do CustomTkinter** para suspender o
+  recálculo: ficou 31% mais lento, além de depender da tripa do widget.
+- **Esconder a área de conteúdo inteira** em vez do trecho: em laboratório
+  pareceu a melhor opção (0,93s contra 1,44s), e no app foi a pior de todas —
+  devolver o painel obriga o Tk a remedir tudo que está nele, gráficos
+  inclusive, e a Parametrização saltou de 2,7s para 11,2s. **O recorte pequeno
+  ganha por ser pequeno.** Medir em laboratório não substituiu medir no app.
+
+#### Pausa entre envios, sem congelar (37.8)
+
+Os disparos esperam cinco segundos entre um e-mail e outro, para o Outlook não
+receber tudo em rajada. A espera era um `time.sleep(5)` puro, que para o laço
+de eventos do Tk: num lote de dez e-mails, eram cinquenta segundos de janela
+branca e "não respondendo" — bem no momento em que a pessoa mais quer ver o
+andamento. `App.respiro` espera o mesmo tanto, fatiado de 50 em 50ms, e a cada
+fatia a interface processa o que está na fila.
+
+Essa pausa roda **dentro do `try` de cada envio**, e isso tem uma consequência
+que custou uma falha para aprender: o que estourar ali cai no `except` do laço
+e aborta o lote. A primeira versão usava `time.monotonic()`, que o ambiente de
+ensaio não fornece, e **só o primeiro e-mail de dois saía** — sem erro visível,
+a filial seguinte simplesmente ficava sem cobrança. Hoje cada fatia é
+protegida: uma pausa que dá errado não cancela um disparo. Há teste para isso.
+
+#### Medir uma tela de cada vez
+
+As primeiras medições desta leva diziam que `show_painel` tinha piorado 77% —
+numa tela em que nada foi tocado. Abrir as onze telas no mesmo processo
+contamina a medida: cada uma deixa resíduo e as seguintes pagam por ele. Os
+números acima vêm de **um processo por tela**, com o app recém-aberto, mediana
+de três execuções. Medir errado é pior do que não medir: o primeiro número
+mandava consertar uma tela que estava boa.
 
 #### Gráficos da Contabilização
 

@@ -16,6 +16,7 @@ import calendar
 import shutil
 import sys
 import time
+from contextlib import contextmanager
 from PIL import Image
 from supabase_sync import SupabaseSync
 import importador_transportadoras as imp_transp
@@ -224,7 +225,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "37.7"
+VERSAO_APP = "37.8"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -667,6 +668,90 @@ class AppLogistica(ctk.CTk):
             outro.configure(fg_color="transparent", text_color=COLOR_TEXT_MENU)
         btn.configure(fg_color=COLOR_MENU_ATIVO, text_color="#FFFFFF")
         comando()
+
+    def respiro(self, segundos=5):
+        """Pausa entre dois envios, sem congelar a janela.
+
+        O Outlook enfileira melhor quando os e-mails nao saem em rajada, e
+        por isso existe a pausa. O problema nunca foi esperar, foi COMO: um
+        `time.sleep` para o laco de eventos do Tk, e a janela deixa de
+        redesenhar, nao aceita rolagem e o Windows a marca como "nao
+        respondendo". Num lote de dez e-mails eram cinquenta segundos assim,
+        bem no momento em que a pessoa mais quer ver o andamento.
+
+        A espera continua a mesma; o que muda e que ela vai fatiada, e a cada
+        fatia a interface processa o que estiver na fila.
+
+        Tudo aqui dentro e protegido, e de proposito: estas chamadas ficam
+        dentro do `try` de cada envio, entao uma falha nesta pausa cairia no
+        `except` do laco e abortaria o restante do lote. Ja aconteceu - a
+        primeira versao usava time.monotonic() e so o primeiro e-mail saiu.
+        Uma pausa que da errado nao pode cancelar um disparo.
+        """
+        fatia = 0.05
+        for _ in range(max(int(segundos / fatia), 0)):
+            try:
+                self.update()
+                time.sleep(fatia)
+            except Exception:
+                # Janela fechada no meio do lote, ou relogio substituido.
+                return
+
+    @contextmanager
+    def montagem_rapida(self, container):
+        """Tira o container da tela enquanto ele e preenchido, e devolve no fim.
+
+        Cada widget que entra num container visivel faz o Tk recalcular o
+        tamanho de tudo que ja esta ali. Num CTkScrollableFrame isso custa
+        ainda mais caro, porque a area de rolagem e refeita a cada vez: nas
+        medidas deste projeto, 60 linhas com um seletor cada custaram 6,0s
+        montadas na tela contra 1,2s montadas fora dela - a mesma tela, 80%
+        mais rapida, porque o recalculo passa de um por widget para um no fim.
+
+        Nao muda uma linha do que e criado, so a ordem: enche primeiro,
+        mostra depois. Sai pelo `finally` para que uma falha no meio da
+        montagem nao deixe a tela sem o container.
+        """
+        # Quem recebe os widgets costuma ser o miolo de um CTkScrollableFrame,
+        # e esse miolo vive dentro de um canvas: grid_remove e pack_forget nao
+        # valem nele. Subimos ate o primeiro ancestral que o pack ou o grid
+        # conhecem - na pratica a area de rolagem do proprio scrollable.
+        #
+        # Ja tentamos esconder a area de conteudo inteira, que em laboratorio
+        # pareceu melhor (0,93s contra 1,44s). No app e muito pior: devolver o
+        # painel inteiro obriga o Tk a remedir tudo que esta nele, graficos
+        # inclusive, e a Parametrizacao saltou de 2,7s para 11,2s. O recorte
+        # pequeno ganha justamente por ser pequeno.
+        alvo, gerente = container, ""
+        for _ in range(5):
+            try:
+                gerente = alvo.winfo_manager()
+            except Exception:
+                gerente = ""
+            if gerente in ("grid", "pack") or alvo.master is None:
+                break
+            alvo = alvo.master
+
+        info = None
+        try:
+            if gerente == "grid":
+                # grid_remove guarda as opcoes de posicao; grid() as devolve.
+                alvo.grid_remove()
+            elif gerente == "pack":
+                # pack_forget esquece tudo, entao as opcoes vao na mao.
+                info = alvo.pack_info()
+                alvo.pack_forget()
+            # Quem entra no `with` recebe o container que pediu, nunca o
+            # ancestral que escondemos: e nele que os widgets sao criados.
+            yield container
+        finally:
+            try:
+                if gerente == "grid":
+                    alvo.grid()
+                elif gerente == "pack" and info is not None:
+                    alvo.pack(**info)
+            except Exception:
+                pass
 
     def limpar_main_frame(self):
         for widget in self.main_frame.winfo_children():
@@ -1892,8 +1977,7 @@ class AppLogistica(ctk.CTk):
                         destinatarios=self._texto_destinatarios(email_to, email_cc))
                     self.log(f"✅ Enviado: {t} ({len(df_t)} notas · {unidade})")
                     count += 1
-                    self.update()
-                    time.sleep(5)
+                    self.respiro()
                 except Exception as e:
                     self.log(f"❌ Erro ao enviar para {t} ({unidade}): {e}")
         self.log(f"--- FIM: {count} enviados. ---")
@@ -2337,32 +2421,33 @@ class AppLogistica(ctk.CTk):
             self.opt_transp_prev.set("Sem dados")
             self.btn_send_one_prev.configure(state="disabled")
 
-        for w in self.scroll_prev.winfo_children():
-            w.destroy()
+        with self.montagem_rapida(self.scroll_prev):
+            for w in self.scroll_prev.winfo_children():
+                w.destroy()
 
-        if self.df_preventivo.empty:
-            self.aviso_vazio(self.scroll_prev, "Nada vencendo neste per\u00edodo",
-                             "Aumente o prazo acima para olhar mais adiante.")
-            self.btn_send_prev.configure(state="disabled", text="Nada a cobrar")
-            return
+            if self.df_preventivo.empty:
+                self.aviso_vazio(self.scroll_prev, "Nada vencendo neste per\u00edodo",
+                                 "Aumente o prazo acima para olhar mais adiante.")
+                self.btn_send_prev.configure(state="disabled", text="Nada a cobrar")
+                return
 
-        total_notas = len(self.df_preventivo)
-        self.btn_send_prev.configure(
-            state="normal", text=f"Disparar todas ({total_notas} notas)")
+            total_notas = len(self.df_preventivo)
+            self.btn_send_prev.configure(
+                state="normal", text=f"Disparar todas ({total_notas} notas)")
 
-        quadro = self.moldura_tabela(self.scroll_prev)
-        self.cabecalho_tabela(quadro, self.COLUNAS_PREVENTIVO)
+            quadro = self.moldura_tabela(self.scroll_prev)
+            self.cabecalho_tabela(quadro, self.COLUNAS_PREVENTIVO)
 
-        for _, r in self.df_preventivo.iterrows():
-            nome = str(r['Transportadora'])
-            nome = nome[:28] + ".." if len(nome) > 28 else nome
-            hoje = r['Dias Restantes'] == 0
-            vence = "Hoje" if hoje else f"{int(r['Dias Restantes'])} dias"
-            self.linha_tabela(
-                quadro, self.COLUNAS_PREVENTIVO,
-                [nome, r['NF'], r['Destino'], vence],
-                cores={3: COLOR_ERROR if hoje else COLOR_TEXTO_SUAVE},
-                destaque=(3,))
+            for _, r in self.df_preventivo.iterrows():
+                nome = str(r['Transportadora'])
+                nome = nome[:28] + ".." if len(nome) > 28 else nome
+                hoje = r['Dias Restantes'] == 0
+                vence = "Hoje" if hoje else f"{int(r['Dias Restantes'])} dias"
+                self.linha_tabela(
+                    quadro, self.COLUNAS_PREVENTIVO,
+                    [nome, r['NF'], r['Destino'], vence],
+                    cores={3: COLOR_ERROR if hoje else COLOR_TEXTO_SUAVE},
+                    destaque=(3,))
 
     def acao_disparar_preventivo_geral(self):
         if self.df_preventivo is None or self.df_preventivo.empty: return
@@ -2416,8 +2501,7 @@ class AppLogistica(ctk.CTk):
                         destinatarios=self._texto_destinatarios(email_to, email_cc))
                     self.log(f"✅ Preventivo enviado: {t} ({len(df_t)} notas · {unidade})")
                     count += 1
-                    self.update()
-                    time.sleep(5)
+                    self.respiro()
                 # O "except: pass" que estava aqui engolia a falha inteira: o
                 # e-mail nao saia e ninguem ficava sabendo, nem pelo log.
                 except Exception as e:
@@ -2473,8 +2557,7 @@ class AppLogistica(ctk.CTk):
                          f"({len(df_u)} notas · {unidade}).")
                 enviados += 1
                 if len(por_unidade) > 1:
-                    self.update()
-                    time.sleep(5)
+                    self.respiro()
             except Exception as e:
                 messagebox.showerror("Erro", str(e))
                 return
@@ -2780,56 +2863,57 @@ class AppLogistica(ctk.CTk):
         Transportes" sao um destino so para o disparo e viravam duas linhas
         aqui, dando a entender que havia dois cadastros a manter.
         """
-        for w in self.scroll_cad.winfo_children():
-            w.destroy()
+        with self.montagem_rapida(self.scroll_cad):
+            for w in self.scroll_cad.winfo_children():
+                w.destroy()
 
-        grupos = self.grupos_transportadoras()
-        contagem = cad_transp.contar(grupos)
-        unidas = contagem["grafias"] - contagem["total"]
-        resumo = f"{contagem['total']} transportadoras"
-        if unidas:
-            resumo += f" · {unidas} grafias repetidas unidas"
-        if contagem[cad_transp.SEM_CONTATO]:
-            resumo += f"\n⚠️ {contagem[cad_transp.SEM_CONTATO]} sem e-mail cadastrado"
-        self.lbl_resumo_transp.configure(text=resumo)
+            grupos = self.grupos_transportadoras()
+            contagem = cad_transp.contar(grupos)
+            unidas = contagem["grafias"] - contagem["total"]
+            resumo = f"{contagem['total']} transportadoras"
+            if unidas:
+                resumo += f" · {unidas} grafias repetidas unidas"
+            if contagem[cad_transp.SEM_CONTATO]:
+                resumo += f"\n⚠️ {contagem[cad_transp.SEM_CONTATO]} sem e-mail cadastrado"
+            self.lbl_resumo_transp.configure(text=resumo)
 
-        visiveis = cad_transp.filtrar(grupos, filtro, self._situacao_escolhida())
-        selecionada = getattr(self, "transp_selecionada", None)
+            visiveis = cad_transp.filtrar(grupos, filtro, self._situacao_escolhida())
+            selecionada = getattr(self, "transp_selecionada", None)
 
-        for grupo in visiveis[:self.LIMITE_LISTA_TRANSP]:
-            nome = grupo["nome"]
-            situacao = grupo["situacao"]
-            marcada = nome == selecionada
-            # Corta com reticencias em vez de truncar seco: sem o sinal,
-            # "ACCERT TRANSPORTES E LOGISTICA" vira "ACCERT TRANSPORTES E
-            # LOGISTICA" cortado e parece outro cadastro.
-            curto = nome if len(nome) <= 28 else nome[:27] + "…"
-            rotulo = f" {cad_transp.MARCA_SITUACAO[situacao]}  {curto}"
-            if len(grupo["variantes"]) > 1:
-                rotulo += f"  ({len(grupo['variantes'])}×)"
-            # So o que exige acao ganha cor: pintar as quatro situacoes
-            # deixaria a lista inteira colorida e nada saltaria aos olhos.
-            if marcada:
-                cor = COLOR_SIDEBAR
-            elif situacao == cad_transp.SEM_CONTATO:
-                cor = COLOR_ERROR
-            else:
-                cor = COLOR_TEXTO
-            ctk.CTkButton(
-                self.scroll_cad, text=rotulo, font=FONTE_CORPO, height=32,
-                anchor="w", corner_radius=8,
-                fg_color=COLOR_SUPERFICIE if marcada else "transparent",
-                text_color=cor, hover_color=COLOR_SUPERFICIE,
-                command=lambda x=nome: self.selecionar_transp(x)).pack(fill="x", pady=1)
+            for grupo in visiveis[:self.LIMITE_LISTA_TRANSP]:
+                nome = grupo["nome"]
+                situacao = grupo["situacao"]
+                marcada = nome == selecionada
+                # Corta com reticencias em vez de truncar seco: sem o sinal,
+                # "ACCERT TRANSPORTES E LOGISTICA" vira "ACCERT TRANSPORTES E
+                # LOGISTICA" cortado e parece outro cadastro.
+                curto = nome if len(nome) <= 28 else nome[:27] + "…"
+                rotulo = f" {cad_transp.MARCA_SITUACAO[situacao]}  {curto}"
+                if len(grupo["variantes"]) > 1:
+                    rotulo += f"  ({len(grupo['variantes'])}×)"
+                # So o que exige acao ganha cor: pintar as quatro situacoes
+                # deixaria a lista inteira colorida e nada saltaria aos olhos.
+                if marcada:
+                    cor = COLOR_SIDEBAR
+                elif situacao == cad_transp.SEM_CONTATO:
+                    cor = COLOR_ERROR
+                else:
+                    cor = COLOR_TEXTO
+                ctk.CTkButton(
+                    self.scroll_cad, text=rotulo, font=FONTE_CORPO, height=32,
+                    anchor="w", corner_radius=8,
+                    fg_color=COLOR_SUPERFICIE if marcada else "transparent",
+                    text_color=cor, hover_color=COLOR_SUPERFICIE,
+                    command=lambda x=nome: self.selecionar_transp(x)).pack(fill="x", pady=1)
 
-        if not visiveis:
-            ctk.CTkLabel(self.scroll_cad, text="Nenhum resultado.", font=FONTE_APOIO,
-                         text_color=COLOR_TEXTO_SUAVE).pack(pady=14)
-        elif len(visiveis) > self.LIMITE_LISTA_TRANSP:
-            ctk.CTkLabel(
-                self.scroll_cad,
-                text=f"+{len(visiveis) - self.LIMITE_LISTA_TRANSP} não exibidas.\nUse a busca.",
-                font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE).pack(pady=10)
+            if not visiveis:
+                ctk.CTkLabel(self.scroll_cad, text="Nenhum resultado.", font=FONTE_APOIO,
+                             text_color=COLOR_TEXTO_SUAVE).pack(pady=14)
+            elif len(visiveis) > self.LIMITE_LISTA_TRANSP:
+                ctk.CTkLabel(
+                    self.scroll_cad,
+                    text=f"+{len(visiveis) - self.LIMITE_LISTA_TRANSP} não exibidas.\nUse a busca.",
+                    font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE).pack(pady=10)
 
     def _grupo_de(self, nome):
         """Grupo a que uma grafia pertence."""
@@ -3718,88 +3802,89 @@ class AppLogistica(ctk.CTk):
         if not hasattr(self, "quadro_previa_comprov") or \
                 not self.quadro_previa_comprov.winfo_exists():
             return
-        for w in self.quadro_previa_comprov.winfo_children():
-            w.destroy()
+        with self.montagem_rapida(self.quadro_previa_comprov):
+            for w in self.quadro_previa_comprov.winfo_children():
+                w.destroy()
 
-        if self.df_comprovantes is None:
+            if self.df_comprovantes is None:
+                self.lbl_arquivo_comprov.configure(
+                    text="Nenhuma planilha carregada.", text_color=COLOR_TEXTO_SUAVE)
+                self.btn_comprov_lote.configure(state="disabled")
+                return
+
             self.lbl_arquivo_comprov.configure(
-                text="Nenhuma planilha carregada.", text_color=COLOR_TEXTO_SUAVE)
-            self.btn_comprov_lote.configure(state="disabled")
-            return
+                text=f"{len(self.df_comprovantes)} linhas · "
+                     f"{getattr(self, 'origem_comprovantes', 'planilha')}",
+                text_color=COLOR_SUCCESS)
 
-        self.lbl_arquivo_comprov.configure(
-            text=f"{len(self.df_comprovantes)} linhas · "
-                 f"{getattr(self, 'origem_comprovantes', 'planilha')}",
-            text_color=COLOR_SUCCESS)
+            grupos = self._grupos_comprovantes()
+            if grupos is None:
+                self.lbl_resumo_comprov.configure(
+                    text="A planilha não tem as colunas de transportadora, situação, "
+                         "data de entrega e CTe. Confira o arquivo.",
+                    text_color=COLOR_ERROR)
+                self.btn_comprov_lote.configure(state="disabled")
+                self.opt_transp_comprov.configure(values=["Carregue a planilha..."])
+                self.opt_transp_comprov.set("Carregue a planilha...")
+                return
 
-        grupos = self._grupos_comprovantes()
-        if grupos is None:
+            self._grupos_comprov_atual = grupos
+            resumo = comp.resumir(grupos)
+            if not grupos:
+                self.lbl_resumo_comprov.configure(
+                    text="Nenhuma entrega a cobrar neste período — ou os comprovantes "
+                         "já foram solicitados.", text_color=COLOR_TEXTO_SUAVE)
+                self.btn_comprov_lote.configure(state="disabled")
+                self.opt_transp_comprov.configure(values=["Nada a cobrar"])
+                self.opt_transp_comprov.set("Nada a cobrar")
+                return
+
             self.lbl_resumo_comprov.configure(
-                text="A planilha não tem as colunas de transportadora, situação, "
-                     "data de entrega e CTe. Confira o arquivo.",
-                text_color=COLOR_ERROR)
-            self.btn_comprov_lote.configure(state="disabled")
-            self.opt_transp_comprov.configure(values=["Carregue a planilha..."])
-            self.opt_transp_comprov.set("Carregue a planilha...")
-            return
+                text=f"{resumo['documentos']} comprovante(s) a pedir de "
+                     f"{resumo['transportadoras']} transportadora(s).",
+                text_color=COLOR_TEXTO)
+            self.btn_comprov_lote.configure(state="normal")
 
-        self._grupos_comprov_atual = grupos
-        resumo = comp.resumir(grupos)
-        if not grupos:
-            self.lbl_resumo_comprov.configure(
-                text="Nenhuma entrega a cobrar neste período — ou os comprovantes "
-                     "já foram solicitados.", text_color=COLOR_TEXTO_SUAVE)
-            self.btn_comprov_lote.configure(state="disabled")
-            self.opt_transp_comprov.configure(values=["Nada a cobrar"])
-            self.opt_transp_comprov.set("Nada a cobrar")
-            return
+            nomes = [n for n, _ in resumo["por_transportadora"]]
+            self.opt_transp_comprov.configure(values=nomes)
+            self.opt_transp_comprov.set(nomes[0])
 
-        self.lbl_resumo_comprov.configure(
-            text=f"{resumo['documentos']} comprovante(s) a pedir de "
-                 f"{resumo['transportadoras']} transportadora(s).",
-            text_color=COLOR_TEXTO)
-        self.btn_comprov_lote.configure(state="normal")
+            quadro = self.moldura_tabela(self.quadro_previa_comprov)
+            colunas = self.COLUNAS_PREVIA_COMPROV
+            self.cabecalho_tabela(quadro, colunas)
+            self.marcas_sistema = {}
+            for nome, qtd in resumo["por_transportadora"][:self.LIMITE_PREVIA_COMPROV]:
+                unidades = comp.unidades_do_grupo(grupos[nome])
+                texto_contato, cor_contato = self._situacao_contato(nome, grupos[nome])
+                self.linha_tabela(
+                    quadro, colunas,
+                    [nome, contab.numero(qtd), ", ".join(unidades),
+                     texto_contato, ""],
+                    cores={1: COLOR_SIDEBAR, 3: cor_contato},
+                    destaque=(1,),
+                    widgets={
+                        4: lambda pai, n=nome: self._menu_sistema(pai, n)})
+            sobra = len(resumo["por_transportadora"]) - self.LIMITE_PREVIA_COMPROV
+            if sobra > 0:
+                ctk.CTkLabel(self.quadro_previa_comprov,
+                             text=f"+ {sobra} transportadora(s) não listada(s) aqui, "
+                                  f"mas incluída(s) no disparo.",
+                             font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+                             anchor="w").pack(fill="x", pady=(6, 0))
 
-        nomes = [n for n, _ in resumo["por_transportadora"]]
-        self.opt_transp_comprov.configure(values=nomes)
-        self.opt_transp_comprov.set(nomes[0])
-
-        quadro = self.moldura_tabela(self.quadro_previa_comprov)
-        colunas = self.COLUNAS_PREVIA_COMPROV
-        self.cabecalho_tabela(quadro, colunas)
-        self.marcas_sistema = {}
-        for nome, qtd in resumo["por_transportadora"][:self.LIMITE_PREVIA_COMPROV]:
-            unidades = comp.unidades_do_grupo(grupos[nome])
-            texto_contato, cor_contato = self._situacao_contato(nome, grupos[nome])
-            self.linha_tabela(
-                quadro, colunas,
-                [nome, contab.numero(qtd), ", ".join(unidades),
-                 texto_contato, ""],
-                cores={1: COLOR_SIDEBAR, 3: cor_contato},
-                destaque=(1,),
-                widgets={
-                    4: lambda pai, n=nome: self._menu_sistema(pai, n)})
-        sobra = len(resumo["por_transportadora"]) - self.LIMITE_PREVIA_COMPROV
-        if sobra > 0:
-            ctk.CTkLabel(self.quadro_previa_comprov,
-                         text=f"+ {sobra} transportadora(s) não listada(s) aqui, "
-                              f"mas incluída(s) no disparo.",
-                         font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
-                         anchor="w").pack(fill="x", pady=(6, 0))
-
-        ocultos = getattr(self, "_ocultos_routech", [])
-        if ocultos:
-            docs = sum(q for _n, q in ocultos)
-            nomes = ", ".join(n for n, _q in ocultos[:3])
-            if len(ocultos) > 3:
-                nomes += f" e mais {len(ocultos) - 3}"
-            ctk.CTkLabel(
-                self.quadro_previa_comprov,
-                text=f"🚚 {len(ocultos)} transportadora(s) de fora por usarem "
-                     f"ROUTECH ({docs} CT-e): {nomes}. O canhoto delas vem pelo "
-                     f"sistema — ligue a chave acima para cobrar assim mesmo.",
-                font=FONTE_APOIO, text_color=COLOR_INFO, anchor="w",
-                wraplength=self.px(760), justify="left").pack(fill="x", pady=(6, 0))
+            ocultos = getattr(self, "_ocultos_routech", [])
+            if ocultos:
+                docs = sum(q for _n, q in ocultos)
+                nomes = ", ".join(n for n, _q in ocultos[:3])
+                if len(ocultos) > 3:
+                    nomes += f" e mais {len(ocultos) - 3}"
+                ctk.CTkLabel(
+                    self.quadro_previa_comprov,
+                    text=f"🚚 {len(ocultos)} transportadora(s) de fora por usarem "
+                         f"ROUTECH ({docs} CT-e): {nomes}. O canhoto delas vem pelo "
+                         f"sistema — ligue a chave acima para cobrar assim mesmo.",
+                    font=FONTE_APOIO, text_color=COLOR_INFO, anchor="w",
+                    wraplength=self.px(760), justify="left").pack(fill="x", pady=(6, 0))
 
     def _caixa_marca(self, pai, variavel, acao=None):
         """Caixa de marcacao do tamanho de uma celula de tabela."""
@@ -4349,8 +4434,7 @@ class AppLogistica(ctk.CTk):
             if enviados:
                 # Respiro entre dois e-mails da mesma transportadora, igual ao
                 # do lote: o Outlook enfileira melhor do que em rajada.
-                self.update()
-                time.sleep(5)
+                self.respiro()
             self._enviar_lote_comprovante(transportadora, lote, email_cc)
             enviados += 1
         return enviados
@@ -4425,8 +4509,7 @@ class AppLogistica(ctk.CTk):
                              f"({len(linhas)} CT-e" +
                              (f", {saiu} e-mails por unidade)." if saiu > 1 else ")."))
                     enviados += saiu
-                    self.update()
-                    time.sleep(5)
+                    self.respiro()
             except Exception as e:
                 self.log(f"❌ Falha ao solicitar de {transportadora}: {e}")
         self.log(f"🚀 Solicitação em lote concluída. {enviados} e-mails enviados.")
@@ -4756,8 +4839,7 @@ class AppLogistica(ctk.CTk):
             if i:
                 # Mesmo respiro dos outros disparos em lote: o Outlook
                 # enfileira melhor do que em rajada.
-                self.update()
-                time.sleep(5)
+                self.respiro()
             try:
                 if self._enviar_parametrizacao(nome, modalidade):
                     enviados += 1
@@ -4932,36 +5014,40 @@ class AppLogistica(ctk.CTk):
         """Redesenha a lista de transportadoras com a coluna Sistema."""
         if not hasattr(self, "quadro_param") or not self.quadro_param.winfo_exists():
             return
-        for w in self.quadro_param.winfo_children():
-            w.destroy()
         pares = self._pares_parametrizacao()
         self.lbl_resumo_param.configure(
             text=f"{len(pares)} transportadora(s) no cadastro")
-        if not pares:
-            ctk.CTkLabel(self.quadro_param,
-                         text="Nenhuma transportadora com esse nome.",
-                         font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
-                         anchor="w").pack(fill="x")
-            return
-        quadro = self.moldura_tabela(self.quadro_param)
-        self.cabecalho_tabela(quadro, self.COLUNAS_PARAM)
-        self.marcas_sistema = {}
-        for nome, unidades in pares[:self.LIMITE_PARAM]:
-            tem_email = bool(self.emails_da_transportadora(nome))
-            self.linha_tabela(
-                quadro, self.COLUNAS_PARAM,
-                [nome, str(unidades), "ok" if tem_email else "sem e-mail", ""],
-                cores={2: COLOR_SUCCESS if tem_email else COLOR_ERROR},
-                widgets={3: lambda pai, n=nome: self._menu_sistema(pai, n)})
-        sobra = len(pares) - self.LIMITE_PARAM
-        if sobra > 0:
-            ctk.CTkLabel(
-                self.quadro_param,
-                text=f"+ {sobra} não listada(s) aqui. Use a busca para marcar "
-                     f"o sistema de uma delas — todas entram na janela de "
-                     f"escolha do disparo.",
-                font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
-                anchor="w").pack(fill="x", pady=(6, 0))
+        # Esta e a tela mais pesada do app: ate LIMITE_PARAM linhas, cada uma
+        # com um seletor de sistema. Montar fora da tela e o que a mantem
+        # instantanea - ver montagem_rapida.
+        with self.montagem_rapida(self.quadro_param):
+            for w in self.quadro_param.winfo_children():
+                w.destroy()
+            if not pares:
+                ctk.CTkLabel(self.quadro_param,
+                             text="Nenhuma transportadora com esse nome.",
+                             font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+                             anchor="w").pack(fill="x")
+                return
+            quadro = self.moldura_tabela(self.quadro_param)
+            self.cabecalho_tabela(quadro, self.COLUNAS_PARAM)
+            self.marcas_sistema = {}
+            for nome, unidades in pares[:self.LIMITE_PARAM]:
+                tem_email = bool(self.emails_da_transportadora(nome))
+                self.linha_tabela(
+                    quadro, self.COLUNAS_PARAM,
+                    [nome, str(unidades), "ok" if tem_email else "sem e-mail", ""],
+                    cores={2: COLOR_SUCCESS if tem_email else COLOR_ERROR},
+                    widgets={3: lambda pai, n=nome: self._menu_sistema(pai, n)})
+            sobra = len(pares) - self.LIMITE_PARAM
+            if sobra > 0:
+                ctk.CTkLabel(
+                    self.quadro_param,
+                    text=f"+ {sobra} não listada(s) aqui. Use a busca para marcar "
+                         f"o sistema de uma delas — todas entram na janela de "
+                         f"escolha do disparo.",
+                    font=FONTE_APOIO, text_color=COLOR_TEXTO_SUAVE,
+                    anchor="w").pack(fill="x", pady=(6, 0))
 
     # --- cobranca de faturas do fechamento ---
     # O fechamento do financeiro trava quando a transportadora nao manda a
@@ -5581,55 +5667,56 @@ class AppLogistica(ctk.CTk):
         """Redesenha o resumo e a tabela de parceiros da planilha."""
         if not hasattr(self, "quadro_tabela_fin") or not self.quadro_tabela_fin.winfo_exists():
             return
-        for w in self.quadro_tabela_fin.winfo_children():
-            w.destroy()
-        self.campos_email_fin = {}
+        with self.montagem_rapida(self.quadro_tabela_fin):
+            for w in self.quadro_tabela_fin.winfo_children():
+                w.destroy()
+            self.campos_email_fin = {}
 
-        grupos = self._grupos_financeiro()
-        if not grupos:
-            self.btn_disparar_fin.configure(state="disabled")
-            ctk.CTkLabel(self.quadro_tabela_fin,
-                         text="Importe a planilha para ver os parceiros.",
-                         font=FONTE_CORPO, text_color=COLOR_TEXTO_SUAVE).pack(
-                anchor="w", pady=10)
-            return
+            grupos = self._grupos_financeiro()
+            if not grupos:
+                self.btn_disparar_fin.configure(state="disabled")
+                ctk.CTkLabel(self.quadro_tabela_fin,
+                             text="Importe a planilha para ver os parceiros.",
+                             font=FONTE_CORPO, text_color=COLOR_TEXTO_SUAVE).pack(
+                    anchor="w", pady=10)
+                return
 
-        resumo = fin.resumo(grupos)
-        cancelados = getattr(self, "cancelados_fin", 0)
-        aviso = ""
-        if cancelados and not self.var_cancelados_fin.get():
-            aviso = (f" · {cancelados} CT-e cancelado(s) fora da conta — "
-                     "marque a caixa acima para incluí-los")
-        elif cancelados:
-            aviso = f" · com os {cancelados} cancelado(s) incluídos"
-        self.lbl_resumo_fin.configure(
-            text=f"{resumo['parceiros']} transportadora(s) · "
-                 f"{resumo['documentos']} CT-e sem fatura · "
-                 f"{fin.texto_valor(resumo['total'])}{aviso}")
+            resumo = fin.resumo(grupos)
+            cancelados = getattr(self, "cancelados_fin", 0)
+            aviso = ""
+            if cancelados and not self.var_cancelados_fin.get():
+                aviso = (f" · {cancelados} CT-e cancelado(s) fora da conta — "
+                         "marque a caixa acima para incluí-los")
+            elif cancelados:
+                aviso = f" · com os {cancelados} cancelado(s) incluídos"
+            self.lbl_resumo_fin.configure(
+                text=f"{resumo['parceiros']} transportadora(s) · "
+                     f"{resumo['documentos']} CT-e sem fatura · "
+                     f"{fin.texto_valor(resumo['total'])}{aviso}")
 
-        quadro = self.moldura_tabela(self.quadro_tabela_fin)
-        self.cabecalho_tabela(quadro, self.COLUNAS_FINANCEIRO)
-        for grupo in grupos:
-            nome = grupo["transportadora"]
-            if len(grupo["cnpjs"]) > 1:
-                nome += f"  ({len(grupo['cnpjs'])} CNPJs)"
+            quadro = self.moldura_tabela(self.quadro_tabela_fin)
+            self.cabecalho_tabela(quadro, self.COLUNAS_FINANCEIRO)
+            for grupo in grupos:
+                nome = grupo["transportadora"]
+                if len(grupo["cnpjs"]) > 1:
+                    nome += f"  ({len(grupo['cnpjs'])} CNPJs)"
 
-            def campo(master, g=grupo):
-                entry = ctk.CTkEntry(
-                    master, height=30, font=FONTE_CORPO,
-                    border_color=COLOR_BORDA, width=self.px(260),
-                    placeholder_text="faturamento@transportadora.com.br")
-                guardado = self.email_financeiro(g)
-                if guardado:
-                    entry.insert(0, guardado)
-                self.campos_email_fin[g["raiz"]] = entry
-                return entry
+                def campo(master, g=grupo):
+                    entry = ctk.CTkEntry(
+                        master, height=30, font=FONTE_CORPO,
+                        border_color=COLOR_BORDA, width=self.px(260),
+                        placeholder_text="faturamento@transportadora.com.br")
+                    guardado = self.email_financeiro(g)
+                    if guardado:
+                        entry.insert(0, guardado)
+                    self.campos_email_fin[g["raiz"]] = entry
+                    return entry
 
-            self.linha_tabela(
-                quadro, self.COLUNAS_FINANCEIRO,
-                [nome, grupo["quantidade"], fin.texto_valor(grupo["total"]), ""],
-                widgets={3: campo})
-        self.btn_disparar_fin.configure(state="normal")
+                self.linha_tabela(
+                    quadro, self.COLUNAS_FINANCEIRO,
+                    [nome, grupo["quantidade"], fin.texto_valor(grupo["total"]), ""],
+                    widgets={3: campo})
+            self.btn_disparar_fin.configure(state="normal")
 
     # --- teste de e-mails ---
     # Mandar o primeiro e-mail de um modelo novo direto para a transportadora
@@ -6193,40 +6280,42 @@ class AppLogistica(ctk.CTk):
         total = resumo["notas"] or 1
         ranking = resumo["por_transportadora"][:self.LIMITE_RANKING_ENVIOS]
         resto = len(resumo["por_transportadora"]) - len(ranking)
-        self._titulo_secao(
-            master, "Ranking por transportadora",
-            f"+ {resto} fora do top {self.LIMITE_RANKING_ENVIOS}." if resto > 0 else "")
+        # Duas tabelas de uma vez, ate LIMITE_RANKING + LIMITE_DETALHE linhas.
+        with self.montagem_rapida(master):
+            self._titulo_secao(
+                master, "Ranking por transportadora",
+                f"+ {resto} fora do top {self.LIMITE_RANKING_ENVIOS}." if resto > 0 else "")
 
-        quadro = self.moldura_tabela(master)
-        self.cabecalho_tabela(quadro, self.COLUNAS_RANKING_ENVIOS)
-        maior = ranking[0][2] if ranking else 0
-        for nome, disparos, notas, ultimo in ranking:
-            self.linha_tabela(
-                quadro, self.COLUNAS_RANKING_ENVIOS,
-                [nome, contab.numero(disparos), contab.numero(notas),
-                 self._barra_texto(notas, maior, notas / total * 100),
-                 contab.texto_data(ultimo)],
-                cores={2: COLOR_SIDEBAR, 3: COLOR_INFO}, destaque=(2,))
+            quadro = self.moldura_tabela(master)
+            self.cabecalho_tabela(quadro, self.COLUNAS_RANKING_ENVIOS)
+            maior = ranking[0][2] if ranking else 0
+            for nome, disparos, notas, ultimo in ranking:
+                self.linha_tabela(
+                    quadro, self.COLUNAS_RANKING_ENVIOS,
+                    [nome, contab.numero(disparos), contab.numero(notas),
+                     self._barra_texto(notas, maior, notas / total * 100),
+                     contab.texto_data(ultimo)],
+                    cores={2: COLOR_SIDEBAR, 3: COLOR_INFO}, destaque=(2,))
 
-        mostrados = eventos[:self.LIMITE_DETALHE_ENVIOS]
-        sobra = len(eventos) - len(mostrados)
-        self._titulo_secao(
-            master, "Disparos do recorte",
-            f"Os {len(mostrados)} mais recentes de {contab.numero(len(eventos))}."
-            if sobra > 0 else "")
+            mostrados = eventos[:self.LIMITE_DETALHE_ENVIOS]
+            sobra = len(eventos) - len(mostrados)
+            self._titulo_secao(
+                master, "Disparos do recorte",
+                f"Os {len(mostrados)} mais recentes de {contab.numero(len(eventos))}."
+                if sobra > 0 else "")
 
-        detalhe = self.moldura_tabela(master)
-        self.cabecalho_tabela(detalhe, self.COLUNAS_DETALHE_ENVIOS)
-        for ev in mostrados:
-            self.linha_tabela(
-                detalhe, self.COLUNAS_DETALHE_ENVIOS,
-                [("⚠️ " if ev["pendente"] else "") + ev["data"], ev["hora"],
-                 ev["transportadora"], contab.ROTULO_TIPO.get(ev["tipo"], ev["tipo"]),
-                 ev["unidade"], contab.numero(ev["qtd_notas"]), ev["usuario"],
-                 ev["destinatarios"] or self.SEM_RASTRO],
-                cores={5: COLOR_SUCCESS,
-                       7: COLOR_TEXTO if ev["destinatarios"] else COLOR_TEXTO_SUAVE},
-                destaque=(5,), quebra=320)
+            detalhe = self.moldura_tabela(master)
+            self.cabecalho_tabela(detalhe, self.COLUNAS_DETALHE_ENVIOS)
+            for ev in mostrados:
+                self.linha_tabela(
+                    detalhe, self.COLUNAS_DETALHE_ENVIOS,
+                    [("⚠️ " if ev["pendente"] else "") + ev["data"], ev["hora"],
+                     ev["transportadora"], contab.ROTULO_TIPO.get(ev["tipo"], ev["tipo"]),
+                     ev["unidade"], contab.numero(ev["qtd_notas"]), ev["usuario"],
+                     ev["destinatarios"] or self.SEM_RASTRO],
+                    cores={5: COLOR_SUCCESS,
+                           7: COLOR_TEXTO if ev["destinatarios"] else COLOR_TEXTO_SUAVE},
+                    destaque=(5,), quebra=320)
 
     # --- RELATÓRIO HTML DA CONTABILIZAÇÃO ---
     def _figura_envios_base64(self, titulo, rotulos, valores, cor, horizontal=False):
@@ -6693,8 +6782,7 @@ class AppLogistica(ctk.CTk):
                         destinatarios=self._texto_destinatarios(email_to, email_cc))
                     self.log(f"✅ E-mail XML enviado para {t} ({unidade}).")
                     count += 1
-                    self.update()
-                    time.sleep(5)
+                    self.respiro()
                 except Exception as e:
                     self.log(f"❌ Falha ao enviar para {t} ({unidade}): {str(e)}")
         self.log(f"🚀 Disparo em lote concluído. {count} e-mails enviados.")

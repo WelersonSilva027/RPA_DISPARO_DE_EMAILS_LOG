@@ -3514,6 +3514,188 @@ checar("endereco invalido e recusado antes de gravar",
        "cad_transp.enderecos" in _salvar_fat, True)
 
 
+# ---------------------------------------------------------------------------
+# A pausa entre dois envios nao pode derrubar o lote
+#
+# Os disparos esperam alguns segundos entre um e-mail e outro para o Outlook
+# nao receber tudo em rajada. Essa pausa roda DENTRO do `try` de cada envio,
+# entao o que falhar ali cai no `except` do laco e aborta o que faltava.
+#
+# Aconteceu: a primeira versao de respiro() usou time.monotonic(), que o
+# ensaio nao fornece, e so o primeiro e-mail de dois saiu - sem erro visivel,
+# a filial seguinte simplesmente ficava sem cobranca. A forma do metodo
+# estava certa; o comportamento, nao.
+print("\n--- a pausa entre envios nao derruba o lote ---")
+
+_pausa_app = _A.AppLogistica.__new__(_A.AppLogistica)
+_pausa_app.tk = object()
+_chamadas = []
+_pausa_app.update = lambda: _chamadas.append(1)
+
+_guardado_time = _A.time
+try:
+    # O relogio do ensaio so tem sleep, igual ao de _rodar.
+    _A.time = _Bobo(sleep=lambda s: None)
+    _erro = None
+    try:
+        _A.AppLogistica.respiro(_pausa_app, 0.2)
+    except Exception as e:
+        _erro = e
+    checar("a pausa nao levanta com um relogio sem monotonic", _erro, None)
+    checar("e ainda assim deixa a interface respirar", _chamadas != [], True)
+
+    # Janela fechada no meio do lote: update explode, a pausa so volta.
+    _morto = _A.AppLogistica.__new__(_A.AppLogistica)
+    _morto.tk = object()
+    _morto.update = lambda: (_ for _ in ()).throw(RuntimeError("janela fechada"))
+    _erro2 = None
+    try:
+        _A.AppLogistica.respiro(_morto, 0.2)
+    except Exception as e:
+        _erro2 = e
+    checar("janela fechada no meio da pausa nao vira excecao", _erro2, None)
+finally:
+    _A.time = _guardado_time
+
+# ---------------------------------------------------------------------------
+# A montagem fora da tela SEMPRE devolve o container
+#
+# montagem_rapida esconde um pedaco da tela para enche-lo sem o Tk remedir
+# tudo a cada widget. O ganho e grande, mas o risco tambem: se o container
+# nao voltar, a tela fica em branco e o app parece quebrado - sem erro
+# nenhum no log. Por isso a devolucao mora num `finally`, e por isso existe
+# este teste.
+print("\n--- a montagem fora da tela devolve o que escondeu ---")
+
+class _Caixa:
+    """Widget de mentira que anota se esta na tela, e se ja saiu dela.
+
+    `saiu` e o que importa: olhar so `na_tela` no fim nao distingue "escondeu
+    e devolveu" de "nunca escondeu" - os dois terminam visiveis. Foi assim
+    que uma mutacao que nunca escondia nada passou calada por este teste.
+    """
+    def __init__(self, gerente, master=None):
+        self._gerente, self.master, self.na_tela = gerente, master, True
+        self.saiu = False
+        self._info = {"side": "top", "fill": "both"}
+    def winfo_manager(self): return self._gerente
+    def grid_remove(self): self.na_tela = False; self.saiu = True
+    def grid(self, **k): self.na_tela = True
+    def pack_info(self): return dict(self._info)
+    def pack_forget(self): self.na_tela = False; self.saiu = True
+    def pack(self, **k): self.na_tela = True
+
+def _com_montagem(container, corpo):
+    app = _A.AppLogistica.__new__(_A.AppLogistica)
+    app.tk = object()
+    app.main_frame = None
+    with _A.AppLogistica.montagem_rapida(app, container):
+        corpo()
+    return container
+
+_g = _Caixa("grid")
+_com_montagem(_g, lambda: None)
+checar("com grid, o container sai da tela para ser enchido", _g.saiu, True)
+checar("com grid, o container volta para a tela", _g.na_tela, True)
+
+_p = _Caixa("pack")
+_com_montagem(_p, lambda: None)
+checar("com pack, o container sai da tela para ser enchido", _p.saiu, True)
+checar("com pack, o container volta para a tela", _p.na_tela, True)
+
+# O que mais importa: falhar no meio da montagem nao pode deixar a tela vazia.
+_f = _Caixa("grid")
+_estourou = False
+try:
+    _com_montagem(_f, lambda: (_ for _ in ()).throw(ValueError("linha ruim")))
+except ValueError:
+    _estourou = True
+checar("uma falha no meio da montagem continua subindo", _estourou, True)
+checar("mas o container volta para a tela mesmo assim", _f.na_tela, True)
+
+# O miolo de um CTkScrollableFrame e gerenciado por canvas: quem precisa sair
+# da tela e um ancestral. Sem subir, o container fica visivel e o ganho some.
+_raiz = _Caixa("grid")
+_meio = _Caixa("canvas", master=_raiz)
+_com_montagem(_meio, lambda: None)
+checar("sobe ate quem o grid conhece quando o miolo e canvas", _raiz.saiu, True)
+checar("e o ancestral volta para a tela depois", _raiz.na_tela, True)
+checar("o miolo gerenciado por canvas nao e mexido", _meio.saiu, False)
+
+_fonte_montagem = ast.get_source_segment(_fonte_app, _METODOS_APP["montagem_rapida"])
+checar("a devolucao mora num finally", "finally" in _fonte_montagem, True)
+checar("quem entra no with recebe o container que pediu",
+       "yield container" in _fonte_montagem, True)
+
+# Nenhum disparo pode voltar a usar o sleep que congela a janela.
+checar("nenhum disparo congela a janela com sleep(5)",
+       "time.sleep(5)" in _fonte_app, False)
+_fonte_respiro = ast.get_source_segment(_fonte_app, _METODOS_APP["respiro"])
+checar("a pausa processa a fila da interface", "self.update()" in _fonte_respiro, True)
+checar("e protege cada fatia", "except" in _fonte_respiro, True)
+
+# ---------------------------------------------------------------------------
+# O canal de teste nao pode alcancar o time
+#
+# --teste publica como pre-lancamento e nao grava em app_versoes. As duas
+# coisas importam, e por motivos diferentes: o pre-lancamento mantem o link
+# /releases/latest/download servindo a versao estavel, e nao registrar
+# impede que o app das maquinas veja uma versao nova e se atualize sozinho.
+# Perder qualquer uma das duas leva uma versao em prova para o time inteiro.
+print("\n--- o canal de teste nao alcanca o time ---")
+
+_fonte_pub = open("publicar_versao.py", encoding="utf-8").read()
+_pub = ast.parse(_fonte_pub)
+_fn_pub = {n.name: n for n in ast.walk(_pub) if isinstance(n, ast.FunctionDef)}
+
+_src_release = ast.get_source_segment(_fonte_pub, _fn_pub["publicar_release"])
+checar("a release sai como pre-lancamento no modo teste",
+       "\"prerelease\": bool(teste)" in _src_release, True)
+
+_src_main = ast.get_source_segment(_fonte_pub, _fn_pub["main"])
+checar("existe a opcao --teste", "\"--teste\"" in _src_main, True)
+checar("o modo teste e repassado a publicacao", "teste=args.teste" in _src_main, True)
+
+# A gravacao em app_versoes tem de ficar DEPOIS de um return guardado pela
+# condicao `args.teste`. Procurar o texto "if args.teste:" nao basta: trocar
+# a condicao por `if False:` deixa o texto parecido, o registro volta a
+# acontecer no modo teste e o time inteiro recebe a versao em prova. Por
+# isso aqui se olha a arvore, e nao a letra.
+def _sai_cedo_no_modo_teste(no_main):
+    for no in ast.walk(no_main):
+        if not isinstance(no, ast.If):
+            continue
+        cond = no.test
+        olha_args_teste = (
+            isinstance(cond, ast.Attribute) and cond.attr == "teste"
+            and isinstance(cond.value, ast.Name) and cond.value.id == "args")
+        if not olha_args_teste:
+            continue
+        if any(isinstance(x, ast.Return) for x in ast.walk(no)):
+            return True
+    return False
+
+checar("o modo teste sai por um return guardado por args.teste",
+       _sai_cedo_no_modo_teste(_fn_pub["main"]), True)
+
+# E o registro nao pode estar dentro desse mesmo if.
+def _registro_fora_do_if_de_teste(no_main):
+    dentro = False
+    for no in ast.walk(no_main):
+        if isinstance(no, ast.If):
+            cond = no.test
+            if (isinstance(cond, ast.Attribute) and cond.attr == "teste"
+                    and isinstance(cond.value, ast.Name) and cond.value.id == "args"):
+                trecho = ast.unparse(no)
+                if "app_versoes" in trecho:
+                    dentro = True
+    return not dentro
+
+checar("e o registro da versao fica fora desse if",
+       _registro_fora_do_if_de_teste(_fn_pub["main"]), True)
+checar("e avisa que o time nao sera atualizado",
+       "NAO foi registrada" in _src_main, True)
+
 print()
 if _falhas:
     print(f"{len(_falhas)} FALHA(S): " + "; ".join(_falhas))
