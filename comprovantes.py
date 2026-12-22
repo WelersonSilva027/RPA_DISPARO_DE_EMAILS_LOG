@@ -208,8 +208,13 @@ def normalizar_destino(texto):
     return ";".join(sorted(enderecos))
 
 
-def dividir_por_destino(linhas, destino_de_unidade):
+def dividir_por_destino(linhas, destino_de_unidade, por_unidade=False):
     """Um envio por destinatario distinto: [{destino, unidades, linhas}].
+
+    Com `por_unidade`, a unidade tambem separa: duas filiais que compartilham
+    o mesmo contato recebem um e-mail cada, e nao um so com tudo junto. E o
+    que o disparo usa, porque um envio que cobre duas unidades entra na
+    Contabilizacao por uma so - a outra fica como se nunca tivesse cobrado.
 
     Uma transportadora que entregou por duas unidades pode ter uma equipe
     diferente em cada uma - a Braspress atende o PA com um time e as demais
@@ -227,11 +232,12 @@ def dividir_por_destino(linhas, destino_de_unidade):
         unidade = str(linha.get("unidade") or "").strip() or SEM_UNIDADE
         bruto = destino_de_unidade(unidade)
         chave_destino = normalizar_destino(bruto)
-        lote = lotes.get(chave_destino)
+        chave_lote = (chave_destino, unidade) if por_unidade else chave_destino
+        lote = lotes.get(chave_lote)
         if lote is None:
             lote = {"destino": str(bruto or "").strip(),
                     "unidades": [], "linhas": []}
-            lotes[chave_destino] = lote
+            lotes[chave_lote] = lote
         if unidade not in lote["unidades"]:
             lote["unidades"].append(unidade)
         lote["linhas"].append(linha)

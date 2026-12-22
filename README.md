@@ -48,10 +48,17 @@ o histórico aparecem automaticamente.
 
 ### 3. Usar
 
-1. **Painel de Disparo** — abra esta tela antes de disparar: é nela que o time
-   da filial é carregado para a cópia.
-2. Selecione a filial e confira a lista de pendências.
-3. Dispare para uma transportadora pelo botão individual, ou em lote.
+1. **Painel de Disparo** — abra esta tela antes de disparar.
+2. Importe as planilhas. **Pode selecionar várias de uma vez**, uma por
+   unidade ou uma só com tudo dentro: o app separa linha a linha e mostra no
+   rodapé quantas unidades entraram.
+3. Confira a lista de pendências e dispare, individual ou em lote.
+
+Não é mais preciso importar, disparar, trocar de filial e repetir. Cada
+transportadora recebe **um e-mail por unidade**, com o contato daquela filial,
+o time dela em cópia, a filial no assunto e o registro próprio na
+Contabilização. Quem atende duas unidades recebe dois e-mails, e não um com
+tudo misturado — são notas diferentes, cobradas por equipes diferentes.
 
 O app registra cada envio e não repete a mesma transportadora no mesmo dia,
 mesmo que outra pessoa já tenha disparado de outra máquina. A trava é por
@@ -405,6 +412,29 @@ agrupado: quais grafias podem ser unidas sozinhas, quais exigem confirmação,
 e a trava que mantém separadas duas empresas de nome parecido. Rode antes de
 publicar.
 
+#### Ler o fonte não prova comportamento
+
+A suíte cresceu conferindo o **texto** dos métodos: se a chamada tem
+`filial=unidade`, se o assunto tem `({unidade})`. É barato e pega muita coisa,
+mas tem um teto, e a carga multi-unidade mostrou onde ele fica.
+
+O preventivo individual tinha o laço sobre as unidades e todas as marcas que a
+suíte procurava — e mandava **um e-mail só**, porque tomava
+`next(iter(...))` antes do laço. Passou em toda checagem de texto. Quem pegou
+foi um ensaio que rodou o método de verdade e contou os e-mails: saiu um,
+deviam ser dois.
+
+Por isso os seis disparos agora **rodam** na suíte, com Outlook, banco e disco
+de mentira (`_app_de_ensaio`), sobre uma carga forjada com a mesma
+transportadora em duas unidades. O que se confere é o resultado: dois e-mails,
+cada assunto com a sua unidade, cada cópia com o time daquela filial, dois
+registros na Contabilização. A mutação que reintroduz o `next(iter(...))` é
+acusada — a de texto não era.
+
+Regra que fica: **checagem de fonte guarda a forma, teste funcional guarda o
+comportamento.** Onde o erro possível é "faz menos do que devia", só o segundo
+serve.
+
 Os testes conferem o **texto** do script de troca; eles não trocam executável
 nenhum. A troca de verdade só aparece rodando os dois binários numa pasta
 separada: suba a versão publicada, deixe o script substituí-la pela nova e
@@ -743,6 +773,61 @@ do **Word**, que ignora quase tudo que não seja cor de fundo, borda simples e
 padding. A suíte confere que a classe existe no molde — renomeá-la de um lado
 só faria a caixa perder o destaque sem nada falhar.
 
+### Todas as unidades numa importação só
+
+Até a 37.5 a filial de uma carga era decidida pelo **primeiro remetente** que
+casasse com o mapa de CNPJ, e a planilha inteira ia para ela. Enquanto o fluxo
+foi "exportar a planilha de uma unidade, importar, disparar, repetir", isso
+bastou. Mas cobrava um preço silencioso: numa exportação com duas unidades
+dentro, as linhas da segunda eram gravadas sob a filial da primeira. A
+cobrança saía com o nome da unidade errada, o time errado em cópia e o
+registro na unidade errada — e nada na tela denunciava.
+
+Desde a 37.6 a unidade é decidida **linha a linha**, em
+[`carga_unidades.py`](carga_unidades.py). O critério é o mesmo que a tela de
+Entregas do Dia já usava (`relatorio_entregas.resolver_unidade`): CNPJ do
+remetente primeiro, sigla da UF como segunda tentativa. Um critério só para o
+app inteiro, em vez de dois que divergem.
+
+O que muda em cada tela:
+
+| Tela | Antes | Agora |
+| --- | --- | --- |
+| Painel de Disparo | um arquivo, uma filial | várias planilhas, um e-mail por unidade |
+| Gestão Preventiva | filial em foco no topo | unidade da própria linha |
+| Cobrança XML CTE | um arquivo, filial do 1º remetente | várias planilhas, uma cobrança por unidade |
+| Comprovantes | um e-mail por destinatário | um por destinatário **e** por unidade |
+
+A linha que não casa com nenhuma unidade **não é descartada**: vai para o
+grupo `Geral (Sem CNPJ)`, que aparece sempre por último na lista e é contado à
+parte no rodapé. Sumir da cobrança seria pior do que aparecer num grupo que
+pede conferência — e por isso o grupo vai por último mesmo quando é a maior
+fatia da carga, para a tela não abrir justamente no que ninguém deveria
+cobrar.
+
+Cada fatia carrega a marca `__unidade__`, gravada no cache e no banco. É ela
+que o disparo lê para saber de onde veio a linha, sem refazer a conta — e é
+por isso que recarregar uma filial pelo menu continua funcionando igual.
+
+**A filial em foco no topo do app não manda mais em nada no disparo.** Ela
+serve só aos campos que ainda falam de uma unidade. Quem decide é a marca da
+linha. A suíte cobra isso: nenhum dos seis disparos pode mencionar
+`self.filial_atual`.
+
+#### Por que os comprovantes também passaram a separar
+
+A tela de Comprovantes já mandava um e-mail por destinatário distinto, então
+uma transportadora com equipe própria em cada filial já recebia dois. O que
+faltava era o caso do **contato único**: duas unidades com o mesmo e-mail
+cadastrado recebiam um e-mail só, com tudo junto.
+
+Parecia economia, mas quebrava a contabilização. O registro guarda uma filial
+só (`unidades[0]`), então o envio que cobria ES e GO entrava como ES — e GO
+ficava como se nunca tivesse cobrado, inclusive para a trava de disparo
+repetido no dia. `comprovantes.dividir_por_destino` ganhou
+`por_unidade=True`, usado pelo disparo; sem o parâmetro a função continua
+agrupando como antes, que é o que os testes antigos exercitam.
+
 ### A cobrança de XML tem filial própria
 
 A tela de XML CTE detecta a filial **na própria planilha** (`self.filial_xml`),
@@ -757,6 +842,13 @@ por unidade ficava errado. Corrigido na 36.5, nos dois disparos da tela.
 
 Vale como regra geral: **tela com filial própria tem de passar `filial=`
 explicitamente** ao registrar o histórico.
+
+Desde a 37.6 a tela não tem mais *uma* filial própria: tem quantas a carga
+trouxer (`self.dfs_xml`). `self.filial_xml` continua existindo, mas só como a
+maior fatia, para os campos da tela; o disparo percorre `fatias_xml()`. A
+cópia passou a sair do cadastro pela mesma razão da cobrança de atraso: o
+campo da tela é preenchido uma vez, na importação, e com várias unidades
+carregadas ele mostra o time de uma só.
 
 ### Compatibilidade do histórico: dois eixos, não um
 

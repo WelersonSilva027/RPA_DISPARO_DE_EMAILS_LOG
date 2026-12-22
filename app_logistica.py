@@ -21,6 +21,7 @@ from supabase_sync import SupabaseSync
 import importador_transportadoras as imp_transp
 import cadastro_transportadoras as cad_transp
 import comprovantes as comp
+import carga_unidades as carga
 import cobranca_financeira as fin
 import relatorio_entregas as rel_entregas
 import contabilizacao as contab
@@ -222,7 +223,7 @@ ESCOPO_GLOBAL = "Global (todas as unidades)"
 # Versao do aplicativo. E comparada com a linha ativa de app_versoes no
 # Supabase para oferecer a atualizacao automatica, entao precisa subir a
 # cada build publicado.
-VERSAO_APP = "37.5"
+VERSAO_APP = "37.6"
 
 # ---------------------------------------------------------------------------
 # Molde unico dos e-mails que saem para transportadora
@@ -1436,6 +1437,18 @@ class AppLogistica(ctk.CTk):
             partes.append(self.entry_cc.get())
         return self.unir_emails(*partes)
 
+    def copia_da_cobranca_xml(self, sigla=None):
+        """Quem entra em cópia na cobrança de XML, pela regra do atraso.
+
+        O time sai do CADASTRO, não do campo da tela: com várias unidades
+        carregadas o campo mostra só a primeira, e sem isto o CT-e do GO
+        sairia com o time do ES em cópia.
+        """
+        partes = [self.emails_do_time(sigla or self.sigla_filial(self.filial_xml))]
+        if hasattr(self, "entry_cc_xml"):
+            partes.append(self.entry_cc_xml.get())
+        return self.unir_emails(*partes)
+
     def _mostrar_time_da_filial(self, sigla):
         """Traz para o campo o time da filial escolhida no menu.
 
@@ -1521,13 +1534,23 @@ class AppLogistica(ctk.CTk):
                 messagebox.showerror("Erro", str(e))
 
     def acao_upload(self):
-        f = filedialog.askopenfilename()
-        if not f: return
+        arquivos = filedialog.askopenfilenames(
+            title="Planilhas de rastreamento (uma ou várias unidades)",
+            filetypes=[("Planilhas", "*.xlsx *.xls *.csv"), ("Todos", "*.*")])
+        if not arquivos:
+            return
         try:
-            self.log("--- LENDO ARQUIVO ---")
-            df = pd.read_excel(f)
-            df.columns = [c.strip() for c in df.columns]
-            
+            self.log(f"--- LENDO {len(arquivos)} ARQUIVO(S) ---")
+            lidos = []
+            for caminho in arquivos:
+                parte = carga.ler_um(caminho)
+                lidos.append(parte)
+                self.log(f"   {os.path.basename(caminho)}: {len(parte)} registros")
+            df = carga.juntar(lidos)
+            if df.empty:
+                self.log("Nenhuma linha nas planilhas escolhidas.")
+                return
+
             tem_prev = processar_datas_tracking(df, usar_data_filtro_existente=False)
             if not tem_prev:
                 self.log("Aviso: Sem 'Prev. entrega'.")
@@ -1537,29 +1560,31 @@ class AppLogistica(ctk.CTk):
             else: 
                 df['UF'] = "N/A"
 
-            # --- DETECÇÃO DE FILIAL APRIMORADA ---
-            self.filial_atual = "Geral (Sem CNPJ)"
-            if 'Remetente' in df.columns:
-                remetentes_unicos = df['Remetente'].dropna().astype(str).unique()
-                encontrou = False
-                for r in remetentes_unicos:
-                    r_limpo = self.limpar_cnpj(r)
-                    for cnpj_key, nome_filial in MAPA_FILIAIS.items():
-                        if cnpj_key in r_limpo:
-                            self.filial_atual = nome_filial
-                            encontrou = True
-                            break
-                    if encontrou: break
-            
             df['Status_Padrao'] = df.apply(self.padronizar_status, axis=1)
+
+            # A unidade sai LINHA A LINHA, e nao do primeiro remetente que
+            # casa com o mapa: uma exportacao com duas unidades dentro ia
+            # inteira para a filial da primeira linha, e a cobranca saia em
+            # nome da unidade errada, com o time errado em copia.
+            self.dfs_unidades, resumo = carga.separar(df, MAPA_FILIAIS)
             self.df_atual = df
 
             novas_transp_adicionadas = 0
             if 'Transportadora' in df.columns:
                 novas_transp_adicionadas = self._sincronizar_novas_transportadoras(df['Transportadora'].unique())
 
-            self._salvar_filial_cache_e_supabase(self.filial_atual, df)
-            
+            # Cada unidade vai para a SUA chave, em disco e no banco: e assim
+            # que o menu de filiais salvas e o cache seguem valendo quando a
+            # carga traz varias de uma vez.
+            for unidade, fatia in self.dfs_unidades.items():
+                self._salvar_filial_cache_e_supabase(unidade, fatia)
+                self.log(f"   {unidade}: {len(fatia)} registros salvos.")
+
+            # A filial em foco e a maior da carga, e serve so para os campos
+            # que ainda falam de uma unidade. O disparo nao depende dela:
+            # ele percorre self.dfs_unidades.
+            self.filial_atual = next(iter(self.dfs_unidades), "Geral (Sem CNPJ)")
+
             self.opt_filial.configure(values=["Nenhuma"] + self.listar_filiais_salvas())
             self.opt_filial.set(self.filial_atual)
 
@@ -1571,15 +1596,23 @@ class AppLogistica(ctk.CTk):
             if lista_pendentes:
                 self.opt_transp_individual.set(lista_pendentes[0])
 
-            self.log(f"Dados de {self.filial_atual} salvos.")
+            self.log(f"{len(self.dfs_unidades)} unidade(s) salva(s).")
             self.btn_disparar.configure(state="normal")
             self.btn_disparar_individual.configure(state="normal")
-            self._avisar_sem_contato(pendentes)
+            # O aviso de "sem contato" e por UNIDADE, e nao pela carga
+            # inteira: a mesma transportadora pode ter contato no ES e nenhum
+            # no PA, e um aviso global esconderia a unidade descoberta.
+            for unidade, fatia in self.dfs_unidades.items():
+                pend_unidade = self._pendentes_de(fatia)
+                if pend_unidade is not None and not pend_unidade.empty:
+                    self._avisar_sem_contato(
+                        pend_unidade['Transportadora'].unique(), unidade)
             # Confirmacao no proprio passo 1: o log fica no rodape e o usuario
-            # precisa saber ali mesmo que o arquivo entrou e qual filial saiu.
+            # precisa saber ali mesmo o que entrou e em quantas unidades.
             if hasattr(self, "lbl_arquivo"):
                 self.lbl_arquivo.configure(
-                    text=f"{len(df)} registros · {self.filial_atual} · {len(pendentes)} com pendência",
+                    text=(carga.texto_do_resumo(resumo, len(arquivos))
+                          + f" · {len(pendentes)} transportadora(s) com pendência"),
                     text_color=COLOR_SUCCESS)
             
             sigla = self.filial_atual.split(" - ")[0]
@@ -1657,13 +1690,20 @@ class AppLogistica(ctk.CTk):
             "http://schemas.microsoft.com/mapi/proptag/0x3712001F", CID_LOGO_EMAIL)
         return True
 
-    def gerar_html_cobranca(self, transportadora, df_pendencias):
+    def gerar_html_cobranca(self, transportadora, df_pendencias, unidade=None):
+        """O corpo da cobrança de atraso. `unidade` manda; sem ela, a em foco.
+
+        Com várias unidades carregadas a mesma transportadora recebe um
+        e-mail por unidade. Se o remetente e o rodapé saíssem da filial em
+        foco, todos sairiam em nome da maior unidade da carga.
+        """
+        unidade = unidade or self.filial_atual
         df_sorted = df_pendencias.sort_values(by='Dias em Atraso', ascending=False).copy()
         if 'Prev. entrega' in df_sorted.columns:
             dt_prev = parse_datas(df_sorted['Prev. entrega'])
             df_sorted['Prev. entrega'] = dt_prev.dt.strftime('%d/%m/%Y').fillna('')
-            
-        sigla = self.filial_atual.split(" - ")[0]
+
+        sigla = self.sigla_filial(unidade)
         df_sorted['Remetente'] = f"FOTUS {sigla}"
         
         colunas_exibir = ['Remetente', 'NF', 'CTRC', 'Destino', 'Prev. entrega', 'Situação', 'Dias em Atraso']
@@ -1685,16 +1725,18 @@ class AppLogistica(ctk.CTk):
                 "Precisamos de um status real e uma previsão de entrega imediata "
                 "para as seguintes notas por gentileza:",
             ],
-            tabela_html, self.filial_atual, AREA_COBRANCA)
+            tabela_html, unidade, AREA_COBRANCA)
 
-    def gerar_html_preventivo(self, transportadora, df_prev):
+    def gerar_html_preventivo(self, transportadora, df_prev, unidade=None):
+        """O corpo do preventivo. `unidade` manda; sem ela, a filial em foco."""
+        unidade = unidade or self.filial_atual
         df_sorted = df_prev.copy()
         if 'Prev. entrega' in df_sorted.columns:
             df_sorted['_Prev_dt'] = parse_datas(df_sorted['Prev. entrega'])
             df_sorted = df_sorted.sort_values(by='_Prev_dt', ascending=True)
             df_sorted['Prev. entrega'] = df_sorted['_Prev_dt'].dt.strftime('%d/%m/%Y').fillna('')
             
-        sigla = self.filial_atual.split(" - ")[0]
+        sigla = self.sigla_filial(unidade)
         df_sorted['Remetente'] = f"FOTUS {sigla}"
 
         colunas = [c for c in ('Remetente', 'NF', 'Destino', 'Prev. entrega')
@@ -1710,61 +1752,154 @@ class AppLogistica(ctk.CTk):
                 "<b>vencendo nos próximos dias</b>.",
                 "Está tudo certo para a entrega no prazo? Há alguma pendência?",
             ],
-            tabela_html, self.filial_atual, AREA_PREVENTIVO)
+            tabela_html, unidade, AREA_PREVENTIVO)
 
     # --- FUNÇÕES DE DISPARO ---
+    @staticmethod
+    def _pendentes_de(df):
+        """As linhas em trânsito e fora do prazo - as que se cobram."""
+        if df is None or df.empty or 'Situação' not in df.columns:
+            return None if df is None else df.iloc[0:0]
+        situacao = df['Situação'].astype(str)
+        return df[situacao.str.contains("Fora do prazo", case=False, na=False)
+                  & situacao.str.contains("Trânsito", case=False, na=False)]
+
+    def fatias_xml(self):
+        """{unidade: fatia} do que a tela de XML tem carregado."""
+        fatias = getattr(self, "dfs_xml", None)
+        if fatias:
+            return dict(fatias)
+        if self.df_xml is None or self.df_xml.empty:
+            return {}
+        return {self.filial_xml: self.df_xml}
+
+    def por_unidade(self, df):
+        """{unidade: fatia} de um recorte já filtrado.
+
+        A marca vem da importação (carga.COLUNA_UNIDADE), gravada linha a
+        linha. Recorte sem a marca é de uma filial só - carregada do cache
+        pelo menu - e vira um grupo único, que é o comportamento de antes.
+        """
+        if df is None or df.empty:
+            return {}
+        if carga.COLUNA_UNIDADE not in df.columns:
+            return {self.filial_atual: df}
+        fatias = {}
+        for unidade in df[carga.COLUNA_UNIDADE].dropna().unique():
+            fatias[str(unidade)] = df[df[carga.COLUNA_UNIDADE] == unidade]
+        return fatias or {self.filial_atual: df}
+
+    def fatias_carregadas(self):
+        """{unidade: df} do que está na tela, de todas as unidades.
+
+        Quem importou pela tela tem self.dfs_unidades. Quem puxou uma filial
+        do cache pelo menu tem só o df_atual - e aí a carga é aquela unidade
+        única, que é exatamente o comportamento de antes.
+        """
+        fatias = getattr(self, "dfs_unidades", None)
+        if fatias:
+            return fatias
+        if self.df_atual is None:
+            return {}
+        return {self.filial_atual: self.df_atual}
+
+    def _pendencias_por_unidade(self, alvo=None):
+        """{unidade: pendências} de tudo que está carregado.
+
+        `alvo` restringe a uma transportadora. Unidade sem nada a cobrar não
+        entra: o laço do disparo não precisa saber que ela existe.
+        """
+        por_unidade = {}
+        for unidade, fatia in self.fatias_carregadas().items():
+            if fatia is not None and 'Dias em Atraso' not in fatia.columns:
+                fatia['Dias em Atraso'] = 0
+            pend = self._pendentes_de(fatia)
+            if pend is None or pend.empty:
+                continue
+            if alvo is not None:
+                pend = pend[pend['Transportadora'].astype(str) == alvo]
+                if pend.empty:
+                    continue
+            por_unidade[unidade] = pend
+        return por_unidade
+
     def acao_disparar(self):
-        if self.df_atual is None: return
+        if not self.fatias_carregadas():
+            return
         self.log(">>> Iniciando Disparo em Lote...")
         if self.sincronizar_contatos_e_historico():
             self.log("☁️ Contatos e histórico sincronizados em tempo real via Supabase.")
-        df = self.df_atual
-        if 'Dias em Atraso' not in df.columns: df['Dias em Atraso'] = 0
-        cond1 = df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)
-        cond2 = df['Situação'].astype(str).str.contains("Trânsito", case=False, na=False)
-        pendentes = df[cond1 & cond2]
-        # Escolher quem recebe, e de quebra a confirmacao que faltava: este
-        # era o unico disparo em lote que saia direto do clique.
+
+        pendentes_por_unidade = self._pendencias_por_unidade()
+        if not pendentes_por_unidade:
+            self.log("Nada a cobrar: nenhuma linha em trânsito e fora do prazo.")
+            messagebox.showinfo("Sem pendências",
+                                "Nenhuma linha em trânsito e fora do prazo.")
+            return
+
+        # A escolha é por NOME, e não por nome e unidade: quem dispara decide
+        # QUEM cobrar; o ONDE sai da própria planilha. A conta mostrada é a
+        # soma das unidades, para a lista não repetir a mesma empresa.
+        total_por_transp = {}
+        for pend in pendentes_por_unidade.values():
+            for nome, qtd in self._pares_para_escolha(pend, "Transportadora"):
+                total_por_transp[nome] = total_por_transp.get(nome, 0) + qtd
+        varias = len(pendentes_por_unidade) > 1
         escolhidas = self.escolher_transportadoras(
             "Cobrança de atraso: quem vai ser cobrado",
-            self._pares_para_escolha(pendentes, "Transportadora"))
+            sorted(total_por_transp.items(), key=lambda par: par[0].upper()),
+            aviso=(f"{len(pendentes_por_unidade)} unidades carregadas. Quem "
+                   "tem pendência em mais de uma recebe um e-mail por "
+                   "unidade, com o time daquela unidade em cópia."
+                   if varias else ""))
         if not escolhidas:
             self.log("⏹️ Disparo cancelado.")
             return
-        count = 0
-        email_cc = self.copia_da_cobranca()
-        force = self.var_force_send.get()
 
-        for t in escolhidas:
-            if not force and self.verificar_envio_hoje(t):
-                self.log(f"⏹️ Pulei {t} (Já enviado hoje).")
-                continue
-            email_to = self.emails_da_transportadora(t)
-            if email_to:
-                df_t = pendentes[pendentes['Transportadora'] == t]
-                corpo = self.gerar_html_cobranca(t, df_t)
+        count = 0
+        force = self.var_force_send.get()
+        for unidade, pend in pendentes_por_unidade.items():
+            if varias:
+                self.log(f"--- {unidade} ---")
+            # Contato e cópia saem da UNIDADE da fatia, não da filial em foco:
+            # a mesma transportadora atende o PA com uma equipe e as demais
+            # com outra, e quem acompanha é o time da unidade que despachou.
+            email_cc = self.copia_da_cobranca(self.sigla_filial(unidade))
+            for t in escolhidas:
+                df_t = pend[pend['Transportadora'].astype(str) == t]
+                if df_t.empty:
+                    continue
+                if not force and self.verificar_envio_hoje(t, filial=unidade):
+                    self.log(f"⏹️ Pulei {t} (Já enviado hoje por {unidade}).")
+                    continue
+                email_to = self.emails_da_transportadora(t, unidade)
+                if not email_to:
+                    self.log(f"⚠️ Pulei {t}: Sem e-mail cadastrado em {unidade}.")
+                    continue
+                corpo = self.gerar_html_cobranca(t, df_t, unidade)
                 try:
                     outlook = win32.Dispatch('Outlook.Application')
                     mail = outlook.CreateItem(0)
                     self._adicionar_destinatarios(mail, email_to, 1)
                     self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
-                    mail.Subject = f"Pendência de Entrega - {t} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
+                    mail.Subject = f"Pendência de Entrega - {t} ({unidade}) - {datetime.now().strftime('%d/%m/%Y')}"
                     self.anexar_logo(mail)
                     mail.HTMLBody = corpo
                     mail.Send()
                     self.registrar_historico(
-                        t, len(df_t),
+                        t, len(df_t), filial=unidade,
                         destinatarios=self._texto_destinatarios(email_to, email_cc))
-                    self.log(f"✅ Enviado: {t} ({len(df_t)} notas)")
+                    self.log(f"✅ Enviado: {t} ({len(df_t)} notas · {unidade})")
                     count += 1
                     self.update()
                     time.sleep(5)
                 except Exception as e:
-                    self.log(f"❌ Erro ao enviar para {t}: {e}")
-            else:
-                self.log(f"⚠️ Pulei {t}: Sem e-mail cadastrado.")
+                    self.log(f"❌ Erro ao enviar para {t} ({unidade}): {e}")
         self.log(f"--- FIM: {count} enviados. ---")
-        messagebox.showinfo("Disparo Concluído", f"{count} e-mails enviados.")
+        messagebox.showinfo(
+            "Disparo Concluído",
+            f"{count} e-mail(s) enviado(s) em "
+            f"{len(pendentes_por_unidade)} unidade(s).")
 
     def acao_disparar_individual(self):
         target = self.opt_transp_individual.get()
@@ -1772,46 +1907,55 @@ class AppLogistica(ctk.CTk):
         self.log(f">>> Disparo Individual: {target}")
         if self.sincronizar_contatos_e_historico():
             self.log("☁️ Contatos sincronizados em tempo real via Supabase.")
-        df = self.df_atual
-        cond1 = df['Situação'].astype(str).str.contains("Fora do prazo", case=False, na=False)
-        cond2 = df['Situação'].astype(str).str.contains("Trânsito", case=False, na=False)
-        df_target = df[cond1 & cond2 & (df['Transportadora'] == target)]
-        if df_target.empty:
+
+        # Uma fatia por unidade, igual ao disparo em lote: a transportadora
+        # escolhida pode ter pendência em mais de uma, e um e-mail só sairia
+        # em nome da filial em foco, com as notas das outras dentro.
+        por_unidade = self._pendencias_por_unidade(alvo=target)
+        if not por_unidade:
             self.log(f"⚠️ Sem pendências para {target}.")
             return
-        
-        email_to = self.emails_da_transportadora(target)
-        if not email_to:
-            self.log(f"⚠️ Sem e-mail para {target}.")
-            return
 
+        total = sum(len(d) for d in por_unidade.values())
         # O e-mail sai direto, sem passar pelo rascunho do Outlook. Antes a
         # janela aberta era a confirmacao; sem ela, um clique errado no menu
         # manda cobranca para a transportadora e nao ha como voltar atras.
         if not messagebox.askyesno(
                 "Confirmar disparo individual",
-                f"Enviar a cobrança de {len(df_target)} nota(s) para {target}?\n\n"
+                f"Enviar a cobrança de {total} nota(s) para {target}?\n\n"
+                f"{len(por_unidade)} e-mail(s), um por unidade: "
+                f"{', '.join(por_unidade)}.\n\n"
                 f"O e-mail é enviado na hora, sem abrir rascunho."):
             return
 
-        corpo = self.gerar_html_cobranca(target, df_target)
-        try:
-            outlook = win32.Dispatch('Outlook.Application')
-            mail = outlook.CreateItem(0)
-            self._adicionar_destinatarios(mail, email_to, 1)
-            email_cc = self.copia_da_cobranca()
-            self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
-            mail.Subject = f"Pendência de Entrega - {target} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
-            self.anexar_logo(mail)
-            mail.HTMLBody = corpo
-            mail.Send()
-            self.registrar_historico(
-                target, len(df_target),
-                destinatarios=self._texto_destinatarios(email_to, email_cc))
-            self.log(f"✅ Enviado para {target}!")
-            messagebox.showinfo("Sucesso", f"Enviado para {target}")
-        except Exception as e:
-            self.log(f"❌ Erro: {e}")
+        enviados = 0
+        for unidade, df_target in por_unidade.items():
+            email_to = self.emails_da_transportadora(target, unidade)
+            if not email_to:
+                self.log(f"⚠️ Sem e-mail para {target} em {unidade}.")
+                continue
+            corpo = self.gerar_html_cobranca(target, df_target, unidade)
+            try:
+                outlook = win32.Dispatch('Outlook.Application')
+                mail = outlook.CreateItem(0)
+                self._adicionar_destinatarios(mail, email_to, 1)
+                email_cc = self.copia_da_cobranca(self.sigla_filial(unidade))
+                self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
+                mail.Subject = f"Pendência de Entrega - {target} ({unidade}) - {datetime.now().strftime('%d/%m/%Y')}"
+                self.anexar_logo(mail)
+                mail.HTMLBody = corpo
+                mail.Send()
+                self.registrar_historico(
+                    target, len(df_target), filial=unidade,
+                    destinatarios=self._texto_destinatarios(email_to, email_cc))
+                self.log(f"✅ Enviado: {target} ({len(df_target)} notas · {unidade})")
+                enviados += 1
+            except Exception as e:
+                self.log(f"❌ Erro ao enviar para {target} ({unidade}): {e}")
+        if enviados:
+            messagebox.showinfo(
+                "Disparo individual",
+                f"{enviados} e-mail(s) enviado(s) para {target}.")
 
     # --- TELA 1: PAINEL ---
     def quebrar_na_largura(self, rotulo, margem=8):
@@ -2222,41 +2366,61 @@ class AppLogistica(ctk.CTk):
     def acao_disparar_preventivo_geral(self):
         if self.df_preventivo is None or self.df_preventivo.empty: return
         self.sincronizar_contatos_e_historico()
-        count = 0
-        email_cc = self.tratar_emails(self.config_times.get(self.filial_atual.split(" - ")[0], ""))
+        por_unidade = self.por_unidade(self.df_preventivo)
+        varias = len(por_unidade) > 1
+
+        total_por_transp = {}
+        for prev in por_unidade.values():
+            for nome, qtd in self._pares_para_escolha(prev, "Transportadora"):
+                total_por_transp[nome] = total_por_transp.get(nome, 0) + qtd
         escolhidas = self.escolher_transportadoras(
             "Preventivo: quem vai receber",
-            self._pares_para_escolha(self.df_preventivo, "Transportadora"))
+            sorted(total_por_transp.items(), key=lambda par: par[0].upper()),
+            aviso=(f"{len(por_unidade)} unidades carregadas. Quem tem carga a "
+                   "vencer em mais de uma recebe um e-mail por unidade."
+                   if varias else ""))
         if not escolhidas:
             self.log("⏹️ Preventivo cancelado.")
             return
 
-        for t in escolhidas:
-            email_to = self.emails_da_transportadora(t)
-            if email_to:
-                df_t = self.df_preventivo[self.df_preventivo['Transportadora'] == t]
+        count = 0
+        for unidade, prev in por_unidade.items():
+            if varias:
+                self.log(f"--- {unidade} ---")
+            # Mesma regra da cobrança: contato e cópia são os da unidade que
+            # despachou, lidos do cadastro na hora do envio.
+            email_cc = self.copia_da_cobranca(self.sigla_filial(unidade))
+            for t in escolhidas:
+                df_t = prev[prev['Transportadora'].astype(str) == t]
+                if df_t.empty:
+                    continue
+                email_to = self.emails_da_transportadora(t, unidade)
+                if not email_to:
+                    self.log(f"⚠️ Pulei {t}: Sem e-mail cadastrado em {unidade}.")
+                    continue
                 try:
                     outlook = win32.Dispatch('Outlook.Application')
                     mail = outlook.CreateItem(0)
                     self._adicionar_destinatarios(mail, email_to, 1)
                     self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
-                    mail.Subject = f"Acompanhamento Preventivo - {t} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
+                    mail.Subject = f"Acompanhamento Preventivo - {t} ({unidade}) - {datetime.now().strftime('%d/%m/%Y')}"
                     self.anexar_logo(mail)
-                    mail.HTMLBody = self.gerar_html_preventivo(t, df_t)
+                    mail.HTMLBody = self.gerar_html_preventivo(t, df_t, unidade)
                     mail.Send()
+                    # A unidade entra no registro: sem ela o evento vale como
+                    # "sem unidade", que bloqueia o preventivo de TODAS as
+                    # outras filiais naquele dia.
                     self.registrar_historico(
-                        t, len(df_t), tipo=contab.TIPO_PREVENTIVO,
+                        t, len(df_t), filial=unidade, tipo=contab.TIPO_PREVENTIVO,
                         destinatarios=self._texto_destinatarios(email_to, email_cc))
-                    self.log(f"✅ Preventivo enviado: {t} ({len(df_t)} notas)")
+                    self.log(f"✅ Preventivo enviado: {t} ({len(df_t)} notas · {unidade})")
                     count += 1
                     self.update()
                     time.sleep(5)
                 # O "except: pass" que estava aqui engolia a falha inteira: o
                 # e-mail nao saia e ninguem ficava sabendo, nem pelo log.
                 except Exception as e:
-                    self.log(f"❌ Erro ao enviar preventivo para {t}: {e}")
-            else:
-                self.log(f"⚠️ Pulei {t}: Sem e-mail cadastrado.")
+                    self.log(f"❌ Erro ao enviar preventivo para {t} ({unidade}): {e}")
         self.log(f"--- FIM do preventivo: {count} enviados. ---")
         messagebox.showinfo("Sucesso", f"{count} e-mails preventivos enviados!")
 
@@ -2266,37 +2430,58 @@ class AppLogistica(ctk.CTk):
         self.sincronizar_contatos_e_historico()
         df_t = self.df_preventivo[self.df_preventivo['Transportadora'] == target]
         if df_t.empty: return
-        
-        email_to = self.emails_da_transportadora(target)
-        email_cc = self.tratar_emails(self.config_times.get(self.filial_atual.split(" - ")[0], ""))
-        
-        if not email_to:
-            messagebox.showerror("Erro", "Sem e-mail cadastrado.")
-            return
+
+        # Uma fatia por unidade, igual ao lote: pegar so a primeira mandava um
+        # e-mail so, com as notas de uma unidade, e as outras filiais ficavam
+        # sem acompanhamento nenhum - sem nada na tela dizendo isso.
+        por_unidade = self.por_unidade(df_t)
+        if not por_unidade: return
 
         # Mesma razao do disparo individual de atraso: sem o rascunho do
         # Outlook no caminho, a confirmacao aqui e a unica chance de parar.
         if not messagebox.askyesno(
                 "Confirmar preventivo individual",
                 f"Enviar o acompanhamento preventivo de {len(df_t)} nota(s) "
-                f"para {target}?\n\nO e-mail é enviado na hora, sem abrir rascunho."):
+                f"para {target}?"
+                + (f"\n\nSão {len(por_unidade)} e-mail(s), um por unidade: "
+                   f"{', '.join(por_unidade)}."
+                   if len(por_unidade) > 1 else "")
+                + "\n\nO e-mail é enviado na hora, sem abrir rascunho."):
             return
 
-        try:
-            outlook = win32.Dispatch('Outlook.Application')
-            mail = outlook.CreateItem(0)
-            self._adicionar_destinatarios(mail, email_to, 1)
-            self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
-            mail.Subject = f"Acompanhamento Preventivo - {target} ({self.filial_atual}) - {datetime.now().strftime('%d/%m/%Y')}"
-            self.anexar_logo(mail)
-            mail.HTMLBody = self.gerar_html_preventivo(target, df_t)
-            mail.Send()
-            self.registrar_historico(
-                target, len(df_t), tipo=contab.TIPO_PREVENTIVO,
-                destinatarios=self._texto_destinatarios(email_to, email_cc))
-            self.log(f"✅ Preventivo enviado para {target} ({len(df_t)} notas).")
-            messagebox.showinfo("Sucesso", f"Preventivo enviado para {target}!")
-        except Exception as e: messagebox.showerror("Erro", str(e))
+        enviados = 0
+        for unidade, df_u in por_unidade.items():
+            email_to = self.emails_da_transportadora(target, unidade)
+            email_cc = self.copia_da_cobranca(self.sigla_filial(unidade))
+            if not email_to:
+                self.log(f"⚠️ Sem e-mail para {target} em {unidade}.")
+                continue
+            try:
+                outlook = win32.Dispatch('Outlook.Application')
+                mail = outlook.CreateItem(0)
+                self._adicionar_destinatarios(mail, email_to, 1)
+                self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
+                mail.Subject = f"Acompanhamento Preventivo - {target} ({unidade}) - {datetime.now().strftime('%d/%m/%Y')}"
+                self.anexar_logo(mail)
+                mail.HTMLBody = self.gerar_html_preventivo(target, df_u, unidade)
+                mail.Send()
+                self.registrar_historico(
+                    target, len(df_u), filial=unidade, tipo=contab.TIPO_PREVENTIVO,
+                    destinatarios=self._texto_destinatarios(email_to, email_cc))
+                self.log(f"✅ Preventivo enviado para {target} "
+                         f"({len(df_u)} notas · {unidade}).")
+                enviados += 1
+                if len(por_unidade) > 1:
+                    self.update()
+                    time.sleep(5)
+            except Exception as e:
+                messagebox.showerror("Erro", str(e))
+                return
+        if enviados:
+            messagebox.showinfo("Sucesso",
+                                f"{enviados} preventivo(s) enviado(s) para {target}!")
+        else:
+            messagebox.showerror("Erro", "Sem e-mail cadastrado.")
 
     def create_kpi_card(self, p, t, v, c):
         """Numero grande, rotulo discreto e um fio colorido no topo.
@@ -4028,11 +4213,13 @@ class AppLogistica(ctk.CTk):
         unidade do grupo deixava as outras equipes sem receber nada, mesmo com
         o contato cadastrado, e ainda marcava os CT-e delas como ja cobrados.
 
-        Quando o contato e o mesmo para todas as unidades, as linhas voltam num
-        lote so: continua saindo um unico e-mail, com todos os documentos.
+        A unidade tambem separa, mesmo com contato unico: um e-mail que cobre
+        duas filiais entra na Contabilizacao por uma so, e a outra fica como
+        se nunca tivesse cobrado - inclusive para a trava de disparo repetido.
         """
         lotes = comp.dividir_por_destino(
-            linhas, lambda u: self.emails_da_transportadora(transportadora, u))
+            linhas, lambda u: self.emails_da_transportadora(transportadora, u),
+            por_unidade=True)
         enviados = 0
         for lote in lotes:
             if not lote["destino"]:
@@ -4073,7 +4260,7 @@ class AppLogistica(ctk.CTk):
         if copia_final:
             self._adicionar_destinatarios(mail, copia_final, 2, evitar=email_to)
         mail.Subject = (f"Solicitação de Comprovante de Entrega - {transportadora} "
-                        f"- {datetime.now().strftime('%d/%m/%Y')}")
+                        f"({filial}) - {datetime.now().strftime('%d/%m/%Y')}")
         self.anexar_logo(mail)
         mail.HTMLBody = self.gerar_html_comprovante(transportadora, linhas)
         mail.Send()
@@ -6137,29 +6324,27 @@ class AppLogistica(ctk.CTk):
             self.entry_cc_xml.insert(0, self.config_times.get(sigla, ""))
 
     def acao_upload_xml(self):
-        f = filedialog.askopenfilename(filetypes=[("Excel", "*.xlsx *.xls")])
-        if not f: return
+        arquivos = filedialog.askopenfilenames(
+            title="Planilhas de XML pendente (uma ou várias unidades)",
+            filetypes=[("Excel", "*.xlsx *.xls")])
+        if not arquivos: return
         try:
-            df = pd.read_excel(f)
-            df.columns = [c.strip() for c in df.columns]
-            
+            lidos = []
+            for caminho in arquivos:
+                lidos.append(carga.ler_um(caminho))
+            df = carga.juntar(lidos)
+            if df.empty:
+                messagebox.showerror("Erro", "Nenhuma linha nas planilhas escolhidas.")
+                return
+
             if 'Transportador' not in df.columns:
                 messagebox.showerror("Erro", "Coluna 'Transportador' não encontrada na planilha.")
                 return
-                
-            self.filial_xml = "Geral"
-            if 'Remetente' in df.columns:
-                remetentes_unicos = df['Remetente'].dropna().astype(str).unique()
-                encontrou = False
-                for r in remetentes_unicos:
-                    r_limpo = self.limpar_cnpj(r)
-                    for cnpj_key, nome_filial in MAPA_FILIAIS.items():
-                        if cnpj_key in r_limpo:
-                            self.filial_xml = nome_filial
-                            encontrou = True
-                            break
-                    if encontrou: break
-            
+
+            # Unidade linha a linha, como no Painel de Disparo.
+            self.dfs_xml, resumo_xml = carga.separar(df, MAPA_FILIAIS)
+            self.filial_xml = next(iter(self.dfs_xml), "Geral")
+
             self.df_xml = df
             
             novas_transp_adicionadas = self._sincronizar_novas_transportadoras(df['Transportador'].unique())
@@ -6172,13 +6357,16 @@ class AppLogistica(ctk.CTk):
             self.btn_disparar_xml_lote.configure(state="normal")
             self.btn_disparar_individual_xml.configure(state="normal")
 
-            self.log(f"✅ Planilha de XML carregada: {len(df)} registros. Filial detectada: {self.filial_xml}.")
-            self._avisar_sem_contato(transps, self.filial_xml)
+            self.log(f"✅ XML: {len(df)} registros em "
+                     f"{len(self.dfs_xml)} unidade(s).")
+            for unidade, fatia in self.dfs_xml.items():
+                self._avisar_sem_contato(fatia['Transportador'].unique(), unidade)
             # Confirmacao no proprio passo 1, como no painel de disparo: o log
             # fica no rodape e o usuario precisa ver ali que o arquivo entrou.
             if hasattr(self, "lbl_arquivo_xml"):
                 self.lbl_arquivo_xml.configure(
-                    text=f"{len(df)} registros · {self.filial_xml} · {len(transps)} transportadores",
+                    text=(carga.texto_do_resumo(resumo_xml, len(arquivos))
+                          + f" · {len(transps)} transportadores"),
                     text_color=COLOR_SUCCESS)
 
             sigla = self.filial_xml.split(" - ")[0]
@@ -6193,7 +6381,9 @@ class AppLogistica(ctk.CTk):
         except Exception as e: 
             messagebox.showerror("Erro", f"Falha ao ler planilha: {str(e)}")
 
-    def gerar_html_cobranca_xml(self, transportadora, df_pendencias):
+    def gerar_html_cobranca_xml(self, transportadora, df_pendencias, unidade=None):
+        """O corpo da cobrança de XML. `unidade` manda; sem ela, a da planilha."""
+        unidade = unidade or self.filial_xml
         df_copy = df_pendencias.copy()
         if 'Emissão' in df_copy.columns:
             df_copy['Emissão_dt'] = parse_datas(df_copy['Emissão']).dt.normalize()
@@ -6249,7 +6439,7 @@ class AppLogistica(ctk.CTk):
                 f"{destino} para que os mesmos sejam devidamente "
                 "parametrizados em nosso sistema.",
             ],
-            tabela_html, self.filial_xml, AREA_XML)
+            tabela_html, unidade, AREA_XML)
 
     def _email_edi(self):
         """O endereco do EDI que a tela de Cobranca XML CTE guarda.
@@ -6281,11 +6471,23 @@ class AppLogistica(ctk.CTk):
     def acao_disparar_xml(self):
         if self.df_xml is None: return
         if not self._edi_preenchido(): return
-        df = self.df_xml
-        
+        fatias = self.fatias_xml()
+        if not fatias: return
+        varias = len(fatias) > 1
+
+        # A escolha é por NOME: quem está em mais de uma unidade recebe um
+        # e-mail por unidade, cada um com o time daquela filial em cópia.
+        total = {}
+        for fatia in fatias.values():
+            for nome, qtd in self._pares_para_escolha(fatia, "Transportador"):
+                total[nome] = total.get(nome, 0) + qtd
         escolhidas = self.escolher_transportadoras(
             "Cobrança de XML: quem vai ser cobrado",
-            self._pares_para_escolha(df, "Transportador"), filial=self.filial_xml)
+            sorted(total.items(), key=lambda par: par[0].upper()),
+            filial=None if varias else self.filial_xml,
+            aviso=(f"{len(fatias)} unidades carregadas. Quem tem CT-e pendente "
+                   "em mais de uma recebe um e-mail por unidade."
+                   if varias else ""))
         if not escolhidas:
             self.log("⏹️ Disparo de XML cancelado.")
             return
@@ -6294,86 +6496,114 @@ class AppLogistica(ctk.CTk):
             self.log("☁️ Contatos sincronizados em tempo real via Supabase.")
 
         count = 0
+        for unidade, df in fatias.items():
+            if varias:
+                self.log(f"--- {unidade} ---")
+            email_cc = self.copia_da_cobranca_xml(self.sigla_filial(unidade))
+            for t in escolhidas:
+                df_t = df[df['Transportador'].astype(str) == t]
+                if df_t.empty: continue
+                email_to = self.emails_da_transportadora(t, unidade)
+                corpo = self.gerar_html_cobranca_xml(t, df_t, unidade)
+                if not corpo: continue
+                try:
+                    if not email_to:
+                        self.log(f"⚠️ Pulei {t}: Sem e-mail cadastrado em {unidade}.")
+                        continue
+                    outlook = win32.Dispatch('Outlook.Application')
+                    mail = outlook.CreateItem(0)
+                    self._adicionar_destinatarios(mail, email_to, 1)
+                    if email_cc:
+                        self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
+                    mail.Subject = f"Pendência de Arquivo XML (CTE) - {t} ({unidade}) - {datetime.now().strftime('%d/%m/%Y')}"
 
-        email_cc = self.tratar_emails(self.entry_cc_xml.get())
+                    self.anexar_logo(mail)
 
-        for t in escolhidas:
-            email_to = self.emails_da_transportadora(t, self.filial_xml)
-            df_t = df[df['Transportador'] == t]
-            corpo = self.gerar_html_cobranca_xml(t, df_t)
-            if not corpo: continue
-            try:
-                if not email_to: continue
-                outlook = win32.Dispatch('Outlook.Application')
-                mail = outlook.CreateItem(0)
-                self._adicionar_destinatarios(mail, email_to, 1)
-                if email_cc:
-                    self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
-                mail.Subject = f"Pendência de Arquivo XML (CTE) - {t} ({self.filial_xml}) - {datetime.now().strftime('%d/%m/%Y')}"
-                
-                self.anexar_logo(mail)
-                    
-                mail.HTMLBody = corpo
-                mail.Send()
-                self.registrar_historico(
-                    t, len(df_t), filial=self.filial_xml, tipo=contab.TIPO_XML,
-                    destinatarios=self._texto_destinatarios(email_to, email_cc))
-                self.log(f"✅ E-mail XML enviado para {t}.")
-                count += 1
-                self.update()
-                time.sleep(5)
-            except Exception as e:
-                self.log(f"❌ Falha ao enviar para {t}: {str(e)}")
+                    mail.HTMLBody = corpo
+                    mail.Send()
+                    self.registrar_historico(
+                        t, len(df_t), filial=unidade, tipo=contab.TIPO_XML,
+                        destinatarios=self._texto_destinatarios(email_to, email_cc))
+                    self.log(f"✅ E-mail XML enviado para {t} ({unidade}).")
+                    count += 1
+                    self.update()
+                    time.sleep(5)
+                except Exception as e:
+                    self.log(f"❌ Falha ao enviar para {t} ({unidade}): {str(e)}")
         self.log(f"🚀 Disparo em lote concluído. {count} e-mails enviados.")
-        messagebox.showinfo("Disparo Concluído", f"{count} e-mails de cobrança XML enviados.")
+        messagebox.showinfo("Disparo Concluído",
+                            f"{count} e-mails de cobrança XML enviados em "
+                            f"{len(fatias)} unidade(s).")
 
     def acao_disparar_individual_xml(self):
         target = self.opt_transp_individual_xml.get()
         if not target or target == "Carregue a planilha...": return
         if not self._edi_preenchido(): return
-        df = self.df_xml
-        df_target = df[df['Transportador'] == target]
-        if df_target.empty: return
-        
-        resp = messagebox.askyesno("Confirmar Disparo Individual", f"Deseja enviar cobrança XML APENAS para {target}?")
+
+        # Uma fatia por unidade: a transportadora que atende duas filiais
+        # recebe um e-mail de cada, e não um só com tudo misturado.
+        por_unidade = {}
+        for unidade, df in self.fatias_xml().items():
+            fatia = df[df['Transportador'].astype(str) == target]
+            if not fatia.empty:
+                por_unidade[unidade] = fatia
+        if not por_unidade: return
+        total = sum(len(d) for d in por_unidade.values())
+
+        resp = messagebox.askyesno(
+            "Confirmar Disparo Individual",
+            f"Deseja enviar cobrança XML APENAS para {target}?"
+            + (f"\n\nSão {len(por_unidade)} e-mail(s), um por unidade: "
+               f"{', '.join(por_unidade)} ({total} registros)."
+               if len(por_unidade) > 1 else ""))
         if not resp: return
 
         if self.sincronizar_contatos_e_historico():
             self.log("☁️ Contatos sincronizados em tempo real via Supabase.")
-        
-        email_to = self.emails_da_transportadora(target, self.filial_xml)
-        email_cc = self.tratar_emails(self.entry_cc_xml.get())
-        
-        corpo = self.gerar_html_cobranca_xml(target, df_target)
-        if not corpo:
-            messagebox.showinfo("Aviso", f"Não há notas com mais de 5 dias de pendência para {target}.")
-            return
-            
-        try:
-            if not email_to:
-                messagebox.showwarning("Aviso", "Transportador sem e-mail cadastrado.")
+
+        enviados = 0
+        for unidade, df_target in por_unidade.items():
+            email_to = self.emails_da_transportadora(target, unidade)
+            email_cc = self.copia_da_cobranca_xml(self.sigla_filial(unidade))
+
+            corpo = self.gerar_html_cobranca_xml(target, df_target, unidade)
+            if not corpo:
+                self.log(f"⏹️ {unidade}: nada com mais de 5 dias para {target}.")
+                continue
+
+            try:
+                if not email_to:
+                    self.log(f"⚠️ Sem e-mail para {target} em {unidade}.")
+                    continue
+                outlook = win32.Dispatch('Outlook.Application')
+                mail = outlook.CreateItem(0)
+                self._adicionar_destinatarios(mail, email_to, 1)
+                if email_cc: self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
+                mail.Subject = f"Pendência de Arquivo XML (CTE) - {target} ({unidade}) - {datetime.now().strftime('%d/%m/%Y')}"
+
+                self.anexar_logo(mail)
+
+                mail.HTMLBody = corpo
+                mail.Send()
+                # A tela de XML tem unidade propria, detectada na planilha, e
+                # ela pode nao ser a filial em foco no topo do app. Sem passar
+                # isto o disparo entrava na Contabilizacao pela unidade errada.
+                self.registrar_historico(
+                    target, len(df_target), filial=unidade, tipo=contab.TIPO_XML,
+                    destinatarios=self._texto_destinatarios(email_to, email_cc))
+                self.log(f"✅ E-mail XML individual enviado para {target} ({unidade}).")
+                enviados += 1
+            except Exception as e:
+                self.log(f"❌ Falha ao enviar individual para {target} ({unidade}): {str(e)}")
+                messagebox.showerror("Erro", str(e))
                 return
-            outlook = win32.Dispatch('Outlook.Application')
-            mail = outlook.CreateItem(0)
-            self._adicionar_destinatarios(mail, email_to, 1)
-            if email_cc: self._adicionar_destinatarios(mail, email_cc, 2, evitar=email_to)
-            mail.Subject = f"Pendência de Arquivo XML (CTE) - {target} ({self.filial_xml}) - {datetime.now().strftime('%d/%m/%Y')}"
-            
-            self.anexar_logo(mail)
-                
-            mail.HTMLBody = corpo
-            mail.Send()
-            # A tela de XML tem filial propria, detectada na planilha, e ela
-            # pode nao ser a filial em foco no topo do app. Sem passar isto o
-            # disparo entrava na Contabilizacao pela unidade errada.
-            self.registrar_historico(
-                target, len(df_target), filial=self.filial_xml, tipo=contab.TIPO_XML,
-                destinatarios=self._texto_destinatarios(email_to, email_cc))
-            self.log(f"✅ E-mail XML individual enviado para {target}.")
-            messagebox.showinfo("Sucesso", f"Enviado para {target}!")
-        except Exception as e:
-            self.log(f"❌ Falha ao enviar individual para {target}: {str(e)}")
-            messagebox.showerror("Erro", str(e))
+        if enviados:
+            messagebox.showinfo("Sucesso",
+                                f"{enviados} e-mail(s) enviados para {target}!")
+        else:
+            messagebox.showinfo("Aviso",
+                                f"Não há notas com mais de 5 dias de pendência "
+                                f"para {target}.")
 
     # ------------------------------------------------------------------
     # Relatorio diario de entregas

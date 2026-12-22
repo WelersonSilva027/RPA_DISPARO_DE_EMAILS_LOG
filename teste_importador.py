@@ -1826,11 +1826,15 @@ _app5._mostrar_time_da_filial("GO")
 checar("escolher outra filial traz o time dela para o campo",
        _app5.entry_cc.get(), "go1@fotus.invalido;go2@fotus.invalido")
 
-# A fonte da copia, nos dois disparos de atraso.
+# A fonte da copia, nos dois disparos de atraso. Aceita com e sem argumento:
+# desde a carga multi-unidade o disparo em lote passa a SIGLA da unidade da
+# fatia, porque o time em copia e o da unidade que despachou. O que a
+# checagem protege continua sendo o mesmo - a copia sai do cadastro, lido na
+# hora do envio, e nao do que esta digitado na caixa.
 for _nome in ("acao_disparar", "acao_disparar_individual"):
     _corpo = ast.get_source_segment(_fonte_app, _defs[_nome])
     checar(f"{_nome}: a copia vem do cadastro",
-           "copia_da_cobranca()" in _corpo, True)
+           "copia_da_cobranca(" in _corpo, True)
     checar(f"{_nome}: e nao do texto da caixa",
            "entry_cc.get()" in _corpo, False)
 
@@ -2234,12 +2238,36 @@ for _nome in ("acao_disparar_individual", "acao_disparar_preventivo_individual",
            bool(_perguntas) and bool(_envios)
            and min(_perguntas) < min(_envios), True)
 
-# A tela de XML tem filial propria: registrar sem ela joga o disparo na
-# unidade que estiver em foco no topo do app, que costuma ser outra.
+# A tela de XML carrega varias unidades de uma vez. Cada e-mail e de UMA
+# unidade: contato, copia, assunto e registro saem dela, e nao da filial que
+# estiver em foco no topo do app - nem da primeira fatia da planilha.
 for _nome in ("acao_disparar_xml", "acao_disparar_individual_xml"):
     _corpo = ast.get_source_segment(_fonte_app, _metodos[_nome])
-    checar(f"{_nome}: contabiliza pela filial da planilha",
-           "filial=self.filial_xml" in _corpo, True)
+    checar(f"{_nome}: percorre as unidades carregadas",
+           "fatias_xml()" in _corpo, True)
+    checar(f"{_nome}: contabiliza pela unidade da linha",
+           "filial=unidade" in _corpo and "filial=self.filial_xml" not in _corpo, True)
+    checar(f"{_nome}: copia e a do time da unidade, lida do cadastro",
+           "copia_da_cobranca_xml(self.sigla_filial(unidade))" in _corpo, True)
+    checar(f"{_nome}: o campo da tela nao e a fonte da copia",
+           "self.tratar_emails(self.entry_cc_xml.get())" in _corpo, False)
+    checar(f"{_nome}: assunto diz a unidade", "({unidade})" in _corpo, True)
+    checar(f"{_nome}: contato da transportadora e o da unidade",
+           any(f"emails_da_transportadora({_a}, unidade)" in _corpo
+               for _a in ("t", "target")), True)
+    checar(f"{_nome}: o corpo do e-mail tambem leva a unidade",
+           any(f"gerar_html_cobranca_xml({_a}, df_t" in _corpo
+               or f"gerar_html_cobranca_xml({_a}, df_target, unidade)" in _corpo
+               for _a in ("t", "target")), True)
+
+# A copia do XML segue a mesma regra do atraso: o time vem do cadastro na hora
+# do envio, e o campo da tela so acrescenta. Preenchido uma vez na importacao,
+# o campo mostra o time de UMA unidade - a copia das outras sairia errada.
+_copia_xml = ast.get_source_segment(_fonte_app, _metodos["copia_da_cobranca_xml"])
+checar("a copia do xml le o time do cadastro",
+       "self.emails_do_time(" in _copia_xml, True)
+checar("a copia do xml ainda soma o que foi digitado",
+       "entry_cc_xml" in _copia_xml, True)
 
 
 print("as quatro telas que sairam")
@@ -2835,6 +2863,29 @@ checar("salvar o time da operacao nao mexe no financeiro",
 print()
 print("assinaturas: toda chamada bate com o metodo que ela chama")
 
+# Nome definido duas vezes nao e erro de sintaxe: a segunda definicao
+# simplesmente apaga a primeira, em silencio. Uma edicao que recortou o
+# arquivo pelo indice errado duplicou seis metodos de uma vez e passou pela
+# suite inteira - a classe continuava "valida", so que com metade do codigo
+# morto e a outra metade rodando duas vezes mais nova.
+import collections as _collections
+
+def _repetidos(nomes):
+    return sorted(_n for _n, _c in _collections.Counter(nomes).items() if _c > 1)
+
+checar("nenhum metodo da tela definido duas vezes",
+       _repetidos([_n.name for _n in _classe_app.body
+                   if isinstance(_n, (ast.FunctionDef, ast.AsyncFunctionDef))]), [])
+for _mod in ("app_logistica.py", "cobranca_financeira.py", "relatorio_entregas.py",
+             "contabilizacao.py", "carga_unidades.py",
+             "cadastro_transportadoras.py", "importador_transportadoras.py"):
+    _topo = ast.parse(open(_mod, encoding="utf-8").read()).body
+    checar(f"{_mod}: nenhuma funcao de topo repetida",
+           _repetidos([_n.name for _n in _topo
+                       if isinstance(_n, (ast.FunctionDef, ast.AsyncFunctionDef))]), [])
+    checar(f"{_mod}: nenhuma classe repetida",
+           _repetidos([_n.name for _n in _topo if isinstance(_n, ast.ClassDef)]), [])
+
 # A tela de Entregas do Dia ficou 11 dias sem gerar imagem porque
 # _linha_grade ganhou um parametro e uma das tres chamadas ficou para tras.
 # Nada acusou: o erro so aparece quando a tela monta a tabela, com planilha
@@ -2933,6 +2984,265 @@ for _apelido, _arquivo in (("fin", "cobranca_financeira.py"),
         open(_arquivo, encoding="utf-8").read()).body, False)
     checar(f"a tela chama {_arquivo} com a assinatura certa",
            _chamadas_erradas(_arv_app, _assin_mod, _apelido), [])
+
+# E a tela chama o separador de unidades com a assinatura certa tambem.
+checar("a tela chama carga_unidades com a assinatura certa",
+       _chamadas_erradas(_arv_app, _assinaturas(ast.parse(
+           open("carga_unidades.py", encoding="utf-8").read()).body, False),
+           "carga"), [])
+
+
+print("carga de varias unidades de uma vez")
+# Pedido em 22/12/2026: importar as planilhas de TODAS as unidades de uma vez
+# e disparar cada cobranca pela unidade a que ela pertence. Antes a filial da
+# carga era decidida pelo PRIMEIRO remetente que casasse com o mapa, e toda a
+# planilha ia para ela: a cobranca saia com o nome da unidade errada, o time
+# errado em copia e o registro na unidade errada.
+import carga_unidades as _carga
+import pandas as pd
+
+_MAPA_TESTE = {"11111111": "ES - Espirito Santo",
+               "22222222": "SP - Sao Paulo",
+               "33333333": "GO - Goias"}
+_base = pd.DataFrame({
+    "Remetente": ["FOTUS 11111111000100", "FOTUS 22222222000100",
+                  "FOTUS 11111111000100", "EMPRESA QUALQUER LTDA",
+                  "FOTUS 33333333000100", "FOTUS 22222222000100",
+                  "FOTUS 22222222000100"],
+    "Transportadora": list("ABCDEFG"),
+})
+_fatias, _resumo = _carga.separar(_base, _MAPA_TESTE)
+checar("cada linha vai para a sua unidade",
+       {u: len(d) for u, d in _fatias.items()},
+       {"SP - Sao Paulo": 3, "ES - Espirito Santo": 2,
+        "GO - Goias": 1, _carga.SEM_UNIDADE: 1})
+checar("a maior unidade vem primeiro", list(_fatias)[0], "SP - Sao Paulo")
+# Quem nao casou nao e unidade, e um aviso: vai por ultimo mesmo QUANDO E A
+# MAIOR FATIA, senao a tela abre no grupo que ninguem deveria cobrar. O caso
+# que prova a regra e esse - com o grupo pequeno, ordenar por tamanho ja o
+# joga para o fim e a protecao podia sumir sem ninguem notar.
+checar("o grupo sem unidade vai por ultimo", list(_fatias)[-1], _carga.SEM_UNIDADE)
+_maioria_sem = _carga.separar(pd.DataFrame({
+    "Remetente": ["EMPRESA X"] * 5 + ["FOTUS 11111111000100"]}), _MAPA_TESTE)[0]
+checar("mesmo sendo a maior fatia, o grupo sem unidade vai por ultimo",
+       list(_maioria_sem), ["ES - Espirito Santo", _carga.SEM_UNIDADE])
+checar("o resumo conta so as unidades de verdade", _resumo["unidades"], 3)
+checar("e avisa quantas linhas ficaram sem unidade", _resumo["sem_unidade"], 1)
+checar("nenhuma linha se perde no caminho",
+       sum(len(d) for d in _fatias.values()), len(_base))
+# A marca em cada fatia e o que faz o disparo saber de onde a linha veio sem
+# refazer a conta - e o que a tela usa ao recarregar uma filial do cache.
+checar("cada fatia carrega a marca da unidade",
+       all((d[_carga.COLUNA_UNIDADE] == u).all() for u, d in _fatias.items()), True)
+
+_so_maior = _carga.separar(pd.DataFrame({"Remetente": ["EMPRESA X"] * 4}), _MAPA_TESTE)[0]
+checar("planilha sem nenhuma unidade reconhecida nao some",
+       list(_so_maior), [_carga.SEM_UNIDADE])
+# Sem coluna de remetente nao da para separar. A carga vira um grupo so e o
+# resumo diz isso: o disparo nao pode sair em nome de quem nao se sabe.
+_sem_col, _res_sem = _carga.separar(pd.DataFrame({"Transportadora": ["A"]}), _MAPA_TESTE)
+checar("sem coluna de remetente nada e separado", _res_sem["coluna"], None)
+checar("e a tela avisa em vez de adivinhar",
+       "sem coluna de remetente" in _carga.texto_do_resumo(_res_sem), True)
+checar("planilha vazia nao quebra", _carga.separar(pd.DataFrame(), _MAPA_TESTE)[0], {})
+checar("REMETENTE em caixa alta tambem e encontrado",
+       _carga.coluna_de_remetente(pd.DataFrame({"REMETENTE": ["x"]})), "REMETENTE")
+checar("juntar empilha as planilhas lidas",
+       len(_carga.juntar([_base, _base])), 2 * len(_base))
+checar("juntar aguenta lista vazia", len(_carga.juntar([])), 0)
+checar("o texto do resumo diz quantos arquivos entraram",
+       "3 arquivo(s)" in _carga.texto_do_resumo(_resumo, 3), True)
+
+# Os quatro disparos percorrem UNIDADES, e cada e-mail e de uma so. Sem isso
+# o lote inteiro sairia em nome da primeira filial da carga.
+for _nome, _fonte_fatias in (("acao_disparar", "_pendencias_por_unidade("),
+                             ("acao_disparar_individual", "_pendencias_por_unidade("),
+                             ("acao_disparar_preventivo_geral", "por_unidade("),
+                             ("acao_disparar_preventivo_individual", "por_unidade("),
+                             ("acao_disparar_xml", "fatias_xml()"),
+                             ("acao_disparar_individual_xml", "fatias_xml()")):
+    _corpo = ast.get_source_segment(_fonte_app, _metodos[_nome])
+    checar(f"{_nome}: percorre as unidades carregadas",
+           _fonte_fatias in _corpo, True)
+    # Ter as fatias nao basta: o preventivo individual chegou a tomar so a
+    # PRIMEIRA (next(iter(...))) e mandava um e-mail so - as demais filiais
+    # ficavam sem acompanhamento, e nada na tela dizia isso. Tem de haver um
+    # laco de verdade sobre as unidades.
+    _tem_laco = any(
+        isinstance(_n, ast.For)
+        and isinstance(_n.target, ast.Tuple)
+        and any(getattr(_alvo, "id", "") == "unidade" for _alvo in _n.target.elts)
+        for _n in ast.walk(_metodos[_nome]))
+    checar(f"{_nome}: percorre TODAS as unidades, nao so a primeira",
+           _tem_laco, True)
+    checar(f"{_nome}: registra o disparo na unidade da linha",
+           "filial=unidade" in _corpo, True)
+    checar(f"{_nome}: assunto diz de qual unidade e a cobranca",
+           "({unidade})" in _corpo, True)
+    # A filial em foco no topo do app nao pode mandar em nada aqui: com varias
+    # unidades carregadas ela e so a primeira fatia da lista.
+    checar(f"{_nome}: a filial em foco nao decide o envio",
+           "self.filial_atual" in _corpo, False)
+
+# E o upload aceita varios arquivos de uma vez, nas duas telas que importam.
+for _nome in ("acao_upload", "acao_upload_xml"):
+    _corpo = ast.get_source_segment(_fonte_app, _metodos[_nome])
+    checar(f"{_nome}: aceita varias planilhas de uma vez",
+           "askopenfilenames(" in _corpo, True)
+    checar(f"{_nome}: separa a carga por unidade",
+           "carga.separar(" in _corpo, True)
+    checar(f"{_nome}: empilha o que foi lido antes de separar",
+           "carga.juntar(" in _corpo, True)
+
+# Comprovantes: a unidade separa mesmo quando o contato e o mesmo. Um e-mail
+# que cobre duas filiais entra na Contabilizacao por uma so, e a outra fica
+# como se nunca tivesse cobrado - inclusive para a trava de repetido no dia.
+_linhas_comp = [{"unidade": "ES - Espirito Santo", "ctrc": "1"},
+                {"unidade": "GO - Goias", "ctrc": "2"},
+                {"unidade": "ES - Espirito Santo", "ctrc": "3"}]
+_lotes = _cp.dividir_por_destino(_linhas_comp, lambda u: "contato@exemplo.invalido",
+                                  por_unidade=True)
+checar("comprovante sai um por unidade, mesmo com contato unico",
+       sorted(l["unidades"][0] for l in _lotes),
+       ["ES - Espirito Santo", "GO - Goias"])
+checar("e nenhum lote mistura duas unidades",
+       all(len(l["unidades"]) == 1 for l in _lotes), True)
+checar("sem por_unidade o contato unico continua juntando",
+       len(_cp.dividir_por_destino(_linhas_comp,
+                                    lambda u: "contato@exemplo.invalido")), 1)
+_corpo_comp = ast.get_source_segment(_fonte_app, _metodos["_enviar_comprovante"])
+checar("o disparo de comprovante pede a divisao por unidade",
+       "por_unidade=True" in _corpo_comp, True)
+
+
+print("os disparos, rodando de verdade, com duas unidades carregadas")
+# Ler o fonte nao basta. Um disparo pode ter o laco sobre unidades e ainda
+# assim mandar para uma so - foi o que aconteceu com o preventivo individual,
+# que tomava next(iter(...)) e as outras filiais ficavam sem nada. Aqui os
+# metodos RODAM, com Outlook, banco e disco de mentira, e o que se confere e
+# quantos e-mails sairam e para quem.
+import app_logistica as _A
+
+class _Bobo:
+    """Responde qualquer coisa sem fazer nada - widget, Outlook, banco."""
+    def __init__(self, **kw): self.__dict__.update(kw)
+    def __getattr__(self, nome): return lambda *a, **k: None
+
+class _MailFalso:
+    def __init__(self, caixa):
+        self._caixa, self.to, self.cc = caixa, [], []
+        self.Subject, self.HTMLBody = "", ""
+    def Send(self):
+        self._caixa.append({"para": list(self.to), "copia": list(self.cc),
+                            "assunto": self.Subject, "corpo": self.HTMLBody})
+
+def _app_de_ensaio(caixa, historico):
+    """A tela sem Tk, com tudo que grava ou envia substituido."""
+    app = _A.AppLogistica.__new__(_A.AppLogistica)
+    # Sem isto, getattr numa instancia sem Tk recursa no __getattr__ do Tkinter.
+    app.tk = object()
+    app.supabase = _Bobo(is_configured=lambda: False)
+    app.salvar_json = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("o teste tentou gravar em disco"))
+    app._salvar_filial_cache_e_supabase = lambda *a, **k: None
+    app.log = lambda m: None
+    app.update = lambda: None
+    app.sincronizar_contatos_e_historico = lambda: False
+    app.anexar_logo = lambda m: None
+    app.historico_envios = []
+    app.filial_atual = "ES - Espírito Santo"
+    app.config_times = {s: f"time.{s.lower()}@exemplo.invalido" for s in ("ES", "GO")}
+    app.registrar_historico = lambda tr, q, **k: historico.append({"t": tr, **k})
+    app.emails_da_transportadora = lambda nome, filial=None: (
+        f"contato.{_A.AppLogistica.sigla_filial(app, filial).lower()}@exemplo.invalido")
+    app._adicionar_destinatarios = lambda m, e, tipo, evitar=None: (
+        m.to if tipo == 1 else m.cc).append(e)
+    app.entry_cc = _Bobo(get=lambda: "")
+    app.entry_cc_xml = _Bobo(get=lambda: "")
+    app.var_force_send = _Bobo(get=lambda: False)
+    app.verificar_envio_hoje = lambda *a, **k: False
+    app._edi_preenchido = lambda: True
+    app.escolher_transportadoras = lambda *a, **k: ["BRASPRESS"]
+    return app
+
+_CNPJ = {n.split(" - ")[0]: c for c, n in _A.MAPA_FILIAIS.items()}
+_NOME = {n.split(" - ")[0]: n for n in _A.MAPA_FILIAIS.values()}
+_hoje = pd.Timestamp.now().normalize()
+
+def _rodar(metodo, preparar):
+    """Roda um disparo e devolve (e-mails enviados, historico gravado)."""
+    caixa, historico = [], []
+    app = _app_de_ensaio(caixa, historico)
+    _guardados = (_A.win32, _A.time, _A.messagebox)
+    _A.win32 = _Bobo(Dispatch=lambda p: _Bobo(
+        CreateItem=lambda n: _MailFalso(caixa)))
+    _A.time = _Bobo(sleep=lambda s: None)
+    _A.messagebox = _Bobo(askyesno=lambda *a, **k: True)
+    try:
+        preparar(app)
+        getattr(_A.AppLogistica, metodo)(app)
+    finally:
+        _A.win32, _A.time, _A.messagebox = _guardados
+    return caixa, historico
+
+# Uma transportadora so, com carga nas DUAS unidades: o numero de e-mails e a
+# resposta inteira - um significa que uma filial ficou sem cobranca.
+def _duas_unidades(colunas):
+    return pd.DataFrame({
+        "Remetente": [f"FOTUS {_CNPJ['ES']}0100", f"FOTUS {_CNPJ['GO']}0100"],
+        **colunas})
+
+def _prep_preventivo(app):
+    base = _duas_unidades({
+        "Transportadora": ["BRASPRESS", "BRASPRESS"],
+        "Prev. entrega": [_hoje + pd.Timedelta(days=2)] * 2,
+        "NF": ["1", "2"], "Destino": ["VITORIA/ES", "GOIANIA/GO"]})
+    app.df_preventivo = _carga.juntar(
+        list(_carga.separar(base, _A.MAPA_FILIAIS)[0].values()))
+    app.opt_transp_prev = _Bobo(get=lambda: "BRASPRESS")
+
+def _prep_xml(app):
+    base = _duas_unidades({
+        "Transportador": ["BRASPRESS", "BRASPRESS"], "NF": ["10", "11"],
+        "Emissão": [_hoje - pd.Timedelta(days=20)] * 2,
+        "Destino": ["VITORIA/ES", "GOIANIA/GO"]})
+    app.dfs_xml, _ = _carga.separar(base, _A.MAPA_FILIAIS)
+    app.df_xml = base
+    app.filial_xml = next(iter(app.dfs_xml))
+    app.opt_transp_individual_xml = _Bobo(get=lambda: "BRASPRESS")
+
+def _prep_atraso(app):
+    base = _duas_unidades({
+        "Transportadora": ["BRASPRESS", "BRASPRESS"], "NF": ["20", "21"],
+        "Situação": ["Em Trânsito - Fora do prazo"] * 2,
+        "Prev. entrega": [_hoje - pd.Timedelta(days=3)] * 2,
+        "Destino": ["VITORIA/ES", "GOIANIA/GO"]})
+    app.dfs_unidades, _ = _carga.separar(base, _A.MAPA_FILIAIS)
+    app.df_atual = _carga.juntar(list(app.dfs_unidades.values()))
+    app.opt_transp_individual = _Bobo(get=lambda: "BRASPRESS")
+
+for _metodo, _prep in (("acao_disparar_preventivo_geral", _prep_preventivo),
+                       ("acao_disparar_preventivo_individual", _prep_preventivo),
+                       ("acao_disparar_xml", _prep_xml),
+                       ("acao_disparar_individual_xml", _prep_xml),
+                       ("acao_disparar", _prep_atraso),
+                       ("acao_disparar_individual", _prep_atraso)):
+    _caixa, _hist = _rodar(_metodo, _prep)
+    checar(f"{_metodo}: a transportadora das duas unidades recebe dois e-mails",
+           len(_caixa), 2)
+    # O assunto do XML ja tem um "(CTE)" antes da unidade, entao a unidade se
+    # procura pelo nome, e nao pelo primeiro parenteses.
+    checar(f"{_metodo}: cada assunto diz a sua unidade",
+           sorted(u for e in _caixa for u in (_NOME["ES"], _NOME["GO"])
+                  if f"({u})" in e["assunto"]),
+           sorted([_NOME["ES"], _NOME["GO"]]))
+    # O time em copia e o da unidade daquele e-mail, nao o da filial em foco.
+    checar(f"{_metodo}: cada e-mail leva o time da sua unidade em copia",
+           sorted(c for e in _caixa for c in e["copia"] if c),
+           ["time.es@exemplo.invalido", "time.go@exemplo.invalido"])
+    checar(f"{_metodo}: a Contabilizacao registra as duas unidades",
+           sorted(h.get("filial", "") for h in _hist),
+           sorted([_NOME["ES"], _NOME["GO"]]))
 
 print()
 if _falhas:
