@@ -3652,6 +3652,38 @@ _src_release = ast.get_source_segment(_fonte_pub, _fn_pub["publicar_release"])
 checar("a release sai como pre-lancamento no modo teste",
        "\"prerelease\": bool(teste)" in _src_release, True)
 
+# Promover de teste para producao: sem tirar a marca de pre-lancamento, o
+# link do README continua servindo a versao ANTERIOR enquanto as maquinas que
+# ja tem o app atualizam pela tabela. Duas versoes em campo ao mesmo tempo.
+checar("uma release de teste aprovada deixa de ser pre-lancamento",
+       'json={"prerelease": False}' in _src_release, True)
+checar("e so quando a publicacao nao e de teste",
+       'release.get("prerelease") and not teste' in _src_release, True)
+# Procurar o texto "raise SystemExit" nao basta: trocar a condicao por
+# `if False:` deixa o raise no lugar e inalcancavel, a promocao falha calada
+# e a versao e registrada assim mesmo. Olha-se a arvore.
+def _barra_promocao_falha(no_fn):
+    for no in ast.walk(no_fn):
+        if not isinstance(no, ast.If):
+            continue
+        # if <algo>.status_code >= 300: ... raise ...
+        cond = no.test
+        # A condicao tem de ser sobre a RESPOSTA DA PROMOCAO. Pedir so um
+        # "status_code" qualquer casava com o `if r.status_code == 200` que
+        # envolve este bloco - e ai qualquer mutacao aqui dentro passava.
+        olha_a_promocao = any(
+            isinstance(x, ast.Attribute) and x.attr == "status_code"
+            and isinstance(x.value, ast.Name) and x.value.id == "r_patch"
+            for x in ast.walk(cond))
+        if not olha_a_promocao or not isinstance(cond, ast.Compare):
+            continue
+        if any(isinstance(x, ast.Raise) for x in ast.walk(no)):
+            return True
+    return False
+
+checar("se a promocao falhar, nada e registrado",
+       _barra_promocao_falha(_fn_pub["publicar_release"]), True)
+
 _src_main = ast.get_source_segment(_fonte_pub, _fn_pub["main"])
 checar("existe a opcao --teste", "\"--teste\"" in _src_main, True)
 checar("o modo teste e repassado a publicacao", "teste=args.teste" in _src_main, True)

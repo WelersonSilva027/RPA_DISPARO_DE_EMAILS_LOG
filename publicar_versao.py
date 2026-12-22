@@ -202,6 +202,26 @@ def publicar_release(repo, token, versao, notas, pacote, nome_asset, sha,
     if r.status_code == 200:
         release = r.json()
         print(f"  release {tag} ja existia; reaproveitando.")
+        # Promover de teste para producao e o caminho normal: a versao foi
+        # publicada com --teste, aprovada, e agora sai sem --teste. Sem este
+        # PATCH a release continuaria marcada como pre-lancamento, e o
+        # /releases/latest/download - o link do README - seguiria servindo a
+        # versao ANTERIOR. Quem ja tem o app atualizaria pela tabela e quem
+        # baixasse do zero pegaria outra coisa: duas versoes em campo, sem
+        # nada na tela dizendo isso.
+        if release.get("prerelease") and not teste:
+            r_patch = requests.patch(
+                f"{API_GITHUB}/repos/{repo}/releases/{release['id']}",
+                headers=cab, timeout=30, json={"prerelease": False},
+            )
+            if r_patch.status_code >= 300:
+                raise SystemExit(
+                    f"A release {tag} continua como pre-lancamento e nao foi "
+                    f"possivel promove-la ({r_patch.status_code}). O link do "
+                    f"time serviria a versao anterior; nada foi registrado."
+                )
+            release = r_patch.json()
+            print("  deixou de ser pre-lancamento: o link do time passa a servi-la.")
     else:
         r = requests.post(
             f"{API_GITHUB}/repos/{repo}/releases", headers=cab, timeout=60,
