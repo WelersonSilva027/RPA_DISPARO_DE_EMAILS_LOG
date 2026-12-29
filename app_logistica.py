@@ -193,6 +193,10 @@ ARQUIVO_HISTORICO = os.path.join(DIR_DADOS, "db_historico.json")
 ARQUIVO_CONFIG = os.path.join(DIR_DADOS, "db_config_times.json")
 ARQUIVO_COMPROVANTES = os.path.join(DIR_DADOS, "db_comprovantes.json")
 ARQUIVO_CONFIG_APP = os.path.join(DIR_DADOS, "db_config_app.json")
+# Edicoes de contato que ainda nao chegaram ao banco. Ver
+# _registrar_pendencia_contato: sem esta fila, o que e salvo com o Supabase
+# fora do ar some na sincronizacao seguinte.
+ARQUIVO_PENDENCIAS = os.path.join(DIR_DADOS, "db_pendencias_contatos.json")
 PASTA_DADOS = os.path.join(DIR_DADOS, "dados_filiais")
 PASTA_BACKUP = os.path.join(DIR_DADOS, "backups_locais")
 ARQUIVO_UNIDADES = os.path.join(DIR_DADOS, "db_unidades.json")
@@ -464,6 +468,10 @@ class AppLogistica(ctk.CTk):
         self.indice_transp_unidade = imp_transp.construir_indice(self.dados_transportadoras_unidade)
         self.historico_envios = self.carregar_json(ARQUIVO_HISTORICO, is_list=True)
         self.config_times = self.carregar_json(ARQUIVO_CONFIG)
+        # Edicoes de contato ainda nao confirmadas no banco. Ver
+        # _registrar_pendencia_contato e _enviar_pendencias_contatos.
+        self.pendencias_contatos = self._normalizar_pendencias(
+            self.carregar_json(ARQUIVO_PENDENCIAS))
         self.supabase = SupabaseSync()
         
         self.df_atual = None
@@ -813,10 +821,25 @@ class AppLogistica(ctk.CTk):
         else:
             btn.configure(text="🟡 Supabase: cache local", fg_color="#9C6A1C")
 
-    def _backup_seguranca(self, arquivo):
-        """Guarda uma copia do arquivo antes de sobrescreve-lo com dados remotos."""
+    def _backup_seguranca(self, arquivo, novo=None):
+        """Guarda uma copia do arquivo antes de sobrescreve-lo com dados remotos.
+
+        Com `novo`, nao gasta uma vaga quando o conteudo que vai entrar e
+        igual ao que ja esta no disco - o caso de longe mais comum, porque a
+        sincronizacao roda a cada disparo e quase sempre traz exatamente o
+        mesmo cadastro. Sem esse corte, as dez vagas se esgotavam num turno de
+        trabalho e a copia que guardava a edicao perdida ja tinha saido da
+        pasta quando alguem notava a falta.
+        """
         if not os.path.exists(arquivo):
             return
+        if novo is not None:
+            try:
+                with open(arquivo, "r", encoding="utf-8") as atual:
+                    if atual.read() == json.dumps(novo, indent=4):
+                        return
+            except (OSError, ValueError):
+                pass
         try:
             if not os.path.exists(PASTA_BACKUP):
                 os.makedirs(PASTA_BACKUP)
@@ -829,8 +852,21 @@ class AppLogistica(ctk.CTk):
             with open(destino, "w", encoding="utf-8") as saida:
                 saida.write(conteudo)
 
-            # Mantem apenas os backups mais recentes de cada arquivo.
-            antigos = sorted(glob.glob(os.path.join(PASTA_BACKUP, f"{base}_*.json")))
+            # Mantem apenas os backups mais recentes DESTE arquivo.
+            #
+            # O padrao precisa casar o carimbo, e nao qualquer sufixo: um nome
+            # base e prefixo do outro, entao "db_transportadoras_*.json"
+            # casava tambem "db_transportadoras_unidade_<carimbo>.json". Como
+            # o digito do carimbo vem antes da letra "u" na ordem alfabetica,
+            # as copias do cadastro global ficavam todas na cabeca da lista e
+            # eram as primeiras a ser apagadas - inclusive a que acabara de
+            # ser criada. Resultado: a pasta tinha 10 copias do arquivo por
+            # unidade e NENHUMA do cadastro global, justo o arquivo que esta
+            # protecao existe para salvar.
+            padrao = os.path.join(PASTA_BACKUP, f"{base}_[0-9]*_[0-9]*_[0-9]*.json")
+            marca = re.compile(re.escape(base) + r"_\d{8}_\d{6}_\d{3}\.json$")
+            antigos = sorted(c for c in glob.glob(padrao)
+                             if marca.match(os.path.basename(c)))
             for obsoleto in antigos[:-MAX_BACKUPS]:
                 try:
                     os.remove(obsoleto)
@@ -848,6 +884,148 @@ class AppLogistica(ctk.CTk):
     def invalidar_sinc(self):
         """Faz a proxima sincronizacao ir ao banco, mesmo se for logo em seguida."""
         self._sinc_em = 0.0
+
+    # --- EDICOES DE CONTATO AINDA NAO CONFIRMADAS NO BANCO ---
+    #
+    # A sincronizacao adota o cadastro do banco INTEIRO: o dicionario local e
+    # substituido pelo que veio de la. Enquanto o historico tinha o marcador
+    # "pendente" para o que nao subiu, os contatos nao tinham nada - entao uma
+    # edicao salva com o Supabase fora do ar (ou que falhou por qualquer outro
+    # motivo) era revertida sem aviso na sincronizacao seguinte. O usuario via
+    # "Salvo Localmente", e minutos depois o e-mail antigo estava de volta.
+    #
+    # Aqui o que vale e sempre o ultimo valor digitado para aquela chave, entao
+    # basta guardar esse valor - nao e preciso uma fila de operacoes.
+    @staticmethod
+    def _normalizar_pendencias(dados):
+        """Garante as tres gavetas, mesmo com arquivo ausente ou corrompido."""
+        dados = dados if isinstance(dados, dict) else {}
+        return {
+            "global": dict(dados.get("global") or {}),
+            "unidade": {str(s): dict(v or {})
+                        for s, v in (dados.get("unidade") or {}).items()},
+            "times": dict(dados.get("times") or {}),
+            # config_app nao guarda so parametro: guarda endereco de e-mail de
+            # verdade - faturamento da filial, EDI, time financeiro, time do
+            # SSW. E a metade "filiais" da queixa.
+            "config_app": dict(dados.get("config_app") or {}),
+        }
+
+    def _ha_pendencias_contatos(self):
+        pend = getattr(self, "pendencias_contatos", None) or {}
+        return bool(pend.get("global") or pend.get("times")
+                    or pend.get("config_app")
+                    or any(pend.get("unidade", {}).values()))
+
+    def _registrar_pendencia_contato(self, tipo, nome, emails, sigla=None):
+        """Guarda uma edicao que nao chegou ao banco, para a proxima tentativa."""
+        pend = self.pendencias_contatos
+        if tipo == "global":
+            pend["global"][str(nome)] = str(emails or "")
+        elif tipo == "times":
+            pend["times"][str(sigla)] = str(emails or "")
+        elif tipo == "config_app":
+            pend["config_app"][str(nome)] = str(emails or "")
+        else:
+            pend["unidade"].setdefault(str(sigla), {})[str(nome)] = str(emails or "")
+        self.salvar_json(ARQUIVO_PENDENCIAS, pend)
+
+    def _enviar_config_app(self, chave, valor):
+        """Grava um parametro no banco e enfileira se nao conseguir.
+
+        Varios desses parametros sao enderecos de e-mail, e a sincronizacao
+        adota o config_app remoto inteiro. Sem a fila, um endereco de
+        faturamento salvo com a rede instavel voltava ao valor antigo sozinho
+        - e a tela ainda prometia que ele "sobe na proxima sincronizacao".
+        """
+        if not self.supabase.is_configured():
+            return True
+        if self.supabase.salvar_config_app(chave, valor):
+            self._baixar_pendencia_contato("config_app", [chave])
+            return True
+        self._registrar_pendencia_contato("config_app", chave, valor)
+        return False
+
+    def _baixar_pendencia_contato(self, tipo, nomes, sigla=None):
+        """Tira da fila o que acabou de subir com sucesso."""
+        pend = self.pendencias_contatos
+        alvo = (pend["global"] if tipo == "global"
+                else pend["times"] if tipo == "times"
+                else pend["config_app"] if tipo == "config_app"
+                else pend["unidade"].get(str(sigla)) or {})
+        mudou = False
+        for nome in nomes:
+            if str(nome) in alvo:
+                del alvo[str(nome)]
+                mudou = True
+        if mudou:
+            self.salvar_json(ARQUIVO_PENDENCIAS, pend)
+
+    def _enviar_pendencias_contatos(self):
+        """Sobe o que ficou para tras. Devolve True se algo subiu agora.
+
+        Roda ANTES das leituras da sincronizacao: assim o banco ja responde
+        com a edicao incluida, e nao e preciso remendar o cache depois. O que
+        nao conseguir subir continua na fila e e reaplicado sobre o cadastro
+        remoto, para a tela nao voltar ao valor antigo.
+        """
+        if not self._ha_pendencias_contatos():
+            return False
+
+        pend = self.pendencias_contatos
+        enviou = False
+
+        if pend["global"] and self.supabase.migrar_transportadoras(pend["global"]):
+            enviou = True
+            pend["global"] = {}
+
+        por_unidade = {s: v for s, v in pend["unidade"].items() if v}
+        if por_unidade and self.supabase.migrar_transportadoras_unidade(por_unidade):
+            enviou = True
+            pend["unidade"] = {}
+
+        if pend["times"] and self.supabase.migrar_config_times(pend["times"]):
+            enviou = True
+            pend["times"] = {}
+
+        # config_app vai chave a chave: nao ha envio em lote para ela, e o que
+        # falhar de novo continua na fila.
+        if pend["config_app"]:
+            restantes = {}
+            for chave, valor in pend["config_app"].items():
+                if self.supabase.salvar_config_app(chave, valor):
+                    enviou = True
+                else:
+                    restantes[chave] = valor
+            pend["config_app"] = restantes
+
+        if enviou:
+            self.salvar_json(ARQUIVO_PENDENCIAS, pend)
+            self.log("☁️ Edições de contato pendentes enviadas ao Supabase.")
+        return enviou
+
+    def _reaplicar_pendencias_contatos(self):
+        """Poe de volta, sobre o cadastro vindo do banco, o que ainda nao subiu.
+
+        Sem isto a tela mostraria o valor antigo ate a rede voltar, e quem
+        editou concluiria - com razao - que o aplicativo perdeu a alteracao.
+        """
+        if not self._ha_pendencias_contatos():
+            return
+        pend = self.pendencias_contatos
+        for nome, emails in pend["global"].items():
+            self.dados_transportadoras[nome] = emails
+        for sigla, por_nome in pend["unidade"].items():
+            for nome, emails in (por_nome or {}).items():
+                self.dados_transportadoras_unidade.setdefault(sigla, {})[nome] = emails
+        for sigla, emails in pend["times"].items():
+            self.config_times[sigla] = emails
+        for chave, valor in pend["config_app"].items():
+            self.config_app[chave] = valor
+        self.invalidar_grupos_transp()
+        self.recarregar_indice_unidade()
+        self.log("⚠️ Há edições de contato que ainda não subiram ao banco. "
+                 "Elas valem nesta máquina e sobem na próxima sincronização.")
 
     def sincronizar_contatos_e_historico(self, forcar=True):
         """Sincroniza transportadoras, times CC e historico de disparos do Supabase.
@@ -873,16 +1051,40 @@ class AppLogistica(ctk.CTk):
             return getattr(self, "_sinc_ok", False)
 
         ok_algum = False
+        # Vira True se alguma SUBIDA falhar: a funcao nao pode devolver
+        # sucesso so porque as leituras funcionaram. O disparo chama esta
+        # funcao e escreve "sincronizados em tempo real" com base no retorno.
+        falhou_subida = False
+        # Antes de qualquer leitura: o que foi editado aqui e nao chegou ao
+        # banco sobe agora. Na ordem inversa, a leitura traria o cadastro sem
+        # a edicao e o passo seguinte a sobrescreveria.
+        self._enviar_pendencias_contatos()
+
         transps = self.supabase.carregar_transportadoras()
         if transps is not None:
             if not transps and self.dados_transportadoras:
                 if self.supabase.migrar_transportadoras(self.dados_transportadoras):
                     self.log(f"☁️ Supabase sem transportadoras: {len(self.dados_transportadoras)} contatos locais enviados.")
+                else:
+                    # NAO enfileira o cadastro inteiro aqui. A fila guarda
+                    # EDICOES ("este contato ficou assim"); despejar nela as
+                    # centenas de linhas do cache transformaria esta maquina
+                    # na dona do banco, reescrevendo tudo a cada sincronizacao
+                    # e apagando o que outra maquina tivesse cadastrado. A
+                    # semeadura se repete sozinha: a condicao que a disparou
+                    # (banco vazio) continua valendo na proxima volta.
+                    falhou_subida = True
+                    self.log("⚠️ Não consegui enviar os contatos locais ao Supabase. "
+                             "Tento de novo na próxima sincronização.")
             else:
-                self._backup_seguranca(ARQUIVO_DB)
+                self._backup_seguranca(ARQUIVO_DB, transps)
                 self.dados_transportadoras = transps
                 self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
                 self.invalidar_grupos_transp()
+                # Grafias da mesma empresa que levam a contatos diferentes
+                # fazem a edicao parecer que "nao pegou". Avisa uma vez por
+                # sincronizacao, sem decidir nada sozinho.
+                self._avisar_grafias_divergentes()
             ok_algum = True
 
         # Contatos por unidade: mesma protecao anti-perda do cadastro global.
@@ -894,8 +1096,13 @@ class AppLogistica(ctk.CTk):
                 if self.supabase.migrar_transportadoras_unidade(self.dados_transportadoras_unidade):
                     qtd = sum(len(v) for v in self.dados_transportadoras_unidade.values())
                     self.log(f"☁️ Supabase sem contatos por unidade: {qtd} enviados do cache local.")
+                else:
+                    # Mesma razao do cadastro global: a semeadura se repete sozinha.
+                    falhou_subida = True
+                    self.log("⚠️ Não consegui enviar os contatos por unidade ao Supabase. "
+                             "Tento de novo na próxima sincronização.")
             elif por_unidade:
-                self._backup_seguranca(ARQUIVO_DB_UNIDADE)
+                self._backup_seguranca(ARQUIVO_DB_UNIDADE, por_unidade)
                 self.dados_transportadoras_unidade = por_unidade
                 self.salvar_json(ARQUIVO_DB_UNIDADE, self.dados_transportadoras_unidade)
                 self.recarregar_indice_unidade()
@@ -915,7 +1122,7 @@ class AppLogistica(ctk.CTk):
                     self.log(f"☁️ Supabase sem comprovantes cobrados: "
                              f"{len(self.comprovantes_solicitados)} enviados do cache local.")
             else:
-                self._backup_seguranca(ARQUIVO_COMPROVANTES)
+                self._backup_seguranca(ARQUIVO_COMPROVANTES, pedidos)
                 self.comprovantes_solicitados = pedidos
                 self.salvar_json(ARQUIVO_COMPROVANTES, pedidos)
             ok_algum = True
@@ -928,6 +1135,10 @@ class AppLogistica(ctk.CTk):
                 for chave, valor in self.config_app.items():
                     self.supabase.salvar_config_app(chave, valor)
             elif parametros:
+                # Guarda copia antes de adotar o remoto: aqui moram enderecos
+                # de e-mail de verdade (faturamento, EDI, financeiro, SSW), e
+                # este era o unico bloco da sincronizacao sem rede de seguranca.
+                self._backup_seguranca(ARQUIVO_CONFIG_APP, parametros)
                 self.config_app = parametros
                 self.salvar_json(ARQUIVO_CONFIG_APP, parametros)
             ok_algum = True
@@ -941,8 +1152,13 @@ class AppLogistica(ctk.CTk):
             if remoto_vazio and local_populado:
                 if self.supabase.migrar_config_times(self.config_times):
                     self.log("☁️ Supabase sem times de CC: configuração local enviada.")
+                else:
+                    # Idem: semeadura nao e edicao, nao entra na fila.
+                    falhou_subida = True
+                    self.log("⚠️ Não consegui enviar os times de CC ao Supabase. "
+                             "Tento de novo na próxima sincronização.")
             else:
-                self._backup_seguranca(ARQUIVO_CONFIG)
+                self._backup_seguranca(ARQUIVO_CONFIG, times)
                 self.config_times = times
                 self.salvar_json(ARQUIVO_CONFIG, self.config_times)
             ok_algum = True
@@ -967,17 +1183,26 @@ class AppLogistica(ctk.CTk):
                 if self.supabase.migrar_historico(self.historico_envios):
                     self.log(f"☁️ Supabase sem histórico: {len(self.historico_envios)} registros locais enviados.")
             else:
-                self._backup_seguranca(ARQUIVO_HISTORICO)
+                self._backup_seguranca(ARQUIVO_HISTORICO, pendentes + hist)
                 # O que ainda nao subiu continua na frente da lista, marcado,
                 # ate conseguir subir. A tela avisa quando ha pendencia.
                 self.historico_envios = pendentes + hist
                 self.salvar_json(ARQUIVO_HISTORICO, self.historico_envios)
             ok_algum = True
 
+        # O que nao conseguiu subir volta a valer por cima do cadastro remoto.
+        # Sem isto a edicao sumiria da tela ate a rede voltar.
+        self._reaplicar_pendencias_contatos()
+
         # Marca a hora mesmo quando deu errado: assim uma rede fora do ar nao
         # faz cada troca de tela esperar o timeout de novo. Quem precisa do dado
         # quentinho chama com forcar e passa direto por esta marca.
         self._sinc_em = time.time()
+        # Sucesso de verdade e: as leituras funcionaram E nada ficou por subir.
+        # Antes bastava a LEITURA ter dado certo para a funcao devolver True, e
+        # o disparo entao anunciava "contatos sincronizados em tempo real"
+        # mesmo com a gravacao tendo falhado.
+        ok_algum = ok_algum and not falhou_subida and not self._ha_pendencias_contatos()
         self._sinc_ok = ok_algum
         self._atualizar_status_supabase()
         return ok_algum
@@ -1447,6 +1672,41 @@ class AppLogistica(ctk.CTk):
                 return self.tratar_emails(emails)
         return ""
 
+    def _avisar_grafias_divergentes(self):
+        """Avisa quando duas grafias do MESMO nome levam a contatos diferentes.
+
+        Nao decide por ninguem: qual das listas esta certa so quem cuida do
+        contato sabe, e unir na marra mandaria cobranca para a caixa errada.
+        Mas ficar calado e justamente o que fazia a edicao "nao pegar": o
+        disparo usa a grafia que veio na carga, e a irma pode ter outro
+        contato. A tela "Unificar nomes semelhantes" resolve em um clique.
+        """
+        def assinatura(emails):
+            if cad_transp.eh_unidade_remetente(emails):
+                return cad_transp.DESTINO_UNIDADE
+            return ";".join(sorted(e.lower()
+                                   for e in cad_transp.enderecos(emails)))
+
+        por_chave = {}
+        for nome, emails in (self.dados_transportadoras or {}).items():
+            valor = assinatura(emails)
+            if valor:
+                por_chave.setdefault(
+                    imp_transp.normalizar_nome(nome), set()).add(valor)
+
+        divergentes = sorted(k for k, v in por_chave.items() if len(v) > 1)
+        if not divergentes:
+            return 0
+        amostra = ", ".join(divergentes[:3])
+        if len(divergentes) > 3:
+            amostra += f" e mais {len(divergentes) - 3}"
+        self.log(f"⚠️ {len(divergentes)} transportadora(s) com grafias que levam "
+                 f"a contatos DIFERENTES: {amostra}.")
+        self.log("   O disparo usa a grafia que vier na carga, então o e-mail "
+                 "pode sair para a lista antiga.")
+        self.log("   Resolva em Gestão de Contatos → “Unificar nomes semelhantes”.")
+        return len(divergentes)
+
     def _avisar_sem_contato(self, transportadoras, filial=None):
         """Avisa no log quem tem pendencia e vai ser pulada por falta de e-mail.
 
@@ -1519,8 +1779,14 @@ class AppLogistica(ctk.CTk):
         Gestao de Contatos, que e a fonte, e nao apagando do campo.
         """
         partes = [self.emails_do_time(sigla or self.sigla_filial())]
-        if hasattr(self, "entry_cc"):
-            partes.append(self.entry_cc.get())
+        # winfo_exists, e nao so hasattr: trocar de tela destroi os widgets do
+        # Painel, mas o atributo continua apontando para o objeto morto, e
+        # hasattr segue dizendo que sim. Ler dele levanta TclError - e, como
+        # isto roda no meio do laco de envio, o disparo inteiro morria sem
+        # mandar nada. O cartao financeiro ja fazia a checagem certa.
+        campo = getattr(self, "entry_cc", None)
+        if campo is not None and campo.winfo_exists():
+            partes.append(campo.get())
         return self.unir_emails(*partes)
 
     def copia_da_cobranca_xml(self, sigla=None):
@@ -1531,8 +1797,10 @@ class AppLogistica(ctk.CTk):
         sairia com o time do ES em cópia.
         """
         partes = [self.emails_do_time(sigla or self.sigla_filial(self.filial_xml))]
-        if hasattr(self, "entry_cc_xml"):
-            partes.append(self.entry_cc_xml.get())
+        # Mesma armadilha do widget destruido: ver copia_da_cobranca.
+        campo = getattr(self, "entry_cc_xml", None)
+        if campo is not None and campo.winfo_exists():
+            partes.append(campo.get())
         return self.unir_emails(*partes)
 
     def _mostrar_time_da_filial(self, sigla):
@@ -1704,8 +1972,16 @@ class AppLogistica(ctk.CTk):
             sigla = self.filial_atual.split(" - ")[0]
             if sigla in self.config_times:
                 self.opt_filial_painel.set(sigla)
+                # O campo de copia NAO e pre-preenchido com o time da
+                # filial. O time ja entra sozinho no envio, lido do
+                # cadastro (ver copia_da_cobranca). Preenchendo aqui, o
+                # texto virava uma COPIA CONGELADA do cadastro: quem
+                # fosse removido da Gestao de Contatos continuava em
+                # copia, porque seu endereco seguia escrito no campo - e
+                # numa carga de varias unidades o time da primeira
+                # filial entrava em copia no e-mail de todas as outras.
+                # O campo fica livre para acrescimos pontuais.
                 self.entry_cc.delete(0, "end")
-                self.entry_cc.insert(0, self.config_times[sigla])
 
             if novas_transp_adicionadas > 0:
                 resp = messagebox.askyesno("Novas Transportadoras", f"Foram detectadas {novas_transp_adicionadas} novas transportadoras sem e-mail cadastrado.\nDeseja preencher os e-mails agora na tela de Gestão de Contatos?")
@@ -2348,8 +2624,16 @@ class AppLogistica(ctk.CTk):
             sigla = self.filial_atual.split(" - ")[0]
             if sigla in self.config_times:
                 self.opt_filial_painel.set(sigla)
+                # O campo de copia NAO e pre-preenchido com o time da
+                # filial. O time ja entra sozinho no envio, lido do
+                # cadastro (ver copia_da_cobranca). Preenchendo aqui, o
+                # texto virava uma COPIA CONGELADA do cadastro: quem
+                # fosse removido da Gestao de Contatos continuava em
+                # copia, porque seu endereco seguia escrito no campo - e
+                # numa carga de varias unidades o time da primeira
+                # filial entrava em copia no e-mail de todas as outras.
+                # O campo fica livre para acrescimos pontuais.
                 self.entry_cc.delete(0, "end")
-                self.entry_cc.insert(0, self.config_times[sigla])
 
     # --- TELA 7: PREVENTIVO ---
     COLUNAS_PREVENTIVO = (("Transportadora", 2, "w"), ("NF", 1, "center"),
@@ -2942,13 +3226,30 @@ class AppLogistica(ctk.CTk):
         por_nome = (self.dados_transportadoras_unidade or {}).get(sigla) or {}
         if nome in por_nome:
             return nome
-        _emails, casado, _conf = imp_transp.resolver(nome, sigla, self.indice_transp_unidade)
-        return casado if casado and casado in por_nome else None
+        # A confianca do casamento NAO pode ser ignorada. resolver() devolve o
+        # melhor candidato no ultimo return mesmo quando a nota e baixinha - e
+        # quem chama e que decide se aquilo serve. Sem o corte, editar
+        # "EDUAL OPERADOR LOGISTICO" na BA gravava os e-mails na linha da
+        # LOGCHIO OPERADOR LOGISTICO (nota 0.33): o contato sumia de onde foi
+        # digitado e, pior, passava a valer para outra empresa. No cadastro de
+        # hoje sao 171 pares assim. Aqui vale o mesmo corte do disparo.
+        _emails, casado, conf = imp_transp.resolver(
+            nome, sigla, self.indice_transp_unidade)
+        if casado and casado in por_nome and conf >= imp_transp.CORTE_AUTOMATICO:
+            return casado
+        return None
 
     def trocar_destino_transp(self, _valor=None):
         """Liga ou desliga a caixa de e-mails conforme o destino escolhido."""
         time_da_unidade = self.var_destino_transp.get() == self.DESTINO_TIME
         if time_da_unidade:
+            # Guarda o que estava escrito ANTES de limpar. Sem isso, marcar
+            # "cobrar a unidade", voltar atras e salvar gravava uma lista
+            # vazia - em TODAS as grafias do grupo e no banco. O contato
+            # inteiro da transportadora se perdia num clique sem querer.
+            atual = self.txt_email_transp.get("0.0", "end").strip()
+            if atual:
+                self._emails_transp_guardado = atual
             self.txt_email_transp.delete("0.0", "end")
             self.txt_email_transp.configure(state="disabled")
             self.lbl_email_transp.configure(
@@ -2956,12 +3257,19 @@ class AppLogistica(ctk.CTk):
                      "cadastrado em “Time da filial” abaixo.")
         else:
             self.txt_email_transp.configure(state="normal")
+            guardado = getattr(self, "_emails_transp_guardado", "")
+            if guardado and not self.txt_email_transp.get("0.0", "end").strip():
+                self.txt_email_transp.insert("0.0", guardado)
             self.lbl_email_transp.configure(
                 text="E-mails, separados por ponto e vírgula")
 
     def carregar_emails_transp(self):
         """Mostra os e-mails do escopo escolhido e diz qual vale no disparo."""
         nome = self.lbl_sel_transp.cget("text")
+        # Zera o rascunho guardado pelo botao de destino: ele vale so para a
+        # transportadora/escopo que estava na tela, e vazar daqui para a
+        # proxima gravaria os contatos de uma na outra.
+        self._emails_transp_guardado = ""
         self.txt_email_transp.configure(state="normal")
         self.txt_email_transp.delete("0.0", "end")
         if "Selecione" in nome:
@@ -3072,11 +3380,27 @@ class AppLogistica(ctk.CTk):
         #    o dicionario inteiro apagaria silenciosamente o preenchimento
         #    manual do time a cada reimportacao.
         self._backup_seguranca(ARQUIVO_DB_UNIDADE)
+        # So o que esta importacao de fato mudou sobe ao banco. Mandar o cache
+        # inteiro faria esta maquina reescrever por cima do contato que outra
+        # acabou de cadastrar - inclusive devolvendo ao banco as grafias sem
+        # e-mail, que apagariam la o endereco recem-gravado.
+        tocados_unidade, tocados_global = {}, {}
         for sigla, por_nome in dados.items():
             destino = self.dados_transportadoras_unidade.setdefault(sigla, {})
+            # Reaproveita a grafia que ja existe na filial, em vez de criar
+            # outra ao lado. A planilha costuma trazer o nome em caixa alta
+            # onde o cadastro o tem em caixa mista: gravando pelo nome cru
+            # a filial ficava com as DUAS chaves, e construir_indice - que
+            # indexa pelo nome normalizado - guardava so uma delas. Qual
+            # sobrevivia dependia da ordem do dicionario, ou seja, mudava a
+            # cada sincronizacao, e a lista perdida simplesmente nao era usada.
+            existentes = {imp_transp.normalizar_nome(k): k for k in destino}
             for nome, emails in por_nome.items():
                 if emails:
-                    destino[nome] = ";".join(emails)
+                    chave = existentes.get(imp_transp.normalizar_nome(nome), nome)
+                    destino[chave] = ";".join(emails)
+                    tocados_unidade.setdefault(sigla, {})[chave] = destino[chave]
+                    existentes.setdefault(imp_transp.normalizar_nome(nome), chave)
 
         mantidos = sum(
             1
@@ -3107,11 +3431,14 @@ class AppLogistica(ctk.CTk):
             emails = dados[unidades[0]].get(nome_planilha) or []
             if emails:
                 self.dados_transportadoras[conhecido] = ";".join(emails)
+                tocados_global[conhecido] = self.dados_transportadoras[conhecido]
                 preenchidos += 1
 
         # Nomes novos entram sem e-mail no global; o contato util fica por unidade.
         for nome in plano["novos_da_planilha"]:
-            self.dados_transportadoras.setdefault(nome, "")
+            if nome not in self.dados_transportadoras:
+                self.dados_transportadoras[nome] = ""
+                tocados_global[nome] = ""
 
         self._backup_seguranca(ARQUIVO_DB)
         self.salvar_json(ARQUIVO_DB, self.dados_transportadoras)
@@ -3120,9 +3447,19 @@ class AppLogistica(ctk.CTk):
         # 3) Supabase: e isto que faz os contatos sobreviverem a troca de maquina.
         enviado = False
         if self.supabase.is_configured():
-            ok_u = self.supabase.migrar_transportadoras_unidade(self.dados_transportadoras_unidade)
-            ok_g = self.supabase.migrar_transportadoras(self.dados_transportadoras)
+            ok_u = (self.supabase.migrar_transportadoras_unidade(tocados_unidade)
+                    if tocados_unidade else True)
+            ok_g = (self.supabase.migrar_transportadoras(tocados_global)
+                    if tocados_global else True)
             enviado = bool(ok_u and ok_g)
+            if not enviado:
+                # Vai para a fila: estas SAO edicoes, e sem elas a
+                # sincronizacao seguinte desfaz a importacao inteira.
+                for nome, em in tocados_global.items():
+                    self._registrar_pendencia_contato("global", nome, em)
+                for sg, por_nm in tocados_unidade.items():
+                    for nm_u, em_u in por_nm.items():
+                        self._registrar_pendencia_contato("unidade", nm_u, em_u, sigla=sg)
             self._atualizar_status_supabase()
 
         caminho_relatorio = self._gravar_relatorio_importacao(relatorio, plano, caminho)
@@ -3194,12 +3531,22 @@ class AppLogistica(ctk.CTk):
     def salvar_contato_transp(self):
         nm = self.lbl_sel_transp.cget("text")
         if "Selecione" in nm: return
-        raw = self.txt_email_transp.get("0.0", "end").replace("\n", "").strip()
-        # Limpa espaços extras
-        clean_emails = ";".join([x.strip() for x in raw.split(";") if x.strip()])
+        # A quebra de linha e SEPARADOR, nao sujeira. A caixa e montada com
+        # ";\n" entre os contatos, e a ultima linha fica sem o ponto e virgula
+        # final; apagando o "\n" (era .replace("\n", "")) o endereco digitado
+        # numa linha nova colava no anterior e os DOIS viravam lixo:
+        #   "sac@transportadora.invalido" + "novo@transportadora.invalido"
+#   viravam "sac@transportadora.invalidonovo@transportadora.invalido"
+        # O contato novo nao chegava a ninguem e o que ja funcionava parava de
+        # funcionar - tudo isso com a tela dizendo "Salvo e sincronizado".
+        # cad_transp.enderecos ja trata ";", "," e "\n" e tira a marca de
+        # unidade remetente; juntar remove repetidos ignorando a caixa.
+        raw = self.txt_email_transp.get("0.0", "end")
+        clean_emails = cad_transp.juntar(cad_transp.enderecos(raw))
         if self.var_destino_transp.get() == self.DESTINO_TIME:
             clean_emails = cad_transp.DESTINO_UNIDADE
         escopo = self.var_escopo_transp.get()
+        alvos = []
         if escopo == ESCOPO_GLOBAL:
             # A edicao vale para todas as grafias do grupo. Gravar so na
             # selecionada separaria de novo o que a tela mostra unido, e a
@@ -3214,21 +3561,61 @@ class AppLogistica(ctk.CTk):
             # Atualiza a entrada que o disparo ja encontra nessa unidade; se
             # ainda nao existir, cadastra sob o nome como veio das cargas.
             chave = self._entrada_unidade(nm, escopo) or nm
-            self.dados_transportadoras_unidade.setdefault(escopo, {})[chave] = clean_emails
+            por_nome = self.dados_transportadoras_unidade.setdefault(escopo, {})
+            if clean_emails:
+                por_nome[chave] = clean_emails
+            else:
+                # Apagar o contato TIRA a chave daqui, em vez de deixa-la
+                # apontando para "". A linha do banco nao pode ser removida
+                # (a tabela nao tem politica de DELETE), entao ela fica la com
+                # e-mail vazio - e a leitura ja descarta linha sem e-mail. Se
+                # a chave vazia ficasse no cache, o cache nunca bateria com o
+                # que o banco devolve, e a guarda anti-perda da sincronizacao
+                # ("banco vazio, sobe o local") reenviaria contatos apagados.
+                por_nome.pop(chave, None)
+                if not por_nome:
+                    self.dados_transportadoras_unidade.pop(escopo, None)
             self.salvar_json(ARQUIVO_DB_UNIDADE, self.dados_transportadoras_unidade)
             self.recarregar_indice_unidade()
             nm = chave
 
         if self.supabase.is_configured():
             if escopo == ESCOPO_GLOBAL:
-                ok = self.supabase.salvar_transportadora(nm, clean_emails)
+                # TODAS as grafias do grupo, e nao so a que estava na tela.
+                # O dicionario local acabou de receber a edicao em todas elas;
+                # mandar uma so deixaria as demais com o valor ANTIGO no banco,
+                # e a sincronizacao seguinte - que adota o cadastro remoto
+                # inteiro - traria esse valor antigo de volta. Era por isso que
+                # um e-mail recem-cadastrado reaparecia sem o endereco novo, e
+                # que apagar um endereco nao "pegava": a grafia irma seguia
+                # com ele no banco. 44 das 197 transportadoras tem mais de uma
+                # grafia, entao o problema aparecia o tempo todo.
+                ok = self.supabase.migrar_transportadoras(
+                    {alvo: clean_emails for alvo in alvos})
             else:
                 ok = self.supabase.salvar_transportadora_unidade(nm, escopo, clean_emails)
             self._atualizar_status_supabase()
             if ok:
+                if escopo == ESCOPO_GLOBAL:
+                    self._baixar_pendencia_contato("global", alvos)
+                else:
+                    self._baixar_pendencia_contato("unidade", [nm], sigla=escopo)
                 messagebox.showinfo("Sucesso", "Salvo e sincronizado no Supabase!")
             else:
-                messagebox.showwarning("Salvo Localmente", f"Salvo localmente, mas falhou ao enviar ao Supabase:\n{self.supabase.last_error}")
+                # Fica na fila: a proxima sincronizacao tenta de novo, em vez
+                # de adotar o cadastro do banco por cima desta edicao.
+                if escopo == ESCOPO_GLOBAL:
+                    for alvo in alvos:
+                        self._registrar_pendencia_contato("global", alvo, clean_emails)
+                else:
+                    self._registrar_pendencia_contato(
+                        "unidade", nm, clean_emails, sigla=escopo)
+                messagebox.showwarning(
+                    "Salvo Localmente",
+                    "Salvo localmente, mas falhou ao enviar ao Supabase:\n"
+                    f"{self.supabase.last_error}\n\n"
+                    "A alteração fica guardada e sobe sozinha na próxima "
+                    "sincronização — ela não será perdida.")
         else:
             messagebox.showinfo("Sucesso", "Salvo localmente!")
 
@@ -3362,8 +3749,18 @@ class AppLogistica(ctk.CTk):
 
         enviado = True
         if self.supabase.is_configured():
-            enviado = self.supabase.migrar_transportadoras(self.dados_transportadoras)
+            # So as grafias unificadas. Mandar o cadastro inteiro devolveria ao
+            # banco tambem as grafias sem e-mail do cache, apagando la o
+            # contato que outra maquina tivesse acabado de cadastrar.
+            enviado = self.supabase.migrar_transportadoras(mudancas)
             self._atualizar_status_supabase()
+            if enviado:
+                self._baixar_pendencia_contato("global", list(mudancas))
+            else:
+                # So as grafias que mudaram: a fila guarda a edicao, nao o
+                # cadastro inteiro.
+                for nome, emails in mudancas.items():
+                    self._registrar_pendencia_contato("global", nome, emails)
 
         janela.destroy()
         self.render_lista_lateral(self.var_busca_transp.get().lower())
@@ -3452,13 +3849,18 @@ class AppLogistica(ctk.CTk):
             self.config_app[chave] = valor
         self.salvar_json(ARQUIVO_CONFIG_APP, self.config_app)
         if self.supabase.is_configured():
-            for chave, valor in pares:
-                if not self.supabase.salvar_config_app(chave, valor):
-                    messagebox.showwarning(
-                        "Salvo só nesta máquina",
-                        "Não consegui gravar no banco agora. O endereço vale "
-                        "aqui e sobe na próxima sincronização.")
-                    break
+            # Tenta SEMPRE os dois. O break que havia aqui abortava no primeiro
+            # erro, e o segundo endereco (o de EDI) nao chegava a ser tentado -
+            # logo nao entrava na fila de pendencias, que so guarda a chave que
+            # falhou de fato. A sincronizacao seguinte entao o desfazia calada.
+            falharam = [chave for chave, valor in pares
+                        if not self._enviar_config_app(chave, valor)]
+            if falharam:
+                messagebox.showwarning(
+                    "Salvo só nesta máquina",
+                    "Não consegui gravar no banco agora. O endereço vale "
+                    "aqui e sobe sozinho na próxima sincronização — ele não "
+                    "será perdido.")
         self._mostrar_situacao_faturamento()
         self.log(f"💾 Endereços de faturamento de {sigla} atualizados.")
         messagebox.showinfo(
@@ -3469,7 +3871,9 @@ class AppLogistica(ctk.CTk):
     def salvar_contato_financeiro(self):
         """Grava os dois campos do cartão financeiro de uma vez."""
         def lido(caixa):
-            return caixa.get("0.0", "end").replace("\n", "").strip()
+            # A quebra de linha separa contatos: apaga-la colaria o endereco
+            # digitado numa linha nova no anterior. Ver salvar_contato_transp.
+            return cad_transp.juntar(cad_transp.enderecos(caixa.get("0.0", "end")))
         filial = self.opt_filial_fin.get()
         mudou = self._guardar_time_financeiro(
             fin.chave_time_financeiro(filial), lido(self.txt_email_fin))
@@ -3487,17 +3891,30 @@ class AppLogistica(ctk.CTk):
 
     def salvar_contato_time(self):
         f = self.opt_filial_edit.get()
-        raw = self.txt_email_time.get("0.0", "end").replace("\n", "").strip()
-        clean_emails = ";".join([x.strip() for x in raw.split(";") if x.strip()])
+        # Quebra de linha e separador, nao sujeira. Ver salvar_contato_transp:
+        # apagando o "\n" o integrante acrescentado numa linha nova colava no
+        # anterior e os dois endereços se perdiam.
+        raw = self.txt_email_time.get("0.0", "end")
+        clean_emails = cad_transp.juntar(cad_transp.enderecos(raw))
         self.config_times[f] = clean_emails
         self.salvar_json(ARQUIVO_CONFIG, self.config_times)
         if self.supabase.is_configured():
             ok = self.supabase.salvar_config_time(f, clean_emails)
             self._atualizar_status_supabase()
             if ok:
+                self._baixar_pendencia_contato("times", [f], sigla=f)
                 messagebox.showinfo("Sucesso", "Time salvo e sincronizado no Supabase!")
             else:
-                messagebox.showwarning("Salvo Localmente", f"Salvo localmente, mas falhou ao enviar ao Supabase:\n{self.supabase.last_error}")
+                # Mesma fila dos contatos de transportadora: sem ela, a
+                # sincronizacao seguinte adota os times do banco e desfaz esta
+                # edicao sem avisar.
+                self._registrar_pendencia_contato("times", f, clean_emails, sigla=f)
+                messagebox.showwarning(
+                    "Salvo Localmente",
+                    "Salvo localmente, mas falhou ao enviar ao Supabase:\n"
+                    f"{self.supabase.last_error}\n\n"
+                    "A alteração fica guardada e sobe sozinha na próxima "
+                    "sincronização — ela não será perdida.")
         else:
             messagebox.showinfo("Sucesso", "Time Salvo localmente!")
 
@@ -4143,8 +4560,7 @@ class AppLogistica(ctk.CTk):
         """
         self.config_app[chave] = valor
         self.salvar_json(ARQUIVO_CONFIG_APP, self.config_app)
-        if self.supabase.is_configured() and \
-                not self.supabase.salvar_config_app(chave, valor):
+        if not self._enviar_config_app(chave, valor):
             self.log(f"⚠️ {rotulo} de {transportadora} salvo só nesta "
                      f"máquina; o banco não respondeu.")
 
@@ -4286,7 +4702,7 @@ class AppLogistica(ctk.CTk):
             if valor == str(self.config_app.get(chave, "") or "").strip():
                 continue
             self.config_app[chave] = valor
-            if self.supabase.is_configured() and not self.supabase.salvar_config_app(chave, valor):
+            if not self._enviar_config_app(chave, valor):
                 pendentes.append(chave)
         self.salvar_json(ARQUIVO_CONFIG_APP, self.config_app)
         self._status_ssw()
@@ -4761,9 +5177,22 @@ class AppLogistica(ctk.CTk):
             partes.append(self.emails_time_ssw())
         return self.unir_emails(*partes)
 
+    def _filial_da_parametrizacao(self):
+        """A filial escolhida NESTA tela, ou None quando nenhuma foi escolhida.
+
+        A copia ja saia por este seletor; o destinatario, nao - ele caia em
+        self.filial_atual, que e a filial da planilha aberta no Painel. Com
+        duas filiais em jogo, a cobranca ia para o contato da unidade errada,
+        e a copia para o time da certa.
+        """
+        escolhida = (self.var_filial_param.get()
+                     if hasattr(self, "var_filial_param") else "")
+        return None if escolhida in ("", self.SEM_FILIAL) else escolhida
+
     def _enviar_parametrizacao(self, transportadora, modalidade):
         """Manda o e-mail de parametrização para uma transportadora."""
-        email_to = self.emails_da_transportadora(transportadora)
+        email_to = self.emails_da_transportadora(
+            transportadora, self._filial_da_parametrizacao())
         if not email_to:
             self.log(f"⚠️ {transportadora}: sem e-mail cadastrado. "
                      f"Cadastre em Gestão de Contatos.")
@@ -5230,7 +5659,9 @@ class AppLogistica(ctk.CTk):
             return False
         self.config_app[chave] = valor
         self.salvar_json(ARQUIVO_CONFIG_APP, self.config_app)
-        self.supabase.salvar_config_app(chave, valor)
+        # Falha aqui nao pode ser engolida: sem a fila, a sincronizacao
+        # seguinte adota o config_app do banco e desfaz este contato.
+        self._enviar_config_app(chave, valor)
         return True
 
     # --- cadastro de contato financeiro ---
@@ -5247,7 +5678,9 @@ class AppLogistica(ctk.CTk):
             return False
         self.config_app[chave] = valor
         self.salvar_json(ARQUIVO_CONFIG_APP, self.config_app)
-        self.supabase.salvar_config_app(chave, valor)
+        # Falha aqui nao pode ser engolida: sem a fila, a sincronizacao
+        # seguinte adota o config_app do banco e desfaz este contato.
+        self._enviar_config_app(chave, valor)
         return True
 
     def _guardar_contatos_da_tela(self):
@@ -6574,10 +7007,9 @@ class AppLogistica(ctk.CTk):
             if transps:
                 self.opt_transp_individual_xml.set(transps[0])
 
+        # Sem pre-preenchimento: o time sai do cadastro no envio
+        # (copia_da_cobranca_xml). Ver a nota em acao_upload.
         self.entry_cc_xml.delete(0, "end")
-        if self.filial_xml:
-            sigla = self.filial_xml.split(" - ")[0]
-            self.entry_cc_xml.insert(0, self.config_times.get(sigla, ""))
 
     def acao_upload_xml(self):
         arquivos = filedialog.askopenfilenames(
@@ -6625,9 +7057,7 @@ class AppLogistica(ctk.CTk):
                           + f" · {len(transps)} transportadores"),
                     text_color=COLOR_SUCCESS)
 
-            sigla = self.filial_xml.split(" - ")[0]
             self.entry_cc_xml.delete(0, "end")
-            self.entry_cc_xml.insert(0, self.config_times.get(sigla, ""))
 
             if novas_transp_adicionadas > 0:
                 resp = messagebox.askyesno("Novas Transportadoras", f"Foram detectadas {novas_transp_adicionadas} novas transportadoras sem e-mail cadastrado.\nDeseja preencher os e-mails agora na tela de Gestão de Contatos?")

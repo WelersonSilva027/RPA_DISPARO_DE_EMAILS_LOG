@@ -251,9 +251,24 @@ def construir_indice(dados_por_unidade):
         mapa = {}
         for nome, emails in por_nome.items():
             lista = emails if isinstance(emails, list) else [
-                e for e in str(emails).replace(",", ";").split(";") if e.strip()
+                e for e in str(emails).replace(",", ";").replace("\n", ";").split(";")
+                if e.strip()
             ]
-            mapa[normalizar_nome(nome)] = (nome, [e.strip() for e in lista if e.strip()])
+            limpos = [e.strip() for e in lista if e.strip()]
+            chave = normalizar_nome(nome)
+            # Duas grafias da mesma empresa na MESMA unidade (a mesma
+            # razao social em caixa alta e em caixa mista) caem nesta chave. Antes a
+            # segunda simplesmente sobrescrevia a primeira e os contatos dela
+            # sumiam do disparo, sem nada no log - e qual das duas vencia
+            # dependia da ordem do dicionario. Juntar as listas e o unico
+            # desfecho que nao perde endereco de ninguem.
+            if chave in mapa:
+                nome_antes, antes = mapa[chave]
+                vistos = {e.lower() for e in antes}
+                antes = antes + [e for e in limpos if e.lower() not in vistos]
+                mapa[chave] = (nome_antes, antes)
+            else:
+                mapa[chave] = (nome, limpos)
         indice[sigla] = mapa
     return indice
 

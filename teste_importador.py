@@ -1629,7 +1629,11 @@ checar("o e-mail desliga o achismo de telefone",
 
 # A parametrizacao vive no banco para valer em todas as maquinas.
 _salvar_ssw = corpo_metodo("salvar_ssw")
-checar("salvar manda para o banco", "salvar_config_app" in _salvar_ssw, True)
+# Desde 29/12/2026 a gravacao passa por _enviar_config_app, que manda ao
+# banco E enfileira se falhar - antes a falha era engolida e a
+# sincronizacao seguinte desfazia o cadastro.
+checar("salvar manda para o banco",
+       "_enviar_config_app" in _salvar_ssw, True)
 checar("e avisa quando so deu para salvar aqui",
        "Salvo só aqui" in _salvar_ssw, True)
 
@@ -1641,7 +1645,7 @@ _marca = corpo_metodo("marcar_sistema") + corpo_metodo("_gravar_config")
 checar("a marca e por transportadora, pelo nome normalizado",
        "chave_ssw_transportadora(transportadora)" in _marca, True)
 checar("e vai para o banco, nao fica so na maquina",
-       "salvar_config_app" in _marca, True)
+       "_enviar_config_app" in _marca, True)
 _chave = corpo_metodo("chave_ssw_transportadora")
 checar("grafia diferente da a mesma marca",
        "normalizar_nome" in _chave, True)
@@ -1760,11 +1764,21 @@ exec(compile(ast.Module(body=[_defs[n] for n in _usados], type_ignores=[]),
 
 
 class _CaixaFalsa:
-    """O campo de e-mails da tela."""
-    def __init__(self, texto=""):
+    """O campo de e-mails da tela.
+
+    `vivo` simula o widget ja destruido: trocar de tela destroi os campos do
+    Painel, mas o atributo do app continua apontando para o objeto morto.
+    """
+    def __init__(self, texto="", vivo=True):
         self._texto = texto
+        self._vivo = vivo
+
+    def winfo_exists(self):
+        return self._vivo
 
     def get(self):
+        if not self._vivo:
+            raise RuntimeError("widget destruido")
         return self._texto
 
     def delete(self, *_a):
@@ -1927,9 +1941,16 @@ _defs_sis = {n.name: n for n in ast.walk(_arv_sis) if isinstance(n, ast.Function
 _metodos_sis = ("sistema_da_transportadora", "_marca_ligada", "usa_ssw",
                 "usa_routech", "usa_sistema_proprio", "marcar_sistema",
                 "_gravar_config", "transportadoras_com_sistema",
-                "_bloco_ssw_email", "parametros_ssw")
+                "_bloco_ssw_email", "parametros_ssw",
+                # A gravacao de parametro passou a usar a fila de pendencias:
+                # sem ela, uma falha de rede some com o endereco na
+                # sincronizacao seguinte. Os metodos da fila entram aqui para
+                # o harness exercitar o caminho de verdade.
+                "_enviar_config_app", "_registrar_pendencia_contato",
+                "_baixar_pendencia_contato")
 # O caminho do JSON local nao importa aqui: salvar_json e inerte no harness.
-_ns_sis = {"imp_transp": imp, "html": _html2, "ARQUIVO_CONFIG_APP": "<local>"}
+_ns_sis = {"imp_transp": imp, "html": _html2, "ARQUIVO_CONFIG_APP": "<local>",
+           "ARQUIVO_PENDENCIAS": "<pendencias>"}
 exec(compile(ast.Module(body=_corpo_ns + [_defs_sis[m] for m in _metodos_sis],
                         type_ignores=[]), "<sistema>", "exec"), _ns_sis)
 
@@ -1940,6 +1961,8 @@ class _AppSistema:
         self.config_app = dict(config_app or {})
         self.gravou_no_banco = []
         self.avisos = []
+        self.pendencias_contatos = {"global": {}, "unidade": {},
+                                    "times": {}, "config_app": {}}
 
     # o que os metodos chamam de volta
     def salvar_json(self, *_a):
@@ -2122,7 +2145,7 @@ _rt = corpo_metodo("usa_routech")
 checar("ROUTECH e alternativa ao SSW, nao marca separada",
        "SISTEMA_ROUTECH" in _rt, True)
 checar("e a escolha vai para o banco",
-       "salvar_config_app" in corpo_metodo("_gravar_config"), True)
+       "_enviar_config_app" in corpo_metodo("_gravar_config"), True)
 _chave_rt = corpo_metodo("chave_routech_transportadora")
 checar("grafia diferente da a mesma marca", "normalizar_nome" in _chave_rt, True)
 checar("as duas marcas nao se misturam na config_app",
@@ -3507,7 +3530,7 @@ checar("a tela diz que o financeiro do parceiro fica na outra tela",
 
 _salvar_fat = ast.get_source_segment(_fonte_app, _METODOS_APP["salvar_contato_faturamento"])
 checar("o endereco de faturamento vai para o config_app",
-       "salvar_config_app" in _salvar_fat, True)
+       "_enviar_config_app" in _salvar_fat, True)
 checar("e tambem para o cache local, para valer sem banco",
        "ARQUIVO_CONFIG_APP" in _salvar_fat, True)
 checar("endereco invalido e recusado antes de gravar",
@@ -3732,6 +3755,551 @@ checar("e o registro da versao fica fora desse if",
        _registro_fora_do_if_de_teste(_fn_pub["main"]), True)
 checar("e avisa que o time nao sera atualizado",
        "NAO foi registrada" in _src_main, True)
+
+print("contatos: a edicao chega ao banco em TODAS as grafias")
+# Relatado em 29/12/2026: "alguns emails novos nao sao copiados no
+# transportador; remocoes tambem nao sao replicadas 100%". A tela de contatos
+# lista GRUPOS: editar "Ally Transportes" grava a mesma lista em todas as
+# grafias do grupo no cache local. Mas o envio ao banco mandava so a grafia
+# selecionada. Como a sincronizacao seguinte adota o cadastro remoto INTEIRO,
+# as demais grafias voltavam ao valor antigo - o e-mail novo sumia, e o
+# endereco removido ressuscitava. No cadastro de hoje sao 44 grupos com mais
+# de uma grafia, de 197: o problema aparecia o tempo todo.
+_salvar = corpo_metodo("salvar_contato_transp")
+checar("o envio global leva todas as grafias do grupo",
+       "migrar_transportadoras(" in _salvar and "for alvo in alvos" in _salvar,
+       True)
+checar("e nao mais uma grafia so",
+       "salvar_transportadora(nm, clean_emails)" in _salvar, False)
+checar("a falha de envio vira pendencia, nao silencio",
+       "_registrar_pendencia_contato" in _salvar, True)
+
+print()
+print("contatos: a quebra de linha separa, nao gruda")
+# A caixa e montada com ";\n" entre os contatos, e a ultima linha fica sem o
+# ponto e virgula. Lendo com .replace("\n", "") o endereco digitado numa linha
+# nova colava no anterior: "sac@x.com" + "novo@x.com" -> "sac@xcomnovo@x.com".
+# O contato novo nao chegava a ninguem E o que ja funcionava parava de
+# funcionar, tudo com a tela dizendo "Salvo e sincronizado".
+import cadastro_transportadoras as _cadt
+
+_na_caixa = "cob@acme.invalido;\nsac@acme.invalido"       # como a tela mostra
+_editado = _na_caixa + "\nnovo@acme.invalido"              # Enter + digitar
+_gravado = _cadt.juntar(_cadt.enderecos(_editado))
+checar("os tres enderecos sobrevivem",
+       _gravado.split(";"),
+       ["cob@acme.invalido", "sac@acme.invalido", "novo@acme.invalido"])
+checar("nenhum endereco grudado", "acme.invalidonovo" in _gravado, False)
+# O que importa e a LEITURA da caixa, nao o comentario que explica o defeito:
+# a busca por 'replace' solta encontraria o proprio texto que documenta o bug.
+for _nome_m in ("salvar_contato_transp", "salvar_contato_time",
+                "salvar_contato_financeiro"):
+    _corpo = corpo_metodo(_nome_m)
+    checar(f"{_nome_m}: a caixa nao e lida apagando a quebra de linha",
+           'get("0.0", "end").replace("\\n", "")' in _corpo, False)
+    checar(f"{_nome_m}: e sim pelo separador que trata ';', ',' e '\\n'",
+           "cad_transp.enderecos(" in _corpo, True)
+
+print()
+print("contatos por unidade: nao gravar na linha de outra empresa")
+# resolver() devolve o melhor candidato no ultimo return MESMO quando recusa o
+# casamento (nota abaixo de 0.85 ou empate). _entrada_unidade usava esse nome
+# sem olhar a nota: editar "EDUAL OPERADOR LOGISTICO" na BA gravava os
+# e-mails na linha da LOGCHIO OPERADOR LOGISTICO (nota 0.33). O contato sumia
+# de onde foi digitado e passava a valer para outra empresa.
+_ns_eu = {"imp_transp": imp}
+exec(compile(ast.Module(body=[_METODOS_APP["_entrada_unidade"]], type_ignores=[]),
+             "<eu>", "exec"), _ns_eu)
+
+
+class _AppUnidade:
+    _entrada_unidade = _ns_eu["_entrada_unidade"]
+
+    def __init__(self, por_unidade):
+        self.dados_transportadoras_unidade = por_unidade
+        self.indice_transp_unidade = imp.construir_indice(por_unidade)
+
+
+_app_u = _AppUnidade({"BA": {"LOGCHIO OPERADOR LOGISTICO LTDA": "x@logchio.invalido"}})
+checar("nome de outra empresa com nota baixa e recusado",
+       _app_u._entrada_unidade("EDUAL OPERADOR LOGISTICO LTDA", "BA"), None)
+checar("a grafia identica continua sendo reaproveitada",
+       _app_u._entrada_unidade("LOGCHIO OPERADOR LOGISTICO LTDA", "BA"),
+       "LOGCHIO OPERADOR LOGISTICO LTDA")
+_app_u2 = _AppUnidade({"SP": {"Braspress Transportes Urgentes Ltda": "a@b.invalido"}})
+checar("e o casamento forte (mesmo nucleo) tambem",
+       _app_u2._entrada_unidade("BRASPRESS TRANSPORTES", "SP"),
+       "Braspress Transportes Urgentes Ltda")
+
+print()
+print("indice por unidade: duas grafias na mesma filial somam, nao se apagam")
+# mapa[normalizar_nome(nome)] sobrescrevia: a segunda grafia apagava os
+# contatos da primeira, e qual sobrevivia dependia da ordem do dicionario.
+_ind = imp.construir_indice(
+    {"SP": {"Alfa Transportes": "a@alfa.invalido",
+            "ALFA TRANSPORTES": "b@alfa.invalido;a@alfa.invalido"}})
+_em, _cas, _cf = imp.resolver("Alfa Transportes", "SP", _ind)
+checar("os contatos das duas grafias entram",
+       _em, ["a@alfa.invalido", "b@alfa.invalido"])
+checar("sem repetir ninguem", len(_em), len(set(_em)))
+
+print()
+print("backup: a copia do cadastro global nao se autodestroi")
+# base='db_transportadoras' e o padrao 'db_transportadoras_*.json' casava
+# tambem 'db_transportadoras_unidade_<carimbo>.json' - um nome e prefixo do
+# outro. Como o digito do carimbo vem antes do 'u', as copias do cadastro
+# global ficavam na cabeca da lista e eram as primeiras apagadas. A pasta
+# tinha 10 copias do arquivo por unidade e NENHUMA do global.
+import glob as _glob
+import re as _re
+
+_tmp_bk = _tempfile.mkdtemp()
+for _i in range(12):
+    for _b in ("db_transportadoras", "db_transportadoras_unidade"):
+        open(_os.path.join(_tmp_bk, f"{_b}_2026122{_i%10}_1200{_i:02d}_000.json"),
+             "w").write("{}")
+
+
+def _antigos(base):
+    """A mesma selecao que _backup_seguranca faz hoje."""
+    padrao = _os.path.join(_tmp_bk, f"{base}_[0-9]*_[0-9]*_[0-9]*.json")
+    marca = _re.compile(_re.escape(base) + r"_\d{8}_\d{6}_\d{3}\.json$")
+    return sorted(c for c in _glob.glob(padrao)
+                  if marca.match(_os.path.basename(c)))
+
+
+checar("o padrao do global so pega o global",
+       all("unidade" not in _os.path.basename(c)
+           for c in _antigos("db_transportadoras")), True)
+checar("e pega todos os dele", len(_antigos("db_transportadoras")), 12)
+checar("o padrao do por-unidade pega so os dele",
+       len(_antigos("db_transportadoras_unidade")), 12)
+checar("_backup_seguranca usa o padrao com carimbo",
+       "[0-9]*_[0-9]*_[0-9]*" in corpo_metodo("_backup_seguranca"), True)
+_shutil_rm = __import__("shutil").rmtree
+_shutil_rm(_tmp_bk, ignore_errors=True)
+
+print()
+print("leitura paginada: lote curto nao e fim de tabela")
+# page_size=1000 so funcionava porque coincide com o 'Max rows' padrao do
+# Supabase. Com o teto em 500, o PRIMEIRO lote ja vinha curto, a leitura
+# parava ali e o app gravava a lista truncada por cima do cache - contatos
+# sumiam em silencio.
+import supabase_sync as _ss
+
+
+class _SyncFalso(_ss.SupabaseSync):
+    """Servidor de mentira que respeita um teto de linhas por resposta."""
+
+    def __init__(self, total, teto, conta=True):
+        self.total, self.teto, self.conta = total, teto, conta
+        self.chamadas = 0
+        self.url, self.key = "http://x.invalido", "k"
+        self.timeout = (1, 1)
+        self.online, self.last_error = True, ""
+        self.ultimo_total = None
+
+    def _request(self, method, tabela, params=None, json_body=None,
+                 extra_headers=None):
+        self.chamadas += 1
+        faixa = (extra_headers or {}).get("Range", "0-999")
+        ini, fim = (int(x) for x in faixa.split("-"))
+        # O PostgREST entrega no maximo 'teto' linhas, por mais que se peca.
+        linhas = [{"nome": f"T{i}"}
+                  for i in range(ini, min(fim + 1, ini + self.teto, self.total))]
+        # Com count=exact ele informa o total no Content-Range.
+        self.ultimo_total = self.total if self.conta else None
+        return linhas
+
+
+checar("o total e lido do Content-Range",
+       _ss.SupabaseSync._total_do_range("0-999/1200"), 1200)
+checar("e '*' (servidor que nao contou) vira None",
+       _ss.SupabaseSync._total_do_range("0-999/*"), None)
+
+_s = _SyncFalso(total=1200, teto=500)
+checar("le a tabela inteira mesmo com o teto abaixo do lote pedido",
+       len(_s._get_paginado("transportadoras", "nome")), 1200)
+_s2 = _SyncFalso(total=30, teto=1000)
+checar("tabela menor que a pagina se resolve numa requisicao so",
+       (len(_s2._get_paginado("transportadoras", "nome")), _s2.chamadas),
+       (30, 1))
+# Servidor que nao conta: resta o criterio antigo, e ele nao pode travar.
+_s3 = _SyncFalso(total=30, teto=1000, conta=False)
+checar("sem contagem, a leitura ainda termina",
+       len(_s3._get_paginado("transportadoras", "nome")), 30)
+
+print()
+print("fila de pendencias: edicao offline nao se perde")
+# A sincronizacao adota o cadastro do banco inteiro. Sem fila, o que fosse
+# salvo com o Supabase fora do ar era revertido sem aviso - e a tela ainda
+# dizia "Salvo Localmente", prometendo uma persistencia que nao existia.
+checar("a sincronizacao sobe as pendencias antes de ler",
+       _sinc.index("_enviar_pendencias_contatos()")
+       < _sinc.index("carregar_transportadoras()"), True)
+checar("e reaplica o que nao subiu, para a tela nao voltar atras",
+       "_reaplicar_pendencias_contatos()" in _sinc, True)
+checar("config_app (e-mails das filiais) tem backup antes de ser trocado",
+       "_backup_seguranca(ARQUIVO_CONFIG_APP" in _sinc, True)
+checar("o retorno deixa de ser sucesso quando alguma subida falhou",
+       "not falhou_subida" in _sinc, True)
+_norm = corpo_metodo("_normalizar_pendencias")
+checar("a fila tem as quatro gavetas",
+       all(g in _norm for g in ("global", "unidade", "times", "config_app")),
+       True)
+
+print()
+print("copia da cobranca: o campo nao congela mais o cadastro")
+# O campo era pre-preenchido com o time da filial. Como a copia e a UNIAO do
+# cadastro (lido no envio) com o texto do campo, quem fosse REMOVIDO da Gestao
+# de Contatos continuava em copia: seu endereco seguia escrito no campo. E
+# numa carga de varias unidades o time da primeira filial entrava em copia no
+# e-mail de todas as outras.
+checar("acao_upload nao pre-preenche a copia",
+       "entry_cc.insert" in corpo_metodo("acao_upload"), False)
+checar("a tela do painel tambem nao",
+       "entry_cc.insert" in corpo_metodo("show_painel"), False)
+checar("nem a de XML",
+       "entry_cc_xml.insert" in corpo_metodo("acao_upload_xml"), False)
+checar("mas puxar o time de outra filial continua existindo",
+       "entry_cc.insert" in corpo_metodo("_mostrar_time_da_filial"), True)
+
+print()
+print("copia: campo de tela ja destruida nao derruba o disparo")
+# Trocar de tela destroi os widgets do Painel, mas o atributo do app continua
+# apontando para o objeto morto e hasattr segue dizendo que sim. Ler dele
+# levanta erro no MEIO do laco de envio: o disparo preventivo inteiro morria
+# sem mandar nada. O cartao financeiro ja checava winfo_exists.
+_morto = _AppCopia("time@fotus.invalido", digitado="extra@fotus.invalido")
+_morto.entry_cc._vivo = False
+checar("o disparo continua, usando so o cadastro",
+       _morto.copia_da_cobranca(), "time@fotus.invalido")
+_vivo = _AppCopia("time@fotus.invalido", digitado="extra@fotus.invalido")
+checar("e com a tela montada o campo continua somando",
+       sorted(_vivo.copia_da_cobranca().split(";")),
+       ["extra@fotus.invalido", "time@fotus.invalido"])
+for _m in ("copia_da_cobranca", "copia_da_cobranca_xml"):
+    checar(f"{_m} checa se o widget existe",
+           "winfo_exists()" in corpo_metodo(_m), True)
+
+print()
+print("parametrizacao: destinatario e copia saem da MESMA filial")
+# A copia ja saia pelo seletor da tela; o destinatario caia em filial_atual,
+# a filial da planilha aberta no Painel. Com duas filiais em jogo, a cobranca
+# ia para o contato de uma e a copia para o time da outra.
+_env_par = corpo_metodo("_enviar_parametrizacao")
+checar("o destinatario usa a filial da tela",
+       "_filial_da_parametrizacao()" in _env_par, True)
+checar("e nao mais a chamada sem filial",
+       "emails_da_transportadora(transportadora)" in _env_par, False)
+checar("'Nenhum' vira None, para cair no cadastro global",
+       "self.SEM_FILIAL" in corpo_metodo("_filial_da_parametrizacao"), True)
+
+print()
+print("cadastro: grafias que levam a contatos diferentes sao denunciadas")
+# O disparo resolve o cadastro global pela grafia que veio NA CARGA. Se a
+# grafia irma tiver outra lista, o e-mail sai para a lista antiga e quem
+# editou jura que salvou - porque salvou mesmo, na outra grafia. Unir na
+# marra mandaria cobranca para a caixa errada, entao o app so avisa.
+_ns_div = {"cad_transp": _cadt, "imp_transp": imp}
+exec(compile(ast.Module(body=[_METODOS_APP["_avisar_grafias_divergentes"]],
+                        type_ignores=[]), "<div>", "exec"), _ns_div)
+
+
+class _AppDiv:
+    _avisar_grafias_divergentes = _ns_div["_avisar_grafias_divergentes"]
+
+    def __init__(self, dados):
+        self.dados_transportadoras = dados
+        self.linhas = []
+
+    def log(self, msg):
+        self.linhas.append(msg)
+
+
+_d1 = _AppDiv({"Alfa Transportes": "x@alfa.invalido",
+               "ALFA TRANSPORTES": "x@alfa.invalido;y@alfa.invalido"})
+checar("duas listas diferentes na mesma empresa viram aviso",
+       _d1._avisar_grafias_divergentes(), 1)
+checar("e o aviso diz onde resolver",
+       any("Unificar nomes semelhantes" in l for l in _d1.linhas), True)
+
+# So a ordem e o separador mudando NAO e divergencia: tratar_emails ja
+# normaliza isso no envio, e um alarme falso por semana ensina a ignorar.
+_d2 = _AppDiv({"Alfa Transportes": "a@x.invalido,b@x.invalido",
+               "ALFA TRANSPORTES": "b@x.invalido;a@x.invalido"})
+checar("ordem e separador diferentes nao alarmam",
+       _d2._avisar_grafias_divergentes(), 0)
+# Grafia vazia ao lado de uma preenchida nao e conflito: o disparo ja procura
+# a irma que tem contato.
+_d3 = _AppDiv({"Alfa Transportes": "", "ALFA TRANSPORTES": "a@x.invalido"})
+checar("grafia vazia ao lado de preenchida nao alarma",
+       _d3._avisar_grafias_divergentes(), 0)
+_d4 = _AppDiv({"Alfa": _cadt.DESTINO_UNIDADE, "ALFA": "a@x.invalido"})
+checar("cobrar a unidade x contato externo e divergencia de verdade",
+       _d4._avisar_grafias_divergentes(), 1)
+checar("a sincronizacao chama o aviso",
+       "_avisar_grafias_divergentes()" in _sinc, True)
+
+print()
+print("de ponta a ponta: salvar, sincronizar e o e-mail sair certo")
+# Os tres sintomas do relato, simulados contra um banco de mentira:
+#   1) e-mail NOVO nao e copiado no transportador;
+#   2) REMOCAO nao e replicada;
+#   3) salvar com o banco fora do ar e perder a edicao na sincronizacao.
+# O gargalo era sempre o mesmo: a tela grava TODAS as grafias do grupo no
+# cache local, mas mandava uma so ao banco - e a sincronizacao adota o banco
+# inteiro por cima do cache.
+_METODOS_FLUXO = ("salvar_contato_transp", "_entrada_unidade",
+                  "emails_da_transportadora", "emails_do_time", "tratar_emails",
+                  "sigla_filial", "recarregar_indice_unidade",
+                  "invalidar_grupos_transp", "grupos_transportadoras",
+                  "_grupo_de", "_registrar_pendencia_contato",
+                  "_baixar_pendencia_contato", "_enviar_pendencias_contatos",
+                  "_reaplicar_pendencias_contatos", "_ha_pendencias_contatos",
+                  "_normalizar_pendencias", "_avisar_grafias_divergentes")
+
+
+class _MsgFalso:
+    """messagebox que so anota, sem abrir janela."""
+    def __init__(self):
+        self.ditos = []
+
+    def showinfo(self, t, m, **k):
+        self.ditos.append(("info", t, m))
+
+    def showwarning(self, t, m, **k):
+        self.ditos.append(("aviso", t, m))
+
+    def showerror(self, t, m, **k):
+        self.ditos.append(("erro", t, m))
+
+
+_msg = _MsgFalso()
+_ns_fluxo = {"cad_transp": _cadt, "imp_transp": imp, "messagebox": _msg,
+             "ARQUIVO_DB": "<db>", "ARQUIVO_DB_UNIDADE": "<dbu>",
+             "ARQUIVO_PENDENCIAS": "<pend>", "ESCOPO_GLOBAL": "Global (todas)",
+             "SIGLAS_TIMES": ("SP", "ES")}
+exec(compile(ast.Module(body=[_METODOS_APP[m] for m in _METODOS_FLUXO],
+                        type_ignores=[]), "<fluxo>", "exec"), _ns_fluxo)
+
+
+class _BancoFalso:
+    """Tabela transportadoras: chave literal, sem DELETE, como no Supabase."""
+    def __init__(self, no_ar=True):
+        self.linhas = {}
+        self.no_ar = no_ar
+
+    def is_configured(self):
+        return True
+
+    def migrar_transportadoras(self, dados):
+        if not self.no_ar:
+            return False
+        self.linhas.update({str(k).strip(): str(v or "").strip()
+                            for k, v in dados.items()})
+        return True
+
+    def salvar_transportadora_unidade(self, nome, filial, emails):
+        return self.no_ar
+
+    def migrar_transportadoras_unidade(self, dados):
+        return self.no_ar
+
+    def migrar_config_times(self, dados):
+        return self.no_ar
+
+    def salvar_config_app(self, c, v):
+        return self.no_ar
+
+    def carregar_transportadoras(self):
+        return dict(self.linhas) if self.no_ar else None
+
+    last_error = "banco fora do ar"
+
+
+class _Campo:
+    def __init__(self, t=""):
+        self.t = t
+
+    def get(self, *a):
+        return self.t
+
+    def cget(self, _):
+        return self.t
+
+    def delete(self, *a):
+        self.t = ""
+
+    def insert(self, _p, t):
+        self.t = t
+
+    def configure(self, **k):
+        pass
+
+
+class _Var:
+    def __init__(self, v):
+        self.v = v
+
+    def get(self):
+        return self.v
+
+    def set(self, v):
+        self.v = v
+
+
+class _AppFluxo:
+    DESTINO_TIME = "Time da unidade remetente"
+    DESTINO_CONTATOS = "Contatos"
+    for _n in _METODOS_FLUXO:
+        locals()[_n] = _ns_fluxo[_n]
+    _normalizar_pendencias = staticmethod(_ns_fluxo["_normalizar_pendencias"])
+    del _n
+
+    def __init__(self, cadastro, banco):
+        self.dados_transportadoras = dict(cadastro)
+        self.dados_transportadoras_unidade = {}
+        self.indice_transp_unidade = {}
+        self.config_times = {"SP": "time.sp@fotus.invalido"}
+        self.supabase = banco
+        self.pendencias_contatos = self._normalizar_pendencias({})
+        self._grupos_transp = None
+        self.filial_atual = "SP - Sao Paulo"
+        self.lbl_sel_transp = _Campo()
+        self.txt_email_transp = _Campo()
+        self.var_destino_transp = _Var(self.DESTINO_CONTATOS)
+        self.var_escopo_transp = _Var("Global (todas)")
+        self.linhas = []
+
+    def salvar_json(self, *_a):
+        pass
+
+    def log(self, m):
+        self.linhas.append(m)
+
+    def _atualizar_status_supabase(self):
+        pass
+
+    def editar(self, nome, texto):
+        """O que a pessoa faz na tela: escolher a empresa e digitar a lista."""
+        self.lbl_sel_transp.t = nome
+        self.txt_email_transp.t = texto
+        self.salvar_contato_transp()
+
+    def sincronizar(self):
+        """O miolo da sincronizacao: sobe o pendente e adota o banco."""
+        self._enviar_pendencias_contatos()
+        remoto = self.supabase.carregar_transportadoras()
+        if remoto is not None and remoto:
+            self.dados_transportadoras = remoto
+            self.invalidar_grupos_transp()
+        self._reaplicar_pendencias_contatos()
+
+
+# As duas grafias da mesma empresa, como estao no cadastro real: uma com
+# contato, a outra vazia.
+_CAD = {"Alfa Transportes": "cob@alfa.invalido", "ALFA TRANSPORTES": ""}
+_banco = _BancoFalso()
+_banco.linhas = dict(_CAD)
+
+# --- 1) o e-mail novo ---
+_app = _AppFluxo(_CAD, _banco)
+_app.editar("Alfa Transportes", "cob@alfa.invalido;\nnovo@alfa.invalido")
+checar("o e-mail novo chega ao banco na grafia editada",
+       "novo@alfa.invalido" in _banco.linhas["Alfa Transportes"], True)
+checar("E TAMBEM na grafia irma",
+       "novo@alfa.invalido" in _banco.linhas["ALFA TRANSPORTES"], True)
+_app.sincronizar()
+checar("sobrevive a sincronizacao",
+       "novo@alfa.invalido" in _app.dados_transportadoras["Alfa Transportes"], True)
+checar("e o disparo usa a lista nova, venha a carga na grafia que vier",
+       "novo@alfa.invalido" in _app.emails_da_transportadora("ALFA TRANSPORTES"),
+       True)
+
+# --- 2) a remocao ---
+_app.editar("Alfa Transportes", "cob@alfa.invalido")
+_app.sincronizar()
+checar("o endereco removido sai do banco nas duas grafias",
+       any("novo@alfa.invalido" in v for v in _banco.linhas.values()), False)
+checar("e nao volta na sincronizacao",
+       "novo@alfa.invalido" in _app.emails_da_transportadora("Alfa Transportes"),
+       False)
+checar("e o disparo tambem nao o usa mais",
+       _app.emails_da_transportadora("ALFA TRANSPORTES"), "cob@alfa.invalido")
+
+# --- 3) salvar com o banco fora do ar ---
+_banco_off = _BancoFalso(no_ar=False)
+_banco_off.linhas = dict(_CAD)
+_app2 = _AppFluxo(_CAD, _banco_off)
+_app2.editar("Alfa Transportes", "cob@alfa.invalido;offline@alfa.invalido")
+checar("a tela avisa que so deu para salvar aqui",
+       any(t == "aviso" for t, _, _ in _msg.ditos), True)
+checar("e promete que a alteracao nao se perde",
+       any("não será perdida" in m for _, _, m in _msg.ditos), True)
+checar("a edicao fica na fila", _app2._ha_pendencias_contatos(), True)
+# A rede volta.
+_banco_off.no_ar = True
+_app2.sincronizar()
+checar("ao voltar, a edicao sobe sozinha",
+       "offline@alfa.invalido" in _banco_off.linhas["Alfa Transportes"], True)
+checar("nas duas grafias",
+       "offline@alfa.invalido" in _banco_off.linhas["ALFA TRANSPORTES"], True)
+checar("a fila esvazia", _app2._ha_pendencias_contatos(), False)
+checar("e o disparo ja sai com ela",
+       "offline@alfa.invalido" in _app2.emails_da_transportadora("Alfa Transportes"),
+       True)
+
+print()
+print("subida ao banco: manda o que mudou, nao o cache inteiro")
+# migrar_transportadoras faz upsert de TUDO que recebe, inclusive das grafias
+# com e-mail vazio. Enviando o cache inteiro, esta maquina reescrevia o banco
+# a cada importacao/unificacao e apagava la o contato que outra tinha acabado
+# de cadastrar - uma remocao que ninguem pediu.
+_imp_cont = corpo_metodo("acao_importar_planilha_contatos")
+checar("a importacao envia so as grafias tocadas",
+       "migrar_transportadoras(tocados_global)" in _imp_cont, True)
+checar("e so as unidades tocadas",
+       "migrar_transportadoras_unidade(tocados_unidade)" in _imp_cont, True)
+checar("e nao mais o dicionario inteiro",
+       "migrar_transportadoras(self.dados_transportadoras)" in _imp_cont, False)
+checar("falha na importacao vai para a fila",
+       "_registrar_pendencia_contato" in _imp_cont, True)
+_unif = corpo_metodo("_aplicar_unificacoes")
+checar("a unificacao envia so as grafias unificadas",
+       "migrar_transportadoras(mudancas)" in _unif, True)
+checar("e nao o cadastro inteiro",
+       "migrar_transportadoras(self.dados_transportadoras)" in _unif, False)
+
+print()
+print("semeadura de banco vazio nao entope a fila de edicoes")
+# A fila guarda EDICOES. Despejar nela as centenas de linhas do cache tornaria
+# esta maquina a dona do banco, reescrevendo tudo a cada sincronizacao. A
+# semeadura se repete sozinha: a condicao que a dispara (banco vazio) continua
+# valendo na volta seguinte.
+_semeia = _sinc[_sinc.index("carregar_transportadoras()"):]
+checar("a semeadura do global nao enfileira o cache",
+       "for nome, emails in self.dados_transportadoras.items()" in _semeia, False)
+checar("a semeadura por unidade tambem nao",
+       "_registrar_pendencia_contato(\"unidade\", nm_u" in _semeia, False)
+checar("mas a falha continua marcada", _semeia.count("falhou_subida = True") >= 3, True)
+
+print()
+print("faturamento: a falha do primeiro endereco nao abandona o segundo")
+# O break abortava o laco na primeira falha, entao a segunda chave (o endereco
+# de EDI) nao chegava a ser TENTADA - e a fila so guarda o que falhou de fato.
+# A sincronizacao seguinte entao desfazia o cadastro em silencio.
+_salvar_fat2 = corpo_metodo("salvar_contato_faturamento")
+checar("as duas chaves sao sempre tentadas",
+       "falharam = [chave for chave, valor in pares" in _salvar_fat2, True)
+# Pelo ast, nao pelo texto: a palavra "break" aparece no comentario que
+# explica o defeito, e a busca crua encontraria a si mesma.
+checar("sem break no meio do laco",
+       any(isinstance(no, ast.Break)
+           for no in ast.walk(_METODOS_APP["salvar_contato_faturamento"])),
+       False)
+checar("e o aviso promete que a alteracao nao se perde",
+       "perdido" in _salvar_fat2, True)
 
 print()
 if _falhas:

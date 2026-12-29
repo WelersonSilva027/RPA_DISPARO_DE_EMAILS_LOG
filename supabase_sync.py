@@ -57,6 +57,8 @@ class SupabaseSync:
         self.key = ""
         self.online = False
         self.last_error = ""
+        # Total de linhas informado pelo servidor na ultima leitura paginada.
+        self.ultimo_total = None
         # None = ainda nao se sabe se o banco tem as colunas tipo/data_ref.
         # True/False depois da primeira consulta ao historico.
         self.historico_estendido = None
@@ -138,6 +140,11 @@ class SupabaseSync:
 
             self.online = True
             self.last_error = ""
+            # Quantas linhas a tabela tem ao todo, quando o servidor conta.
+            # E o que permite a leitura paginada saber se ela acabou ou se foi
+            # o servidor que cortou a resposta. Ver _get_paginado.
+            self.ultimo_total = self._total_do_range(
+                resp.headers.get("Content-Range"))
             if not resp.text:
                 return []
             return resp.json()
@@ -146,23 +153,66 @@ class SupabaseSync:
             self.last_error = str(exc)
             return None
 
-    def _get_paginado(self, tabela, select, order=None, page_size=1000):
-        """Busca todos os registros usando paginacao Range do PostgREST."""
+    def _get_paginado(self, tabela, select, order=None, page_size=1000, params_extra=None):
+        """Busca todos os registros usando paginacao Range do PostgREST.
+
+        Nao se encerra por "lote menor que o pedido": isso tambem acontece
+        quando o servidor corta a resposta no teto de linhas do projeto
+        (Settings > API > Max rows). Com esse teto abaixo de page_size o
+        PRIMEIRO lote ja vinha curto, a leitura parava ali e o app concluia
+        que aquele era o cadastro inteiro - gravando a lista truncada por cima
+        do cache local e fazendo contatos sumirem em silencio.
+
+        Agora a parada e por lote VAZIO, e o quanto o servidor de fato entregou
+        define o proximo offset.
+        """
         todos = []
         offset = 0
         while True:
             params = {"select": select}
+            if params_extra:
+                params.update(params_extra)
             if order:
                 params["order"] = order
-            extra = {"Range": f"{offset}-{offset + page_size - 1}", "Range-Unit": "items"}
+            extra = {
+                "Range": f"{offset}-{offset + page_size - 1}",
+                "Range-Unit": "items",
+                # Pede a contagem exata: e ela que vem no Content-Range e diz
+                # quantas linhas a tabela tem de verdade.
+                "Prefer": "count=exact",
+            }
+            self.ultimo_total = None
             lote = self._request("GET", tabela, params=params, extra_headers=extra)
             if lote is None:
                 return None
             todos.extend(lote)
-            if len(lote) < page_size:
+            if not lote:
                 break
-            offset += page_size
+            total = self.ultimo_total
+            if total is not None:
+                # Com o total na mao a parada e exata, e uma tabela menor que
+                # a pagina se resolve numa requisicao so.
+                if len(todos) >= total:
+                    break
+            elif len(lote) < page_size:
+                # Servidor que nao conta: resta o criterio antigo.
+                break
+            # Avanca pelo que veio, nao pelo que foi pedido: se o servidor
+            # entregou menos do que se pediu (teto de linhas do projeto), a
+            # proxima pagina tem de comecar onde esta de fato parou.
+            offset += len(lote)
         return todos
+
+    @staticmethod
+    def _total_do_range(cabecalho):
+        """Total de linhas no Content-Range ("0-999/1200"), ou None."""
+        if not cabecalho or "/" not in str(cabecalho):
+            return None
+        bruto = str(cabecalho).rsplit("/", 1)[-1].strip()
+        try:
+            return int(bruto)
+        except ValueError:
+            return None  # "*": o servidor nao contou
 
     def _coluna_ausente(self):
         """O ultimo erro foi "essa coluna nao existe" - e nao rede ou permissao?
@@ -252,8 +302,14 @@ class SupabaseSync:
         tabela ausente (o app mantem o cache local), {} e banco realmente sem
         contatos por unidade (vale migrar o local para la).
         """
+        # A ordem precisa ser TOTAL. A paginacao por Range manda uma requisicao
+        # por pagina, e so e correta se as linhas sairem sempre na mesma ordem;
+        # com "filial.asc" sozinho, as linhas de uma mesma filial saem em ordem
+        # indefinida e a fronteira entre paginas pode pular um contato (ele
+        # some do cadastro) ou repeti-lo. A chave primaria e (nome, filial).
         rows = self._get_paginado(
-            "transportadoras_unidade", "nome,filial,emails", order="filial.asc"
+            "transportadoras_unidade", "nome,filial,emails",
+            order="filial.asc,nome.asc",
         )
         if rows is None:
             return None
@@ -598,10 +654,17 @@ class SupabaseSync:
         cobranca: so interessa o que ainda pode cair na janela da tela, e sem
         o corte a consulta cresceria para sempre.
         """
-        params = {"select": "chave,transportadora,ctrc,unidade,entrega"}
-        if desde:
-            params["entrega"] = f"gte.{desde}"
-        rows = self._request("GET", "comprovantes_solicitados", params=params)
+        # Paginado como as demais leituras de valor: sem Range, o PostgREST
+        # corta a resposta no teto de linhas do projeto e devolve um
+        # subconjunto arbitrario. O app gravava essa lista truncada por cima
+        # do cache e voltava a cobrar canhotos que ja tinham sido pedidos.
+        extra = {"entrega": f"gte.{desde}"} if desde else None
+        rows = self._get_paginado(
+            "comprovantes_solicitados",
+            "chave,transportadora,ctrc,unidade,entrega",
+            order="chave.asc",
+            params_extra=extra,
+        )
         if rows is None:
             return None
         return [r for r in rows if str(r.get("chave") or "").strip()]
